@@ -2,13 +2,14 @@
 //!
 //! The generated parsers are generic over what the XML reader reads from, so
 //! each such type compiles one more copy of every parser that is reached
-//! through it. The parser crates read the parts of a package from a cursor
-//! over bytes. Everything here reads through that same type, and so adds no
-//! copy: the second one of Word's types alone was 0.7 MB of wasm.
+//! through it. The parser crates read the parts of a package and their raw
+//! elements from a cursor over bytes. Everything here reads through that same
+//! type, and so adds no copy: the second one of Word's types alone was 0.7 MB
+//! of wasm.
 
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 
-use ooxml_xml::{FromXml, RawXmlElement, RawXmlStreamReader};
+use ooxml_xml::{FromXml, RawXmlElement};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
@@ -33,12 +34,9 @@ pub(crate) fn read_element<T: FromXml>(mut reader: XmlReader<'_>, name: &[u8]) -
     }
 }
 
-/// `elem` as its type, `None` when it does not parse. Takes the place of
-/// [`RawXmlElement::parse_as`], which reads through a type of its own.
+/// `elem` as its type, `None` when it does not parse.
 pub(crate) fn parse_as<T: FromXml>(elem: &RawXmlElement) -> Option<T> {
-    let mut xml = Vec::new();
-    RawXmlStreamReader::new(elem).read_to_end(&mut xml).ok()?;
-    read_first(&xml)
+    elem.parse_as().ok()
 }
 
 /// The element that `xml` begins with, as its type, whatever comes after it. `None` when

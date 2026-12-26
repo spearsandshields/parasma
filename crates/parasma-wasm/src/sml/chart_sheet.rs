@@ -34,14 +34,11 @@ const MARGINS: (f64, f64) = (0.7 * PER_INCH, 0.75 * PER_INCH);
 /// another is read as Letter, or a file could ask for a page of any size.
 const SIDES: RangeInclusive<f64> = 2.0 * PER_INCH..=100.0 * PER_INCH;
 
-/// The part of a chart sheet as one of a worksheet without cells, `None` if `xml` is no
-/// chart sheet. All that is read of it, its `sheetPr`, `sheetViews`, `pageMargins` and
-/// `pageSetup`, a worksheet has by the same names (§A.2). So one parser reads both, and
-/// it asks for `sheetData`.
-pub(super) fn as_worksheet(xml: &[u8]) -> Option<Vec<u8>> {
-    let (tag, end) = next_tag(xml, 0)?;
-    let is_chart_sheet = tag_name(&xml[tag..]) == (b"chartsheet", false);
-    is_chart_sheet.then(|| [&xml[..=end], b"<sheetData/>", &xml[end + 1..]].concat())
+/// Whether `xml` is the part of a chart sheet. All that is read of it, its `sheetPr`,
+/// `sheetViews`, `pageMargins` and `pageSetup`, a worksheet has by the same names (§A.2),
+/// so one parser reads both.
+pub(super) fn is_chart_sheet(xml: &[u8]) -> bool {
+    next_tag(xml, 0).is_some_and(|(tag, _)| tag_name(&xml[tag..]) == (b"chartsheet", false))
 }
 
 impl ChartPage {

@@ -1,5 +1,4 @@
-//! RULE 6 — ISO Strict OOXML → Transitional namespace downgrade (translation
-//! shim).
+//! ISO Strict OOXML as Transitional: its namespaces are translated.
 //!
 //! ECMA-376 defines TWO conformance classes with identical structure but
 //! different namespace URI stems: Transitional (what Office writes unless it is
@@ -9,12 +8,10 @@
 //! file fails at the very first step: the root rels'
 //! officeDocument relationship type never matches.
 //!
-//! Unlike RULE 5 (malformed input), Strict files are FULLY LEGAL — the root
-//! fix would be namespace-aware parsing in the fork, which is deliberately
-//! deferred (an aggressive, cross-cutting parser change). Until then this rule
-//! translates on import: rewrite every
-//! `.xml`/`.rels` part's Strict URI stems to their Transitional equivalents —
-//! the ECMA mapping is mechanical:
+//! Strict files are fully legal. Parsing by namespace in the fork would be an
+//! aggressive, cross-cutting change of it, so this translates on import: every
+//! `.xml`/`.rels` part's Strict URI stems become their Transitional equivalents.
+//! The ECMA mapping is mechanical:
 //!
 //!   `http://purl.oclc.org/ooxml/{family}/{rest}`
 //!     → `http://schemas.openxmlformats.org/{family}/2006/{rest}`
@@ -26,20 +23,11 @@
 //! counts here is in a workbook's cells: Strict writes a date as ISO 8601 text
 //! (§18.18.11 `d`), which `sml::model` reads in both classes.
 //!
-//! Dispatch is by the root rels, which must carry a Strict URI: no such package opens
-//! without the rewrite, and valid transitional files are never rewritten. A document
-//! must have failed to open first (the repair never-mask rule), and one whose
-//! downgraded form still fails re-enters the RULE-2/5 pipeline (a Strict writer can
-//! also emit the malformed shapes those rules fix). The re-entry terminates because
-//! [`downgrade_strict_package`] reports a rewrite only when some part changed.
-//!
-//! RETIREMENT CONDITION: if the fork gains native Strict-namespace support
-//! (both rel types and body namespaces), this rule can be deleted — pin
-//! coverage lives in the repair test battery's strict-package tests.
+//! Only a package whose root relationships are by a Strict URI is rewritten: none of
+//! those opens without it. If the fork learns the Strict namespaces, both those of the
+//! relationship types and those of the parts, this can go.
 
-use std::io::Cursor;
-
-use super::zip_read::MOST_BYTES;
+use crate::engine::opc::{part_key, OpcPackage};
 
 /// What each Strict URI begins with.
 const STRICT: &str = "http://purl.oclc.org/ooxml/";
@@ -69,60 +57,43 @@ fn downgrade_strict_uris(text: &str) -> String {
     out
 }
 
-/// `true` when the package plausibly IS a Strict package: its root rels carry a
-/// Strict URI. Cheap single-entry read; `false` on any structural problem.
-pub(super) fn looks_strict(archive: &mut Archive) -> bool {
-    let rels = read_part(archive, "_rels/.rels").and_then(|rels| String::from_utf8(rels).ok());
-    rels.is_some_and(|rels| rels.contains(STRICT))
+/// Whether the package says that it is a Strict one: a relationship of its root is by
+/// a Strict URI.
+fn looks_strict(package: &mut OpcPackage) -> bool {
+    package.rels("").iter().any(|rel| rel.relationship_type.starts_with(STRICT))
 }
 
-pub(super) type Archive<'a> = zip::ZipArchive<Cursor<&'a [u8]>>;
-
-fn read_part(archive: &mut Archive, name: &str) -> Option<Vec<u8>> {
-    let mut entry = archive.by_name(name).ok()?;
-    let declared = entry.size();
-    super::zip_read::read_entry_bytes(&mut entry, declared)
-}
+/// How many bytes the parts may have together.
+const MOST_BYTES: u64 = 256 << 20;
 
 /// How many bytes a part counts for at least: a great number of small ones takes its
 /// time too.
 const LEAST_BYTES: u64 = 16 << 10;
 
 /// Rewrite every textual part's Strict URIs to Transitional, rebuilding the
-/// package. `None` if it is not Strict, on any structural failure, when no part
-/// changed, and when its parts have more than [`MOST_BYTES`] together, as all are held
-/// at once and one can be named again and again (caller keeps the original error in
-/// each case).
+/// package. `None` if it is not Strict, on any structural failure, and when its parts
+/// have more than [`MOST_BYTES`] together, as all are held at once and one can be named
+/// again and again.
 pub(crate) fn downgrade_strict_package(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut archive = Archive::new(Cursor::new(bytes)).ok()?;
-    if !looks_strict(&mut archive) {
+    let mut package = OpcPackage::open(bytes)?;
+    if !looks_strict(&mut package) {
         return None;
     }
-    let names: Vec<String> = archive.file_names().filter_map(|n| n.ok().map(String::from)).collect();
     let mut replacements: Vec<(String, Vec<u8>)> = Vec::new();
     let mut left = MOST_BYTES;
-    for name in names {
-        if !(name.ends_with(".xml") || name.ends_with(".rels")) {
+    for name in package.parts() {
+        let key = part_key(&name);
+        if !(key.ends_with(".xml") || key.ends_with(".rels")) {
             continue;
         }
-        let data = read_part(&mut archive, &name)?;
+        let data = package.read_part_within(&name, left)?;
         left = left.checked_sub(LEAST_BYTES.max(data.len() as u64))?;
         let Ok(text) = String::from_utf8(data) else {
             continue; // non-UTF8 "xml" — leave untouched
         };
         if text.contains(STRICT) {
-            // Only a part the rewrite actually CHANGED counts. A Strict-looking
-            // URI with no family segment is left as-is by `downgrade_strict_uris`;
-            // counting it would hand the caller a package that still looks
-            // Strict, and the caller would downgrade it again without end.
-            let downgraded = downgrade_strict_uris(&text);
-            if downgraded != text {
-                replacements.push((name, downgraded.into_bytes()));
-            }
+            replacements.push((name, downgrade_strict_uris(&text).into_bytes()));
         }
-    }
-    if replacements.is_empty() {
-        return None; // nothing was rewritten — keep the original error
     }
     crate::engine::repack::replace_parts(bytes, &replacements)
 }

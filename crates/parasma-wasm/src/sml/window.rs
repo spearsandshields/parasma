@@ -40,7 +40,6 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use ooxml_sml::ext::{parse_worksheet, ResolvedSheet};
-use ooxml_sml::parsers::ParseError;
 
 use super::format::CellFormats;
 use super::grid::{fill_page, SheetPage, EMPTY_SHEET_DEFAULT_COLS, EMPTY_SHEET_DEFAULT_ROWS};
@@ -122,11 +121,8 @@ impl ChunkStore {
 
 /// Materialize rows `[r0, r1]` of an indexed sheet: index → byte span →
 /// synthetic envelope → the EXISTING fork `parse_worksheet` → the SAME
-/// `build_rows` the eager model used. A `MissingAttribute` failure routes
-/// through the render-only `<col>` repair (the husk/envelope carries the
-/// sheet's `<cols>`, so a deficient `<col>` resurfaces per window and is
-/// repaired per window); an unrecoverable parse yields no rows (render-tolerant:
-/// the frame phase already painted the grid).
+/// `build_rows` the eager model used. One that does not parse yields no rows
+/// (render-tolerant: the frame phase already painted the grid).
 pub(crate) fn parse_rows_window(
     index: &SheetIndex,
     r0: u32,
@@ -138,18 +134,7 @@ pub(crate) fn parse_rows_window(
     if lo >= hi {
         return Vec::new();
     }
-    let env = index.envelope(lo, hi);
-    let worksheet = match parse_worksheet(&env) {
-        Ok(ws) => ws,
-        Err(ParseError::MissingAttribute(_)) => {
-            let repaired = crate::repair::sml_col_attrs(&env);
-            match parse_worksheet(&repaired) {
-                Ok(ws) => ws,
-                Err(_) => return Vec::new(),
-            }
-        }
-        Err(_) => return Vec::new(),
-    };
+    let Ok(worksheet) = parse_worksheet(&index.envelope(lo, hi)) else { return Vec::new() };
     // It would keep a copy of the strings; `build_rows` looks them up instead.
     let rs = ResolvedSheet::new(index.name.to_string(), worksheet, Vec::new());
     build_rows(&rs, shared_strings, formats, &index.col_runs)

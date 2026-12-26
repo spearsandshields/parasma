@@ -8,10 +8,9 @@ use std::rc::Rc;
 
 use crate::engine::fonts::{FaceCache, FontCache};
 use crate::engine::units::pt_to_px;
-use crate::repair::xml_scan::find_tag_end;
 
 use super::format::CellFormats;
-use super::index::{attr_bool_on, attr_val, SheetIndex};
+use super::index::{attr_bool_on, attr_val, find_tag_end, SheetIndex};
 use super::merges::{MergeRegion, Walk};
 use super::fit::whole_of;
 use super::model::{cell_text, col_hidden, CellText, CellValue, ColRun, HAlign, MAX_ADDRESSABLE_ROW};

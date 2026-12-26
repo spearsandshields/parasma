@@ -10159,7 +10159,7 @@ fn math_nested_without_end_is_refused() {
     assert!(math_text(&nested(64)).contains('x'));
     assert_eq!(math_text(&nested(65)), "");
     let endless = math_docx(&format!("<w:p><m:oMath>{}</m:oMath></w:p>", nested(50_000)));
-    assert!(crate::repair::load_docx_tolerant(&endless, &Default::default()).is_err());
+    assert!(ooxml_wml::Document::from_reader(std::io::Cursor::new(endless)).is_err());
 }
 
 /// A run of math text.
@@ -11636,15 +11636,15 @@ fn math_fixtures_geometry_pinned() {
 fn probe_open_arbitrary_docx() {
     let path = std::env::var("PROBE_DOCX").expect("set PROBE_DOCX=/abs/path.docx");
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
-    // Parse errors are probed via the tolerant loader DIRECTLY: load_docx's own
+    // Parse errors are probed with the steps of load_docx: its own
     // error arm formats a JsValue, whose wasm-bindgen shim PANICS off-wasm32 —
     // natively every parse failure would otherwise be an unreadable abort. The
     // double parse for OK files is fine (this is a probe, not a benchmark).
     let mut viewer = Viewer::new().expect("Viewer::new");
     load_test_fonts(&mut viewer);
     let t0 = std::time::Instant::now();
-    // Same order as load_docx: the bomb guard runs before any parse.
-    let bytes = match crate::repair::checked_docx(bytes) {
+    // The bomb guard runs before any parse.
+    let bytes = match crate::wml::loader::readable_package(bytes) {
         Ok(bytes) => bytes,
         Err(e) => {
             println!("PROBE_REFUSED {e} ms={}", t0.elapsed().as_millis());
@@ -11652,7 +11652,7 @@ fn probe_open_arbitrary_docx() {
         }
     };
     let guard_ms = t0.elapsed().as_millis();
-    if let Err(e) = crate::repair::load_docx_tolerant(&bytes, &Default::default()) {
+    if let Err(e) = ooxml_wml::Document::from_reader(std::io::Cursor::new(&bytes[..])) {
         println!("PROBE_PARSE_ERR {e}");
         return;
     }
@@ -11662,7 +11662,7 @@ fn probe_open_arbitrary_docx() {
         return;
     }
     if viewer.load_docx(bytes).is_err() {
-        println!("PROBE_PARSE_ERR load_docx failed after tolerant parse succeeded");
+        println!("PROBE_PARSE_ERR load_docx failed after the parse succeeded");
         return;
     }
     match viewer.run_layout_native() {
@@ -18547,8 +18547,8 @@ fn probe_content_survival() {
         let verdict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // Parse through the same passes `load_docx` runs, first: its own
             // error path needs a browser to report and aborts natively.
-            let resolved = crate::wml::markup_compat::resolve_package(bytes.clone());
-            if crate::repair::load_docx_tolerant(&resolved, &Default::default()).is_err() {
+            let readable = crate::wml::loader::readable_package(bytes.clone());
+            if !readable.is_ok_and(|bytes| ooxml_wml::Document::from_reader(std::io::Cursor::new(bytes)).is_ok()) {
                 return "PARSEFAIL";
             }
             let mut viewer = Viewer::new().unwrap_or_else(|_| panic!("Viewer::new failed"));

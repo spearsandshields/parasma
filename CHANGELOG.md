@@ -359,6 +359,8 @@ are held stable regardless.
   blanks at its ends that the file does not ask to keep, as in Excel.
 - Spreadsheets: workbooks saved as "Strict Open XML" open. They were refused. Their
   dates, which such a file writes out as text, show in the format of their cells.
+- Spreadsheets: a workbook whose styles or shared texts cannot be read shows without them.
+  It was refused.
 - Spreadsheets: cells and rows for which the file does not say where they are show
   after the one before them, as in Excel. Such cells were missing, and a sheet with
   only such rows printed as an empty page.
@@ -1220,6 +1222,16 @@ are held stable regardless.
   what the folder of its parts says it is. `sniffKind` did not know it, so the
   React and Vue viewers refused it, and a workbook or a presentation like that
   opened as an empty page in the others.
+- Files whose parts are named with backslashes or in other capitals than usual open,
+  and so do those whose lists of relationships and content types have a namespace prefix.
+  Some programs write them. They were refused.
+- A value that a file should have and does not, such as the size of a font, costs only
+  what cannot be without it. One of them could keep a whole document or workbook from
+  opening, all rules of a sheet from showing, or a table from a slide. A table on a slide
+  whose columns do not say how wide they are has the width of its frame.
+- Documents and spreadsheets: a character that the file writes by its number, such as
+  `&#8364;` for a euro sign, shows in every text. It was missing from the text of a
+  document and from that of a cell.
 - Documents: a font used only in a text box, a shape or a group, in a
   footnote or endnote, for the numbers of a list or by a table style is
   loaded, and so is the math font for an equation in a text box or a note.

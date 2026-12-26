@@ -351,11 +351,11 @@ fn answers_count_like_other_notes() {
 fn a_part_of_many_sheets_is_read_only_so_often() {
     let bytes = file(&[(); 4].map(|_| ("", sheet("", ""), NOTES)), &[("xl/comments1.xml", &notes_on("A1"))]);
     let sheets_with_notes = |most: usize| {
-        let mut package = OpcPackage::open(&bytes);
-        let book = WorkbookPart::read(package.as_mut());
+        let package = &mut OpcPackage::open(&bytes).expect("a package");
+        let book = WorkbookPart::read(package).expect("a workbook");
         let names = (1..=4).map(|n| format!("S{n}").into()).collect();
         let (mut indexes, _) = index_sheets(names, |_| Ok(sheet("", "").into_bytes()), &Default::default(), &[], usize::MAX);
-        notes::Notes::read(package.as_mut().expect("a package"), &book, &mut indexes, &|_| "".into(), most);
+        notes::Notes::read(package, &book, &mut indexes, &|_| "".into(), most);
         indexes.iter().filter(|index| !index.notes.list.is_empty()).count()
     };
     assert_eq!(sheets_with_notes(usize::MAX), 4);

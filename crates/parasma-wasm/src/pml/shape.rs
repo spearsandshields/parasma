@@ -320,7 +320,7 @@ pub(super) fn build_object(item: &Item, slide: &Slide, size: (i64, i64), table_s
         What::Table(table, at) => {
             let ((x, y, _, _), _) = group.place(*at, Transform::default());
             let corner = [x, y].map(|px| (px * EMU_PER_PX).round() as i64);
-            SlideObject::Table(Box::new(build_slide_table(table, corner.into(), table_styles, slide, font_cache)))
+            SlideObject::Table(Box::new(build_slide_table(table, corner.into(), at.ext_cx, table_styles, slide, font_cache)))
         }
         What::Chart(key, at, turn) => {
             let frame = px_box(group.apply_box(at.off_x, at.off_y, at.ext_cx, at.ext_cy));

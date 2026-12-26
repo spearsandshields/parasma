@@ -124,9 +124,6 @@ fn read_notes(mut xml: Vec<u8>, read: &dyn Fn(&RichString) -> CellString, most: 
         from = end + 1;
         if starts_text(&xml[at..]) {
             text::trim(&mut xml, at, end);
-            // The tag can be longer now.
-            let end = next_tag(&xml, at).map_or(end, |(_, end)| end);
-            text::write_characters(&mut xml, at, end);
         }
     }
     let (mut authors, mut list) = (Vec::<Rc<str>>::new(), Vec::new());

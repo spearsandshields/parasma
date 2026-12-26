@@ -22,7 +22,6 @@ use crate::engine::border::{Edge, LineStyle};
 use crate::engine::fonts::{resolve_font_with_fallbacks, FaceCache, FontCache};
 use crate::engine::numfmt::{self, NumberFormat};
 use crate::engine::paint::VertAlign;
-use crate::engine::raw_xml::decode_char_refs;
 use crate::engine::units::pt_to_px;
 
 use super::fill::{CellFill, MOST_PATTERNS};
@@ -506,13 +505,10 @@ impl<'a> NumberFormats<'a> {
         format
     }
 
-    /// The one with a `code` as the parser hands it over, unless it is too long to be read.
-    ///
-    /// That is the attribute as the file has it, a quote as `&quot;` and perhaps a euro sign
-    /// as `&#8364;`. Both end in the character that parts the sections.
+    /// The one with a `code`, unless it is too long to be read.
     pub(super) fn read(&mut self, code: &str) -> Option<Rc<NumberFormat>> {
         self.left = self.left.checked_sub(code.len())?;
-        Some(Rc::new(NumberFormat::parse(&decode_char_refs(code)).with_1904(self.date1904)))
+        Some(Rc::new(NumberFormat::parse(code).with_1904(self.date1904)))
     }
 }
 

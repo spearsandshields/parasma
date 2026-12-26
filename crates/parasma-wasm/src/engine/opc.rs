@@ -19,22 +19,23 @@
 //! Conventional-path fallbacks (`xl/workbook.xml`, `ppt/tableStyles.xml`, …)
 //! stay AT the call sites: they are format policy, not OPC.
 //!
-//! The `repair/` module deliberately does NOT use this layer: repairs are
-//! byte-level zip rewrites on the failure path (plus the eager RULE 7), need
-//! write access, and the module is to be deleted once the fork codegen is lenient
-//! (see `repair/mod.rs`) — coupling a permanent layer to a temporary one would
-//! invert that. Packages are only opened AFTER the tolerant loaders settle the
-//! effective bytes; never cache one across a repair boundary.
+//! A part is found by what two names of it have in common ([`part_key`]): the case
+//! of ASCII letters does not count, and a backslash, which the standard does not allow,
+//! is a slash. Whoever compares the names of entries compares those keys, or it would
+//! see another part than the reader does.
+//!
+//! The rules of `repair/` read a package through this layer and write another one
+//! ([`super::repack`]): never keep an open package across them.
 
 use std::collections::HashMap;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::rc::Rc;
 
-use ooxml_opc::{rels_path_for, Package, Relationships};
+use ooxml_opc::{Package, Relationships};
 
 /// The fork's shared relationship-type URIs (`OFFICE_DOCUMENT`, `THEME`,
 /// `CHART`, …) — re-exported so the format modules stop re-spelling them.
-pub(crate) use ooxml_opc::rel_type;
+pub(crate) use ooxml_opc::{part_key, rel_type};
 
 #[cfg(test)]
 thread_local! {
@@ -76,6 +77,19 @@ impl<'a> OpcPackage<'a> {
         self.pkg.read_part(path).ok()
     }
 
+    /// The same before the limits of a package have been checked: `None` for a part with
+    /// more than `most` bytes too, of which no more are inflated.
+    pub(crate) fn read_part_within(&mut self, path: &str, most: u64) -> Option<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.pkg.open_part(path).ok()?.take(most + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 <= most).then_some(bytes)
+    }
+
+    /// The names of all parts, as the archive has them.
+    pub(crate) fn parts(&self) -> Vec<String> {
+        self.pkg.parts().map(str::to_string).collect()
+    }
+
     /// Inflate a part as UTF-8. `None` on a missing part or invalid UTF-8.
     pub(crate) fn read_part_string(&mut self, path: &str) -> Option<String> {
         self.pkg.read_part_string(path).ok()
@@ -89,10 +103,7 @@ impl<'a> OpcPackage<'a> {
         if let Some(cached) = self.rels.get(part_path) {
             return cached.clone();
         }
-        // By the name, and not by the parser's own call for it, which goes through the names of
-        // all parts first: a deck with 20,000 slides asks 20,000 times.
-        let xml = self.read_part(&rels_path_for(part_path));
-        let parsed = Rc::new(xml.and_then(|xml| Relationships::parse(&xml[..]).ok()).unwrap_or_default());
+        let parsed = Rc::new(self.pkg.read_part_relationships(part_path).unwrap_or_default());
         self.rels.insert(part_path.to_string(), parsed.clone());
         parsed
     }

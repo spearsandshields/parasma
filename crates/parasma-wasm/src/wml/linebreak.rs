@@ -369,23 +369,23 @@ pub(crate) fn collect_items(
                 if let Some(fld) = ctx.simple_field {
                     let instr = field::simple_instr(fld);
                     let entry = RunEntry {
-                        link: links.get(fld, || field::link_target(&instr).and_then(link_of_field)).or(entry.link),
+                        link: links.get(fld, || field::link_target(instr).and_then(link_of_field)).or(entry.link),
                         ..entry
                     };
-                    let field = resolve_field_code(&instr);
+                    let field = resolve_field_code(instr);
                     if let Some(code) = field {
                         if simple_field_done != Some(fld as *const _) {
                             simple_field_done = Some(fld as *const _);
                             let text_override = page_field_text(code);
                             runs_to_process.push(Pending::Run(RunEntry { field, text_override, ..entry }));
                         }
-                    } else if let Some(v) = field::resolve_doc_field(&instr, &doc_dates) {
+                    } else if let Some(v) = field::resolve_doc_field(instr, &doc_dates) {
                         if simple_field_done != Some(fld as *const _) {
                             simple_field_done = Some(fld as *const _);
                             runs_to_process.push(Pending::Run(RunEntry { text_override: Some(v), ..entry }));
                         }
                     } else if let Some(text) =
-                        crate::wml::running_head::field_text(&instr, style_ctx).filter(|_| !field::locked(fld.fld_lock.as_deref()))
+                        crate::wml::running_head::field_text(instr, style_ctx).filter(|_| !field::locked(fld.fld_lock.as_deref()))
                     {
                         if simple_field_done != Some(fld as *const _) {
                             simple_field_done = Some(fld as *const _);

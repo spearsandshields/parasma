@@ -6,19 +6,23 @@
 //! picks its method at run time, so it brings two compressors into the build
 //! that nothing here calls.
 
+use std::collections::HashMap;
 use std::io::{Cursor, Read};
 
 use zip::CompressionMethod;
 
+use super::opc::part_key;
+
 /// The package `original` with the bytes of each part named in `replacements`
-/// replaced. Names are the ZIP entries', which part names are without their
-/// leading slash. `None` where the package can not be read, holds an encrypted
-/// entry, or has more in it than a ZIP without the 64-bit extension can say.
+/// replaced. An entry is found as the parser finds it, by its [`part_key`]. `None`
+/// where the package can not be read, holds an encrypted entry, or has more in it
+/// than a ZIP without the 64-bit extension can say.
 pub(crate) fn replace_parts(original: &[u8], replacements: &[(String, Vec<u8>)]) -> Option<Vec<u8>> {
     rebuild(original, Vec::with_capacity(original.len()), &|_| true, replacements)
 }
 
-/// The package `original` with only the entries whose names `keeps` takes. `None` as above.
+/// The package `original` with only the entries whose [`part_key`] `keeps` takes. `None`
+/// as above.
 #[cfg(feature = "pml")]
 pub(crate) fn keep_parts(original: &[u8], keeps: &dyn Fn(&str) -> bool) -> Option<Vec<u8>> {
     rebuild(original, Vec::new(), keeps, &[])
@@ -26,18 +30,20 @@ pub(crate) fn keep_parts(original: &[u8], keeps: &dyn Fn(&str) -> bool) -> Optio
 
 fn rebuild(original: &[u8], mut out: Vec<u8>, keeps: &dyn Fn(&str) -> bool, replacements: &[(String, Vec<u8>)]) -> Option<Vec<u8>> {
     let mut archive = zip::ZipArchive::new(Cursor::new(original)).ok()?;
+    let replacements: HashMap<_, _> = replacements.iter().map(|(part, bytes)| (part_key(part), bytes)).collect();
     let mut directory = Vec::new();
     let mut entries: u16 = 0;
     for i in 0..archive.len() {
         let mut entry = archive.by_index_raw(i).ok()?;
         let name = entry.name().ok()?.into_owned();
-        if !keeps(&name) {
+        let key = part_key(&name);
+        if !keeps(&key) {
             continue;
         }
         // One less than there are numbers: the last one points to the 64-bit extension.
         entries = entries.checked_add(1).filter(|&n| n < u16::MAX)?;
         let at = u32::try_from(out.len()).ok()?;
-        let new = replacements.iter().find(|(part, _)| *part == name).map(|(_, bytes)| bytes);
+        let new = replacements.get(&key);
         let (method, crc, size) = match new {
             Some(bytes) => (0, crc32fast::hash(bytes), bytes.len() as u64),
             None if entry.encrypted() => return None,

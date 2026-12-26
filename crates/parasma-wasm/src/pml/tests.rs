@@ -2437,10 +2437,8 @@ fn combined_gridspan_rowspan_dash_deck() {
 }
 
 #[test]
-fn malformed_table_missing_grid_w_is_dropped() {
-    // #56/#63 tolerance: a gridCol missing the strict-required @w fails the
-    // parse of the table, so the whole table
-    // degrades to "no table on the slide" (dropped, not repaired). No panic.
+fn a_table_without_its_widths_and_heights_is_drawn() {
+    // §21.1.3.2 `gridCol@w` and §21.1.3.18 `tr@h` are required.
     const BAD_TABLE_SLIDE: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
   <p:cSld><p:spTree>
@@ -2450,8 +2448,8 @@ fn malformed_table_missing_grid_w_is_dropped() {
       <p:xfrm><a:off x="914400" y="1828800"/><a:ext cx="2438400" cy="685800"/></p:xfrm>
       <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">
         <a:tbl>
-          <a:tblGrid><a:gridCol/></a:tblGrid>
-          <a:tr h="685800"><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>X</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr>
+          <a:tblGrid><a:gridCol w="1219200"/><a:gridCol/></a:tblGrid>
+          <a:tr><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>X</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc><a:tc><a:txBody><a:bodyPr/><a:p/></a:txBody></a:tc></a:tr>
         </a:tbl>
       </a:graphicData></a:graphic>
     </p:graphicFrame>
@@ -2470,12 +2468,11 @@ fn malformed_table_missing_grid_w_is_dropped() {
         ("ppt/slides/slide1.xml", BAD_TABLE_SLIDE),
         ("ppt/slides/_rels/slide1.xml.rels", SLIDE_RELS),
     ]);
-    let renderer = PmlRenderer::from_pptx(bytes).expect("deck with malformed table still loads");
+    let renderer = PmlRenderer::from_pptx(bytes).expect("the deck");
     let pages = renderer.build_pages_for_test(&FontCache::new());
-    assert!(
-        pages[0].tables().is_empty(),
-        "a table missing the strict gridCol @w is dropped whole, not repaired"
-    );
+    let cells = &pages[0].tables()[0].cells;
+    assert_eq!(cells.iter().map(|cell| (cell.x, cell.w)).collect::<Vec<_>>(), [(96.0, 128.0), (224.0, 128.0)], "as wide as its frame");
+    assert!(cells[0].h > 10.0, "as high as its text");
 }
 
 #[test]

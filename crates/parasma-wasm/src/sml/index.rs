@@ -14,16 +14,13 @@
 //!    row's populated-column bounds from its cells. It notes the cells
 //!    too that can make a row without `@ht` higher ([`Raisers`]).
 //!  - **Husk parse**: the `<sheetData>…</sheetData>` content is located
-//!    quote-aware (the `repair::xml_scan` discipline: quoted attribute values,
-//!    comments, CDATA, PIs are all honored) and spliced OUT; the remaining
+//!    quote-aware (quoted attribute values, comments, CDATA, PIs are all
+//!    honored) and spliced OUT; the remaining
 //!    "husk" — the original `<worksheet>` start/end tags and every metadata
 //!    sibling, with an empty `sheetData` — parses through the EXISTING fork
-//!    `parse_worksheet` (ext.rs seam, the same entry the `<col>` shim trusts).
-//!    NO fork changes. This yields cols/§18.3.1.13, sheetFormatPr/§18.3.1.81,
+//!    `parse_worksheet`. This yields cols/§18.3.1.13, sheetFormatPr/§18.3.1.81,
 //!    sheetView/§18.3.1.87, mergeCells/§18.3.1.55 and the stamped
-//!    dimension/§18.3.1.35 — everything `SheetModel` reads except rows. A
-//!    `MissingAttribute` husk routes through the same `repair::sml_col_attrs`
-//!    rewrite as the shim's Layer 2.
+//!    dimension/§18.3.1.35 — everything `SheetModel` reads except rows.
 //!  - **Closed-form mappings**: [`IndexGeom`] answers extent, row→y,
 //!    y→row, col→x and x→col with NO row walk — default-height runs are
 //!    arithmetic, rows with a height of their own contribute via the sums of
@@ -49,9 +46,6 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use ooxml_sml::ext::{parse_worksheet, ResolvedSheet};
-use ooxml_sml::parsers::ParseError;
-
-use crate::repair::xml_scan::find_tag_end;
 
 use super::chart_sheet::{self, ChartPage};
 use super::format::CellFormats;
@@ -145,8 +139,6 @@ pub(crate) struct SheetIndex {
     /// overwhelmingly common pane-less sheet AND for `state="split"` — every
     /// pane consumer is gated on this, so pane-less paths are byte-identical.
     pub(crate) pane: Option<super::pane::PaneInfo>,
-    /// Whether the husk needed the `<col>` repair (degraded widths).
-    pub(crate) col_widths_degraded: bool,
 
     // ── scan-derived ranges ──────────────────────────────────────────────────
     /// The bounds of the rows that the file has, with cells or without, and of
@@ -170,8 +162,10 @@ impl SheetIndex {
     /// `strings` are those of the workbook, or none if the runs of none can raise a row.
     pub(crate) fn build(name: Rc<str>, mut xml: Vec<u8>, formats: &CellFormats, strings: &[CellString]) -> Result<SheetIndex, String> {
         let span = find_sheet_data(&xml);
-        let chart_sheet = if span.is_none() { chart_sheet::as_worksheet(&xml) } else { None };
-        let is_chart_sheet = chart_sheet.is_some();
+        let is_chart_sheet = span.is_none() && chart_sheet::is_chart_sheet(&xml);
+        if span.is_none() && !is_chart_sheet {
+            return Err("neither cells nor a chart".to_string());
+        }
         let (content, husk) = match &span {
             Some(sd) if !sd.self_closing => (
                 sd.content.clone(),
@@ -181,22 +175,10 @@ impl SheetIndex {
                 [&xml[..sd.content.start], &xml[sd.content.end..]].concat(),
             ),
             // Self-closing or absent sheetData: the XML already IS the husk.
-            _ => (0..0, chart_sheet.unwrap_or_else(|| xml.clone())),
+            _ => (0..0, xml.clone()),
         };
 
-        // Husk parse through the EXISTING fork seam; a MissingAttribute routes
-        // through the same render-only <col> repair as the shim's Layer 2.
-        let (worksheet, col_widths_degraded) = match parse_worksheet(&husk) {
-            Ok(ws) => (ws, false),
-            Err(ParseError::MissingAttribute(_)) => {
-                let repaired = crate::repair::sml_col_attrs(&husk);
-                match parse_worksheet(&repaired) {
-                    Ok(ws) => (ws, true),
-                    Err(e) => return Err(format!("husk parse failed after repair: {e}")),
-                }
-            }
-            Err(e) => return Err(format!("husk parse failed: {e}")),
-        };
+        let worksheet = parse_worksheet(&husk).map_err(|e| format!("husk parse failed: {e}"))?;
 
         let stamped_dimension = worksheet
             .dimension
@@ -287,7 +269,6 @@ impl SheetIndex {
             links: Default::default(),
             notes: Default::default(),
             pane,
-            col_widths_degraded,
             used_range_v1,
             content_bounds: cb,
         })
@@ -519,7 +500,31 @@ impl IndexGeom {
     }
 }
 
-// ─── raw-XML scanning (the repair::xml_scan discipline) ──────────────────────
+// ─── raw-XML scanning ────────────────────────────────────────────────────────
+
+/// Where the `>` is that closes the start tag which `b` begins with, honoring
+/// single/double-quoted attribute values so a `>` inside a quoted value is not
+/// mistaken for the tag end. `None` if unterminated.
+///
+/// **`None` is final for the caller's scan.** It means this call read to the end
+/// of the input, so a loop that steps one character and tries the next `<`
+/// re-reads the whole tail each time: quadratic on a part with many unterminated
+/// tags (400,000 of them took minutes).
+pub(super) fn find_tag_end(b: &[u8]) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (i, &c) in b.iter().enumerate().skip(1) {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None => match c {
+                b'"' | b'\'' => quote = Some(c),
+                b'>' => return Some(i),
+                _ => {}
+            },
+        }
+    }
+    None
+}
 
 /// The located sheetData element: content span + whether it was self-closing.
 struct SheetDataSpan {
@@ -702,8 +707,8 @@ fn scan_rows(b: &mut [u8], span: Range<usize>, raisers: &mut Option<Raisers>, fa
 }
 
 /// Whether boolean attribute `name` is ON in a start tag (`ST_Xstring bool`:
-/// `"1"`/`"true"`; absent or `"0"`/`"false"` → off — the xml_scan discipline,
-/// mirroring `ooxml_xml::ooxml_bool`).
+/// `"1"`/`"true"`; absent or `"0"`/`"false"` → off, mirroring
+/// `ooxml_xml::ooxml_bool`).
 pub(super) fn attr_bool_on(tag: &str, name: &str) -> bool {
     attr_bool(tag, name, false)
 }
@@ -715,8 +720,8 @@ pub(super) fn attr_bool(tag: &str, name: &str, unless: bool) -> bool {
 
 /// The value of attribute `name` in a start tag, walking attributes properly
 /// (whole-name match, prefix-tolerant, single- or double-quoted values).
-/// Returns the RAW value text (entities undecoded — the targeted attrs are
-/// numeric, the xml_scan discipline).
+/// Returns the RAW value text (entities undecoded: the targeted attrs are
+/// numeric).
 pub(super) fn attr_val<'t>(tag: &'t str, name: &str) -> Option<&'t str> {
     let b = tag.as_bytes();
     // Skip "<name" (or "</name").

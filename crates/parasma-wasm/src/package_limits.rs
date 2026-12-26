@@ -300,7 +300,8 @@ mod tests {
         assert_eq!(check(&deflated(&[("word/header1.xml", nested(MAX_DEPTH))])), Ok(MAX_DEPTH));
         let refused = Err(PackageLimit::Depth { part: "word/header1.xml".into() });
         assert_eq!(check(&deflated(&[("word/header1.xml", nested(MAX_DEPTH + 1))])), refused);
-        let document = |xml| crate::repair::checked_docx(deflated(&[("word/document.xml", xml)]));
+        let types = b"<Types/>".to_vec();
+        let document = |xml| crate::repair::checked_docx(deflated(&[("[Content_Types].xml", types.clone()), ("word/document.xml", xml)]));
         assert!(document(nested(MAX_DEPTH + 1)).is_err());
         let tables = "<w:tbl><w:tr><w:tc>".repeat(100) + &"</w:tc></w:tr></w:tbl>".repeat(100);
         assert!(document(tables.into_bytes()).is_ok(), "the innermost tables are cut");

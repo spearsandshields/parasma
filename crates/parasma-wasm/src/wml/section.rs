@@ -179,32 +179,26 @@ impl PageGeometry {
             .map(|h| h.clamp(1, MAX_PAGE_DIMENSION_TWIPS) as i64)
             .unwrap_or(DEFAULT_PAGE_HEIGHT_TWIPS);
         let margins = sect_pr.page_margins();
-        let top = margins
-            .and_then(|m| parse_twips_signed(&m.top))
-            .unwrap_or(DEFAULT_MARGIN_TWIPS);
-        let right = margins
-            .and_then(|m| parse_twips(&m.right))
-            .unwrap_or(DEFAULT_MARGIN_TWIPS);
-        let bottom = margins
-            .and_then(|m| parse_twips_signed(&m.bottom))
-            .unwrap_or(DEFAULT_MARGIN_TWIPS);
-        let mut left = margins
-            .and_then(|m| parse_twips(&m.left))
-            .unwrap_or(DEFAULT_MARGIN_TWIPS);
+        // The schema requires all seven. A `w:pgMar` that leaves one out, as some
+        // programs do with `w:gutter`, has none there, not the default one.
+        let margin = |of: fn(&ooxml_wml::types::PageMargins) -> &String, read: fn(&str) -> Option<i64>, default: i64| match margins.map(of) {
+            Some(value) if value.is_empty() => 0,
+            Some(value) => read(value).unwrap_or(default),
+            None => default,
+        };
+        let top = margin(|m| &m.top, parse_twips_signed, DEFAULT_MARGIN_TWIPS);
+        let mut right = margin(|m| &m.right, parse_twips, DEFAULT_MARGIN_TWIPS);
+        let bottom = margin(|m| &m.bottom, parse_twips_signed, DEFAULT_MARGIN_TWIPS);
+        let mut left = margin(|m| &m.left, parse_twips, DEFAULT_MARGIN_TWIPS);
         // §17.6.11 gutter: extra binding space added to the left margin, or to
         // the right one when `w:rtlGutter` is set (§17.6.16). Declared: the
         // settings `w:gutterAtTop` placement is not read.
-        let gutter = margins.and_then(|m| parse_twips(&m.gutter)).unwrap_or(0);
+        let gutter = margin(|m| &m.gutter, parse_twips, 0);
         let rtl_gutter = sect_pr.rtl_gutter.as_deref()
             .is_some_and(|g| g.value.as_deref().is_none_or(crate::on_off));
-        let mut right = right;
         if rtl_gutter { right += gutter } else { left += gutter }
-        let header = margins
-            .and_then(|m| parse_twips(&m.header))
-            .unwrap_or(DEFAULT_HEADER_MARGIN_TWIPS);
-        let footer = margins
-            .and_then(|m| parse_twips(&m.footer))
-            .unwrap_or(DEFAULT_FOOTER_MARGIN_TWIPS);
+        let header = margin(|m| &m.header, parse_twips, DEFAULT_HEADER_MARGIN_TWIPS);
+        let footer = margin(|m| &m.footer, parse_twips, DEFAULT_FOOTER_MARGIN_TWIPS);
         let margin_left_px = twips_to_px(left);
         let content_w = twips_to_px(width_twips) - margin_left_px - twips_to_px(right);
         let (columns, col_sep) = columns_from_sect_pr(sect_pr, margin_left_px, content_w);

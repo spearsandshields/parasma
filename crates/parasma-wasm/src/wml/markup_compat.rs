@@ -30,11 +30,12 @@
 //! those in scope at the element. Word declares them all on the root element.
 
 use std::collections::HashMap;
-use std::io::{Cursor, Read};
 use std::ops::Range;
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
+
+use crate::engine::opc::{part_key, OpcPackage};
 
 /// Namespaces whose markup the engine draws, so a `Choice` that requires only
 /// these is selected over its `Fallback`.
@@ -54,41 +55,29 @@ const UNDERSTOOD: &[&str] = &[
 /// draw, so it is understood in that part alone.
 const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
 
-/// The namespaces understood in the part named `name`.
-fn understood_in(name: &str) -> Vec<&'static str> {
+/// The namespaces understood in the part whose [`part_key`] is `key`.
+fn understood_in(key: &str) -> Vec<&'static str> {
     let mut understood = UNDERSTOOD.to_vec();
-    if name == "word/numbering.xml" {
+    if key == "word/numbering.xml" {
         understood.push(W14);
     }
     understood
 }
-
-/// Largest buffer reserved up front from a zip entry's declared size, which
-/// the file's author controls. Reads still grow past it as real data arrives.
-const PREALLOC_CAP: u64 = 16 * 1024 * 1024;
 
 /// Resolve every `AlternateContent` in the package's WordprocessingML parts.
 /// Returns the bytes unchanged when no part holds one, or when the package or
 /// a part cannot be read or rewritten (the parse then sees the original, as
 /// before this pass existed).
 pub(crate) fn resolve_package(bytes: Vec<u8>) -> Vec<u8> {
-    let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes.as_slice())) else {
-        return bytes;
-    };
+    let Some(mut package) = OpcPackage::open(&bytes) else { return bytes };
     let mut replacements: Vec<(String, Vec<u8>)> = Vec::new();
-    for i in 0..archive.len() {
-        let Ok(mut entry) = archive.by_index(i) else { continue };
-        let Ok(name) = entry.name().map(|n| n.into_owned()) else { continue };
-        if !(name.starts_with("word/") && name.ends_with(".xml")) {
+    for name in package.parts() {
+        let key = part_key(&name);
+        if !(key.starts_with("word/") && key.ends_with(".xml")) {
             continue;
         }
-        let mut xml = Vec::with_capacity(entry.size().min(PREALLOC_CAP) as usize);
-        if entry.read_to_end(&mut xml).is_err() {
-            continue;
-        }
-        if let Some(resolved) = resolve_part(&xml, &understood_in(&name)) {
-            replacements.push((name, resolved));
-        }
+        let resolved = package.read_part(&name).and_then(|xml| resolve_part(&xml, &understood_in(&key)));
+        replacements.extend(resolved.map(|resolved| (name, resolved)));
     }
     if replacements.is_empty() {
         return bytes;

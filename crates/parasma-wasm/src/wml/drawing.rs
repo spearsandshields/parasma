@@ -1174,14 +1174,13 @@ mod text_box_frame_tests {
         assert_eq!(f.paint.outline.and_then(|o| o.dash), Some(vec![1.0, 1.0]), "1 on, 1 off, in line widths");
     }
 
-    /// The typed parser rejects a freeform's path points, so the `custGeom`
+    /// The generated types cannot hold a freeform's path points, so the `custGeom`
     /// is read from its markup while the rest of the properties parse typed.
     #[test]
-    fn a_custom_geometry_text_box_reads_its_path_although_the_typed_parse_cannot() {
+    fn a_custom_geometry_text_box_reads_its_path() {
         use crate::engine::geom::PathCmd;
         let cust = r#"<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l="0" t="0" r="r" b="b"/><a:pathLst><a:path w="100" h="100"><a:moveTo><a:pt x="0" y="100"/></a:moveTo><a:lnTo><a:pt x="50" y="0"/></a:lnTo><a:lnTo><a:pt x="100" y="100"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#;
         let sp_pr = format!(r#"<wps:spPr>{cust}<a:solidFill><a:srgbClr val="00B050"/></a:solidFill></wps:spPr>"#);
-        assert!(raw(&sp_pr).parse_as::<ooxml_dml::types::CTShapeProperties>().is_err(), "the typed parse alone fails on the custGeom");
         let f = wsp(&sp_pr);
         let path = &f.paint.geometry.as_deref().expect("the freeform path")[0].cmds;
         assert_eq!(path[..3], [PathCmd::MoveTo { x: 0.0, y: 50.0 }, PathCmd::LineTo { x: 50.0, y: 0.0 }, PathCmd::LineTo { x: 100.0, y: 50.0 }], "scaled to 100 by 50 px");
@@ -1189,9 +1188,10 @@ mod text_box_frame_tests {
     }
 
     #[test]
-    fn unparseable_shape_properties_draw_no_frame() {
+    fn a_fill_without_its_colour_leaves_the_frame() {
         let f = wsp(r#"<wps:spPr><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr/></a:solidFill><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></wps:spPr><wps:bodyPr lIns="0"/>"#);
-        assert_eq!(f.paint, ShapePaint::default(), "no silhouette, fill, outline or shadow");
+        assert_eq!((fill(&f), line(&f).map(|(color, _)| color)), (None, Some("#000000")));
+        assert!(f.paint.geometry.is_some());
         assert_eq!(f.insets.left, 0.0, "the text is still placed");
     }
 }

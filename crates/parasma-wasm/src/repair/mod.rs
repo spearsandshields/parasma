@@ -1,84 +1,18 @@
-//! Consolidated parser-repair module — the TEMPORARY stopgap that makes
-//! real-but-technically-malformed Office files PARSE.
+//! What is changed in a package before the parsers read it.
 //!
-//! ## Why this exists
+//! The parsers take what ordinary programs write, with values that are missing or
+//! wrong too: what the schema requires and the file does not have costs at most the
+//! one element that says nothing without it. Two things are beyond them:
 //!
-//! The forked OOXML codegen emits, for every `use="required"` schema attribute,
-//! a hard `ok_or_else(|| ParseError::MissingAttribute("x"))?`. A real file that
-//! omits such an attribute (several third-party generators routinely
-//! do) makes the WHOLE-part parse return `Err` → the document fails to load →
-//! blank page. The strict parser is *correctly* honoring the schema; it is just
-//! too strict for a viewer (Postel's law: be liberal in what you accept).
-//!
-//! ## Design — TARGETED, dispatch-on-FAILURE (mirrors `sml/shim.rs`)
-//!
-//! The happy path is NEVER touched. We try the fork parse on the ORIGINAL bytes
-//! first; ONLY when it fails with the specific signature a repair rule targets do
-//! we apply that rule's byte-rewrite to the offending part and RE-parse. A valid
-//! file never reaches a repair, so a valid file can never be corrupted or have a
-//! real bug masked. Each repair operates on raw package bytes BEFORE the fork
-//! parses them, so NO fork change is needed (the repair is parasma-side only).
-//!
-//! ## Rules (each is a deliberate workaround, removed by the fix below)
-//!
-//!  - **RULE 1 — [`sml_col_attrs`]** (§18.3.1.13). Worksheet `<col>` missing
-//!    `@min`/`@max` → inject a running 1-based column index. MIGRATED here from
-//!    `sml/shim.rs` (behavior identical); `shim.rs` now calls this fn.
-//!  - **RULE 2 — [`wml_pgmar_attrs`]** (§17.6.11). `<w:pgMar>` missing
-//!    `@w:gutter` (or any other of the 7 required attrs) → inject `="0"`. Wired
-//!    via [`load_docx_tolerant`].
-//!  - **RULE 3 (slides' `a:custGeom`) RETIRED**: slides are read object by object, a
-//!    `custGeom` from its markup (`engine/raw_shape.rs`), so none stops a parse.
-//!
-//! ## The fix: lenient fork codegen (deletes this module)
-//!
-//! Make the fork codegen lenient: funnel `use="required"` through the existing
-//! `is_optional` flag (which already drives `Option<T>` type + skip-if-none
-//! serializer) so a listed attr becomes a faithful, round-trip-safe `Option` in
-//! ONE edit, with defaults applied at USE time (computed/render layer), never at
-//! parse time. When that lands, this whole module + its `zip` dep
-//! are deleted and the loaders call the fork directly.
+//!  - tables of a document that nest deeper than the stack goes, which are cut
+//!    ([`wml_nesting`]);
+//!  - a package of the Strict conformance class, whose namespaces and relationship
+//!    types they do not know. It is translated ([`strict`]).
 
-/// Shared byte-scanning primitives (find tag end honoring quotes, attr-present,
-/// UTF-8 lead-byte length) used by every rule's tag-scan-inject discipline.
-/// `pub(crate)`: the `sml::index` grid pre-scan reuses `find_tag_end` for
-/// its quote-aware sheetData/row scanning (the same discipline).
-pub(crate) mod xml_scan;
-
-/// Reading a part out of the package, for the rules whose repair target is an
-/// interior one (`word/document.xml`).
-mod zip_read;
-
-// RULE 1 — SML `<col>` @min/@max (feature `sml`; migrated from sml/shim.rs).
-#[cfg(feature = "sml")]
-mod sml_col;
-#[cfg(feature = "sml")]
-pub(crate) use sml_col::repair_col_attrs as sml_col_attrs;
-
-// RULE 4 (opc_abs_target) RETIRED: absolute rels Targets are now resolved by
-// the parser itself (ooxml-opc resolve_part_path, fork durable fix) — the
-// eager .rels pre-scan and open_xlsx_tolerant are gone. The end-to-end shapes
-// stay pinned in sml/tests.rs (renderer_from_xlsx_renders_absolute_*).
-
-// RULE 7 — table-nesting depth cap (EAGER: stack overflow is uncatchable).
 mod wml_nesting;
 pub(crate) use wml_nesting::checked_docx;
 
-// RULE 6 — ISO Strict → Transitional namespace downgrade (translation shim;
-// retirable if the fork gains native Strict-namespace support). For all three formats.
 pub(crate) mod strict;
-
-// RULE 5 — WML malformed-input normalization (always compiled, same pipeline
-// as RULE 2: dispatch-on-Invalid, one document.xml rewrite, one re-parse).
-mod wml_malformed;
-
-// RULE 2 — WML pgMar gutter (always compiled; the docx path is never feature-
-// gated).
-mod wml_pgmar;
-pub(crate) use wml_pgmar::{load_docx_tolerant, RepairedDocx};
-// Re-exported only for the repair test battery (unused by the lib itself).
-#[cfg(test)]
-pub(crate) use wml_pgmar::repair_pgmar_attrs as wml_pgmar_attrs;
 
 #[cfg(test)]
 mod tests;

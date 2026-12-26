@@ -92,18 +92,24 @@ impl TableLine {
     }
 }
 
-/// The table `t` in a frame whose corner is `at`, EMU.
-pub(super) fn build_slide_table(t: &CTTable, at: (i64, i64), styles: &TableStyles, slide: &Slide, fonts: &FontCache) -> SlideTable {
+/// The table `t` in a frame whose corner is `at` and that is `room` wide, EMU.
+pub(super) fn build_slide_table(t: &CTTable, at: (i64, i64), room: i64, styles: &TableStyles, slide: &Slide, fonts: &FontCache) -> SlideTable {
     let pr = t.tbl_pr.as_deref();
     let scheme: SchemeColor = &|v| resolve_scheme_color(v, &slide.theme);
     let look = Look::of(pr, styles, (t.tr.len(), t.tbl_grid.grid_col.len()), slide.layout.master.format.as_deref(), scheme);
 
     // Where its columns begin, and where the last one ends. Guessed: in a table that runs from
     // right to left (`tblPr@rtl`) all is mirrored, the sides that lines name as well.
+    // Guessed too: columns without a width, which the schema requires, share what the others
+    // leave of the frame.
+    let grid = &t.tbl_grid.grid_col;
+    let given = grid.iter().fold(0_i64, |sum, column| sum.saturating_add(emu(&column.width)));
+    let lacking = grid.iter().filter(|column| column.width.is_empty()).count() as i64;
+    let share = room.saturating_sub(given).max(0) / lacking.max(1);
     let mut columns = vec![0];
     let mut wide = 0_i64;
-    for column in &t.tbl_grid.grid_col {
-        wide = wide.saturating_add(emu(&column.width));
+    for column in grid {
+        wide = wide.saturating_add(if column.width.is_empty() { share } else { emu(&column.width) });
         columns.push(wide);
     }
     let is_rtl = pr.and_then(|pr| pr.rtl).unwrap_or(false);

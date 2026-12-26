@@ -1,7 +1,7 @@
 //! Which sheet a workbook opens on, which ones can be seen, and the colour of their
 //! tabs (§18.2.19, §18.2.30, §18.3.1.93).
 
-use crate::sml::shim::SheetWarning;
+use crate::sml::SheetWarning;
 use crate::sml::SmlRenderer;
 
 use super::look_tests::NS;

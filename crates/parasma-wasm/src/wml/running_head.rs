@@ -143,7 +143,7 @@ fn instructions(blocks: &[BlockContent], mut each: impl FnMut(&str)) {
         for (run, ctx) in content_walk::runs_in(&p.paragraph_content, Default::default()) {
             if let Some(fld) = ctx.simple_field.filter(|f| simple != Some(*f as *const _)) {
                 simple = Some(fld as *const _);
-                each(&field::simple_instr(fld));
+                each(field::simple_instr(fld));
             }
             for rc in &run.run_content {
                 match rc {

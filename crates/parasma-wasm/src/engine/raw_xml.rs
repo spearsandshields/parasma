@@ -19,28 +19,16 @@ pub(crate) fn xml_local_name(s: &str) -> &str {
 /// property the retired replace-chain spelling got from ordering `&amp;` last
 /// (equivalence pinned by `unified_decoder_matches_the_retired_replace_chain`).
 pub(crate) fn decode_xml_entities(s: &str) -> String {
-    decode(s, false, false)
+    decode(s, false)
 }
 
 /// Decode the five named entities PLUS decimal/hex numeric character
 /// references (`&#8226;` / `&#x2022;`). A malformed/unknown reference emits
 /// the `&` and rescans from the next char (`a&unknown;b` stays verbatim).
-/// Used where the fork hands attribute text through raw and the value may
-/// carry char refs (PML bullet chars, a WML simple field's instruction).
+/// For values that are read from the markup as it is written, or kept raw. Those of
+/// the generated types have their references read.
 pub(crate) fn decode_char_refs(s: &str) -> String {
-    decode(s, true, false)
-}
-
-/// Like [`decode_char_refs`] but a malformed/unknown `&…;` reference is kept
-/// VERBATIM through its `;` (never re-examined for nested entities). The WML
-/// numbering `lvlText` posture — pinned by
-/// `wml::numbering::tests::decodes_numeric_and_named_lvl_text_entities`.
-///
-/// The two malformed-input recoveries differ only on pathological nesting
-/// (`&&amp;`: rescan → `&&`, verbatim → `&&amp;`). Both persist as the merge was
-/// byte-preserving; collapsing them is a separate, declared behavior change.
-pub(crate) fn decode_char_refs_verbatim(s: &str) -> String {
-    decode(s, true, true)
+    decode(s, true)
 }
 
 /// The start of `text`: its first `most` characters, cut between two of them.
@@ -53,9 +41,8 @@ pub(crate) fn first_chars(text: &str, most: usize) -> &str {
 
 /// The ONE entity-decode spelling (it replaces the four divergent copies in
 /// engine/vml, sml/model, wml/numbering and pml/shape). `numeric` arms
-/// `&#NN;`/`&#xHH;` decoding; `keep_malformed` selects the unknown-reference
-/// recovery (see [`decode_char_refs_verbatim`]).
-fn decode(s: &str, numeric: bool, keep_malformed: bool) -> String {
+/// `&#NN;`/`&#xHH;` decoding.
+fn decode(s: &str, numeric: bool) -> String {
     if !s.contains('&') {
         return s.to_string();
     }
@@ -86,18 +73,13 @@ fn decode(s: &str, numeric: bool, keep_malformed: bool) -> String {
             };
             c.map(|c| (c, semi))
         });
-        match (decoded, keep_malformed, after.find(';')) {
-            (Some((c, semi)), _, _) => {
+        match decoded {
+            Some((c, semi)) => {
                 out.push(c);
                 rest = &after[semi + 1..];
             }
-            // Malformed with a closing `;` in reach: keep the whole span.
-            (None, true, Some(semi)) => {
-                out.push_str(&after[..=semi]);
-                rest = &after[semi + 1..];
-            }
             // Malformed: emit the `&` and rescan from the next char.
-            (None, ..) => {
+            None => {
                 out.push('&');
                 rest = &after[1..];
             }

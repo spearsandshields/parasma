@@ -22,7 +22,7 @@ use super::color::parse_dml_pct;
 use super::counter::{self, CounterStyle};
 use super::fonts::{self, font_slot_class, FontCache, FontSlot, DEFAULT_FONT_FAMILY};
 use super::geom::Insets;
-use super::raw_xml::{decode_char_refs, scan_attr_str};
+use super::raw_xml::scan_attr_str;
 use super::symbol_font::{SymbolFace, SymbolFont};
 use super::units::{emu_to_px, length_px, pt_to_px};
 
@@ -698,7 +698,7 @@ pub(crate) fn faces_of(paragraphs: &[TextParagraph], rules: &BodyRules, chain: &
             add_all(styles.faces(props, text, theme), text);
         }
         if let (Some(faces), Some(EGTextBullet::BuChar(bullet))) = (styles.bullet_faces(theme), styles.p(|p| p.text_bullet.as_deref())) {
-            add_all(faces, &decode_char_refs(&bullet.char));
+            add_all(faces, &bullet.char);
         }
     }
 }
@@ -923,8 +923,7 @@ fn read_bullet<'a>(styles: &Styles<'a>, level: usize, first: RunProps<'a>, numbe
     let number = numbers.next(level, list.clone());
     let (text, number) = match own? {
         EGTextBullet::BuNone(_) => return None,
-        // The parser keeps the character references of an attribute.
-        EGTextBullet::BuChar(bullet) => (decode_char_refs(&bullet.char), None),
+        EGTextBullet::BuChar(bullet) => (bullet.char.clone(), None),
         EGTextBullet::BuAutoNum(_) => {
             let number = number?;
             let (text, counts) = format_autonum(&list?.0, number);

@@ -19,11 +19,25 @@ use crate::engine::images::{ImageBytes, MediaParts, PartBytes};
 use crate::engine::raw_xml::xml_local_name;
 use crate::engine::vml::names_imagedata_rel;
 use crate::field;
+use crate::package_limits::PackageLimit;
+use crate::repair::{checked_docx, strict::downgrade_strict_package};
 use crate::wml::content_walk::ContentMut;
 use crate::wml::hdr_ftr::HdrFtrSlot;
+use crate::wml::markup_compat::resolve_package;
 use crate::engine::link::link_to;
 use crate::wml::numbering::{MarkerRunOverrides, NumberingLevelDef, PictureBullet, LEVELS};
 use crate::wml::section::{PageGeometry, PageNumbering, SectionBreakType};
+
+/// The package of a document as the parser takes it: within the limits, its tables cut
+/// where they nest too deep, of the Transitional class, and with the branch in place of
+/// each `mc:AlternateContent` (ECMA-376 Part 3) that the engine can draw, so the text
+/// boxes and shapes that Word 2010 and later write inside it reach every reader as
+/// ordinary content.
+pub(crate) fn readable_package(bytes: Vec<u8>) -> Result<Vec<u8>, PackageLimit> {
+    let bytes = checked_docx(bytes)?;
+    let bytes = downgrade_strict_package(&bytes).unwrap_or(bytes);
+    Ok(resolve_package(bytes))
+}
 
 // ─── Section model ─────────────────────────────────────────────────────────
 

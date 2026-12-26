@@ -5,7 +5,7 @@ use std::cell::Cell;
 use crate::engine::displaylist::DrawCmd;
 use crate::sml::grid::sheet_spans;
 use crate::sml::select::CellRange;
-use crate::sml::shim::SheetWarning;
+use crate::sml::SheetWarning;
 use crate::{LoadedDoc, SearchOpts, Viewer};
 
 use super::chart_tests::CHART_PART;
@@ -252,11 +252,11 @@ fn a_damaged_chart_sheet_does_no_harm() {
     let sheets = [("", dialog), ("", cut), ("", "<chartsheet/>".to_string()), ("", work_sheet("")), ("", good)];
     let viewer = opened(4, &sheets, &at([0, 0, 300, 200], CHART));
     let book = sheet(&viewer);
-    let dropped: Vec<_> = book.warnings().iter().filter_map(|warning| if let SheetWarning::SheetDropped { sheet, .. } = warning { Some(*sheet) } else { None }).collect();
-    assert_eq!(dropped, [0, 1, 2]);
-    assert_eq!(tabs(&viewer).iter().map(|tab| &*tab.0).collect::<Vec<_>>(), ["S4", "S5"]);
-    assert_eq!(book.active_sheet(), 1);
-    // One without a drawing is a white page.
+    let dropped: Vec<_> = book.warnings().iter().map(|SheetWarning::SheetDropped { sheet, .. }| *sheet).collect();
+    assert_eq!(dropped, [0, 1]);
+    assert_eq!(tabs(&viewer).iter().map(|tab| &*tab.0).collect::<Vec<_>>(), ["S3", "S4", "S5"]);
+    assert_eq!(book.active_sheet(), 2);
+    // One without a drawing is a white page, as is the empty one above.
     let bare = opened(0, &[("", chart_sheet("").replace(r#"<drawing r:id="rId1"/>"#, ""))], "");
     assert_eq!(seen(&bare), [vec![], vec![]]);
     assert_eq!(bare.page_px(0), (1056.0, 816.0));

@@ -19,17 +19,16 @@ use ooxml_sml::types::{Cell, CellType, Font, Format, Row, Stylesheet};
 
 use crate::engine::fonts::{self, FontCache};
 use crate::engine::numfmt::{general, text_of, written, NumberFormat, RawValue, GENERAL_CHARS};
-use crate::engine::raw_xml::{decode_char_refs, first_chars};
+use crate::engine::raw_xml::first_chars;
 use crate::engine::typed_xml::read_first;
 use crate::engine::units::pt_to_px;
 use crate::field::DateTime;
-use crate::repair::xml_scan::find_tag_end;
 
 use super::blank::blank_format;
 use super::chart_sheet::ChartPage;
 use super::format::{CellFormat, CellFormats};
 use super::heights::{given, RowHeights};
-use super::index::{attr_val, next_tag, tag_name};
+use super::index::{attr_val, find_tag_end, next_tag, tag_name};
 use super::merges::Merges;
 use super::rules::Rules;
 use super::runs::RunFonts;
@@ -69,11 +68,11 @@ pub(super) fn font_size(font: &Font) -> Option<f64> {
 }
 
 /// The name of a sheet as its author wrote it, from its `<sheet name=…>`
-/// (§18.2.19), which spells `&` as `&amp;` and a line break as `_x000a_`, as in a file
+/// (§18.2.19), which spells a line break as `_x000a_`, as in a file
 /// that Excel wrote. Its start alone is kept: each page and each match of a search
 /// carries it. Drawings are found by this name.
-pub(crate) fn sheet_name(attribute: &str) -> String {
-    first_chars(&text::read(&decode_char_refs(attribute)), MAX_NAME).to_string()
+pub(crate) fn sheet_name(name: &str) -> String {
+    first_chars(&text::read(name), MAX_NAME).to_string()
 }
 
 /// The format of the workbook's Normal style: the style with `builtinId="0"`
@@ -456,9 +455,6 @@ pub(crate) struct SheetModel {
     pub(crate) view: ViewFlags,
     /// The Normal font's Maximum Digit Width ([`SheetFont::digit_px`]).
     pub(crate) mdw: f64,
-    /// Whether this sheet was recovered via the `<col>` render-only pre-repair (its
-    /// `<col>` widths defaulted). Surfaced later via documentInfo.
-    pub(crate) col_widths_degraded: bool,
     /// Merged-cell regions (§18.3.1.55), parsed from `<mergeCells>/<mergeCell>`.
     pub(crate) merges: Rc<Merges>,
     pub(crate) tables: Rc<Tables>,
@@ -487,7 +483,6 @@ impl SheetModel {
         sheet: &ResolvedSheet,
         normal_font: &SheetFont,
         font_cache: &FontCache,
-        col_widths_degraded: bool,
         formats: &Rc<CellFormats>,
     ) -> Self {
         let mdw = normal_font.digit_px(font_cache);
@@ -517,7 +512,6 @@ impl SheetModel {
             default_col_width,
             view: ViewFlags::of(sheet),
             mdw,
-            col_widths_degraded,
             merges,
             // A sheet does not have them: they are in parts of their own.
             tables: Default::default(),
@@ -640,8 +634,7 @@ fn cell_value(cell: &Cell, context: &ResolveContext, strings: &[CellString], dat
     match cell.resolved_value(context) {
         Resolved::Empty if cell.formula.is_some() => CellValue::Unknown,
         Resolved::Empty => CellValue::Empty,
-        // The parser does not know the type `d`, and hands such a cell over without one.
-        Resolved::String(s) => match date_serial(&s, date1904).filter(|_| cell.cell_type.is_none()) {
+        Resolved::String(s) => match date_serial(&s, date1904).filter(|_| cell.cell_type == Some(CellType::D)) {
             Some(n) => CellValue::Number(n),
             None => CellValue::Text(text::read(&s).into()),
         },
@@ -786,14 +779,22 @@ fn row_hidden(row: &Row) -> bool {
 /// The `<cols>/<col>` runs from left to right, none over another, as [`col_run`]
 /// needs them. So there are no more of them than columns, however many the file
 /// has. Declared: one that lies over others counts from where it starts, or from
-/// the end of the one there, up to the next. The standard has no rule for it.
+/// the end of the one there, up to the next. The standard has no rule for it. And one
+/// without `@min` and `@max`, which are required, is the next column after the one before
+/// it.
 /// `pub(crate)`: reused verbatim by the Grid-v2 husk parse (`sml::index`).
 /// `hidden`: `@hidden` (§18.3.1.13), or the Excel equivalence `width="0"` +
 /// `customWidth` (float-dust guarded).
 pub(crate) fn collect_col_runs(sheet: &ResolvedSheet) -> Rc<[ColRun]> {
     let mut runs: Vec<ColRun> = Vec::new();
+    let mut last = 0u32;
     for col in sheet.columns().iter().flat_map(|cols| &cols.col) {
-        let first = col.start_column.max(1);
+        // The parser has 0 for what is missing.
+        let first = match (col.start_column, col.end_column) {
+            (0, 0) => last.saturating_add(1),
+            (start, _) => start.max(1),
+        };
+        last = if col.end_column == 0 { first } else { col.end_column };
         let mut at = runs.partition_point(|r| r.max < first);
         let min = match runs.get(at) {
             Some(there) if there.min <= first => {
@@ -802,7 +803,7 @@ pub(crate) fn collect_col_runs(sheet: &ResolvedSheet) -> Rc<[ColRun]> {
             }
             _ => first,
         };
-        let max = runs.get(at).map_or(MAX_ADDRESSABLE_COL, |next| next.min - 1).min(col.end_column);
+        let max = runs.get(at).map_or(MAX_ADDRESSABLE_COL, |next| next.min - 1).min(last);
         if min > max {
             continue;
         }

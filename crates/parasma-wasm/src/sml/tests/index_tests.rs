@@ -55,30 +55,23 @@ fn assert_index_equivalent(bytes: Vec<u8>, exact: bool) -> usize {
 
     let r = SmlRenderer::from_xlsx(bytes.clone()).expect("from_xlsx");
     // The eager v1 truth, built STANDALONE (the renderer no longer holds
-    // materialized sheets): `<col>`-tolerant shim load + from_resolved
-    // + continuous_page, exactly the eager path.
+    // materialized sheets): from_resolved + continuous_page, exactly the eager path.
     let mut wb = ooxml_sml::workbook::Workbook::from_reader(std::io::Cursor::new(bytes)).expect("tolerant open");
     let names: Vec<String> = wb.sheet_names().iter().map(|s| s.to_string()).collect();
-    let (eager_sheets, _warnings) = crate::sml::shim::load_sheets_tolerant(&mut wb);
+    let eager_sheets: Vec<_> = (0..names.len()).filter_map(|i| wb.resolved_sheet(i).ok()).collect();
     let mdw = r.normal_font().digit_px(&fc);
 
     let mut checked = 0usize;
     for (wi, name) in names.iter().enumerate() {
         // Match by NAME (a dropped sheet shifts indices off workbook order).
-        let Some(ls) = eager_sheets.iter().find(|ls| ls.sheet.name() == name.as_str()) else {
+        let Some(eager) = eager_sheets.iter().find(|sheet| sheet.name() == name.as_str()) else {
             continue;
         };
         let xml = wb.sheet_xml(wi).expect("sheet_xml");
         let idx = SheetIndex::build(name.as_str().into(), xml, &Default::default(), &[]).expect("index build");
 
         // ── husk metadata == eager model metadata ────────────────────────────
-        let mut model = SheetModel::from_resolved(
-            &ls.sheet,
-            r.normal_font(),
-            &fc,
-            ls.col_widths_degraded,
-            &r.formats,
-        );
+        let mut model = SheetModel::from_resolved(eager, r.normal_font(), &fc, &r.formats);
         assert_eq!(*idx.name, *model.name, "sheet name");
         assert_eq!(idx.col_runs, model.col_runs, "{name}: husk col runs");
         assert_eq!(
@@ -91,12 +84,11 @@ fn assert_index_equivalent(bytes: Vec<u8>, exact: bool) -> usize {
         );
         assert_eq!(idx.view, model.view, "{name}: husk view flags");
         assert_eq!(idx.merges, model.merges, "{name}: husk merges");
-        assert_eq!(idx.col_widths_degraded, ls.col_widths_degraded, "{name}: degraded flag");
         // The v1-mirror used range IS what paginate consumes as dimensions.
         assert_eq!(idx.used_range_v1, model.dimensions, "{name}: used range (v1 mirror)");
 
         // ── row entries == fork rows (offsets, numbering, ht, col bounds) ────
-        let fork_rows: Vec<_> = ls.sheet.rows().collect();
+        let fork_rows: Vec<_> = eager.rows().collect();
         assert_eq!(idx.rows.len(), fork_rows.len(), "{name}: present-row count");
         let mut next_row = 1u32;
         for (e, row) in idx.rows.iter().zip(&fork_rows) {

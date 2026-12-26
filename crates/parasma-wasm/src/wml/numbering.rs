@@ -149,10 +149,8 @@ pub(crate) const LEVELS: i64 = 9;
 const MAX_LABEL: usize = 255;
 
 /// A `w:lvlText` (§17.9.11) as a level keeps it.
-pub(crate) fn level_text(raw: &str) -> Rc<str> {
-    // The parser hands the character references of an attribute through
-    // verbatim. Undecoded, `&#8226;` is seven glyphs wide.
-    first_chars(&crate::engine::raw_xml::decode_char_refs_verbatim(raw), MAX_LABEL).into()
+pub(crate) fn level_text(value: &str) -> Rc<str> {
+    first_chars(value, MAX_LABEL).into()
 }
 
 /// One level as one num instance numbers with it. The instances of an abstract
@@ -602,23 +600,6 @@ fn padded_decimal(format: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn decodes_numeric_and_named_lvl_text_entities() {
-        let decoded = |raw| level_text(raw).to_string();
-        // §17.9 char references the parser leaves verbatim. A bullet `&#8226;`
-        // must become the single • glyph (so it measures ~6px, not the literal
-        // 7-char string that would overflow its hanging slot — the overflow trigger).
-        assert_eq!(decoded("&#8226;"), "\u{2022}");
-        assert_eq!(decoded("&#x2022;"), "\u{2022}");
-        assert_eq!(decoded("&#X2022;"), "\u{2022}");
-        assert_eq!(decoded("a &amp; b"), "a & b");
-        assert_eq!(decoded("%1)"), "%1)"); // no entity, untouched
-        // Malformed / unknown refs are preserved verbatim rather than dropped.
-        assert_eq!(decoded("R&D"), "R&D");
-        assert_eq!(decoded("&unknown;"), "&unknown;");
-        assert_eq!(decoded("&#zzz;"), "&#zzz;");
-    }
 
     fn def(fmt: STNumberFormat, text: &str, restart: Option<i64>) -> NumberingLevelDef {
         NumberingLevelDef {

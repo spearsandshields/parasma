@@ -113,10 +113,9 @@ pub(crate) fn key_picture(fill: Option<&mut EGFillProperties>, key: &mut dyn FnM
 
 /// A shape's or picture's shape properties (`wps:spPr`, `pic:spPr`, `xdr:spPr`, `p:spPr`:
 /// `a:CT_ShapeProperties`, §20.1.2.2.35) as the shared
-/// shape model reads them. The typed
-/// parser rejects a `custGeom`'s path points, so the `custGeom` comes out
-/// before the parse and its path is read from the markup instead. `None` when the rest
-/// does not parse.
+/// shape model reads them. The generated types cannot hold a `custGeom`'s path points,
+/// so the `custGeom` comes out before the parse and its path is read from the markup
+/// instead. `None` when the rest does not parse.
 pub(crate) fn shape_props(sp_pr: &RawXmlElement, group_fill: Option<&Rc<GroupFill>>) -> Option<ShapeProps> {
     let mut rest = sp_pr.clone();
     let mut custgeom = None;

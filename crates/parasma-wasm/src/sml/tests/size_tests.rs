@@ -288,9 +288,9 @@ fn a_part_that_is_named_many_times_is_read_a_few_times() {
         ("xl/media/one.png", "0123456789"),
     ]);
     let pictures = |most| {
-        let mut package = OpcPackage::open(&bytes);
-        let book = WorkbookPart::read(package.as_mut());
-        let images = drawings::parse_workbook_drawings(package.as_mut(), &book, &Common::new(""), most).images;
+        let package = &mut OpcPackage::open(&bytes).expect("a package");
+        let book = WorkbookPart::read(package).expect("a workbook");
+        let images = drawings::parse_workbook_drawings(package, &book, &Common::new(""), most).images;
         assert!(images.iter().all(|(_, image)| Rc::ptr_eq(&image.data, &images[0].1.data)), "one picture is held once");
         images.len()
     };

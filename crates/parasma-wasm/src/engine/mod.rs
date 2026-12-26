@@ -43,9 +43,7 @@ pub(crate) mod link;
 /// Shared OPC package layer: one archive open per byte image + a
 /// parse-once `.rels` cache + the ONE rel-target resolver, replacing the 11
 /// per-site fork `Package::open(bytes.to_vec())` spellings in sml/ and pml/.
-/// Feature-gated exactly like its `dep:ooxml-opc` dependency (armed by `sml`
-/// and `pml` only) so docx-only builds stay byte-identical.
-#[cfg(any(feature = "sml", feature = "pml"))]
+/// The rewrites of a document go through it too.
 pub(crate) mod opc;
 pub(crate) mod paint;
 /// Rebuilding a package with some parts replaced, for the loaders that rewrite

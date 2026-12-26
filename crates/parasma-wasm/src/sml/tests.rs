@@ -1,4 +1,4 @@
-//! Native tests for the SML grid model + geometry + `<col>` containment shim.
+//! Native tests for the SML grid model + geometry.
 //!
 //! All tests are web-sys-free: they build minimal `.xlsx` packages in-test with
 //! the `zip` dev-dependency (no binary fixtures in git; bytes reproducible from
@@ -71,7 +71,6 @@ use super::fill::CellFill;
 use super::format::CellFormats;
 use super::grid::{self, chars_to_file_width, file_width_to_px, PageBox};
 use super::model::{HAlign, SheetModel, ViewFlags};
-use super::shim;
 use super::SmlRenderer;
 use crate::engine::fonts::FontCache;
 
@@ -176,10 +175,7 @@ fn load_model(sheet_xml: &str, strings: &[&str], fc: &FontCache) -> SheetModel {
     let mut wb = Workbook::from_reader(Cursor::new(bytes)).expect("workbook open");
     let normal = super::model::SheetFont::normal(wb.styles());
     let formats = CellFormats::read(wb.styles(), &normal, &Default::default(), "", false).into();
-    let (sheets, warnings) = shim::load_sheets_tolerant(&mut wb);
-    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
-    let ls = sheets.into_iter().next().expect("one sheet");
-    SheetModel::from_resolved(&ls.sheet, &normal, fc, ls.col_widths_degraded, &formats)
+    SheetModel::from_resolved(&wb.resolved_sheet(0).expect("one sheet"), &normal, fc, &formats)
 }
 
 // ─── §18.3.1.13 width formula — the spec worked vector ────────────────────────
@@ -575,64 +571,6 @@ fn cell_at_round_trips_through_gutter_shifted_grid() {
 //
 const ORACLE_GEOMETRY_HASH: u64 = 0x8f76ef75cfe77bf3;
 
-// ─── `<col>` shim: malformed <col> tolerance ────────────────────────────────
-
-#[test]
-fn malformed_col_missing_min_max_is_tolerated() {
-    let fc = calibri_font_cache();
-    // <col width="20"/> lacks @min/@max → strict sml-styling parse would fail
-    // the whole sheet. The shim's render-only pre-repair injects
-    // them so the sheet still renders.
-    let sheet = r#"<?xml version="1.0"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <dimension ref="A1:A1"/>
-  <cols><col width="20"/></cols>
-  <sheetData><row r="1"><c r="A1" t="n"><v>7</v></c></row></sheetData>
-</worksheet>"#;
-    let bytes = xlsx_with(sheet, &sst(&[]));
-    let mut wb = Workbook::from_reader(Cursor::new(bytes)).expect("workbook open");
-
-    // Sanity: the strict per-sheet path DOES fail on the malformed <col>.
-    assert!(wb.resolved_sheet(0).is_err(), "strict parse must reject missing @min/@max");
-
-    // The shim contains it: the sheet loads, flagged degraded, with a warning.
-    let (sheets, warnings) = shim::load_sheets_tolerant(&mut wb);
-    assert_eq!(sheets.len(), 1, "sheet must still render via the shim");
-    assert!(sheets[0].col_widths_degraded);
-    assert_eq!(warnings.len(), 1);
-    assert!(matches!(
-        warnings[0],
-        shim::SheetWarning::ColWidthsRepaired { sheet: 0 }
-    ));
-
-    let normal = super::model::SheetFont::normal(wb.styles());
-    let formats = CellFormats::read(wb.styles(), &normal, &Default::default(), "", false).into();
-    let model = SheetModel::from_resolved(&sheets[0].sheet, &normal, &fc, sheets[0].col_widths_degraded, &formats);
-    assert!(model.col_widths_degraded);
-    // The cell still renders.
-    let pages = grid::paginate(&model, PageBox::default(), &());
-    assert_eq!(pages[0].cells[0].text, "7");
-}
-
-#[test]
-fn repair_col_attrs_injects_only_missing() {
-    // min present, max missing → only @max injected, byte-preserving otherwise.
-    let xml = br#"<worksheet><cols><col min="3" width="20"/></cols></worksheet>"#;
-    let out = shim::repair_col_attrs(xml);
-    let s = String::from_utf8(out).unwrap();
-    assert!(s.contains(r#"min="3""#), "existing @min preserved");
-    assert!(s.contains(r#"max="1""#), "missing @max injected (running index)");
-    assert!(s.contains(r#"width="20""#), "other attrs preserved");
-
-    // Both present → untouched (idempotent).
-    let xml2 = br#"<col min="1" max="2" width="5"/>"#;
-    assert_eq!(shim::repair_col_attrs(xml2), xml2.to_vec());
-
-    // A non-col tag containing "min" is not mangled.
-    let xml3 = br#"<dimension ref="A1:B2"/>"#;
-    assert_eq!(shim::repair_col_attrs(xml3), xml3.to_vec());
-}
-
 // ─── SmlRenderer wiring (from_xlsx → paginate_all) ──────────────────────────
 //
 // These exercise the renderer the Viewer dispatches into. The wasm-only paths
@@ -869,27 +807,19 @@ fn sheet_spans_run_length_groups_contiguous_sheets() {
     assert!(grid::sheet_spans(&[]).is_empty(), "no pages → no spans");
 }
 
+/// Some programs write columns without `@min` and `@max`, which §18.3.1.13 requires.
+/// Such a one comes after the one before it.
 #[test]
-fn renderer_recovers_malformed_col_with_warning() {
-    let fc = calibri_font_cache();
-    // <col width="20"/> lacks @min/@max → strict parse fails the sheet; the
-    // renderer's shim path must recover it AND surface the degraded warning.
-    let sheet = r#"<?xml version="1.0"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <dimension ref="A1:A1"/>
-  <cols><col width="20"/></cols>
-  <sheetData><row r="1"><c r="A1" t="n"><v>7</v></c></row></sheetData>
-</worksheet>"#;
-    let bytes = xlsx_with(sheet, &sst(&[]));
-    let r = SmlRenderer::from_xlsx(bytes).expect("from_xlsx must not fail the whole workbook");
-    assert_eq!(r.warnings().len(), 1, "the repair records one warning");
-    assert!(matches!(
-        r.warnings()[0],
-        shim::SheetWarning::ColWidthsRepaired { sheet: 0 }
-    ));
-    let pages = r.paginate_all(&fc);
-    assert_eq!(pages.len(), 1);
-    assert_eq!(pages[0].cells[0].text, "7", "cell still renders after repair");
+fn a_column_that_does_not_say_which_it_is_is_the_next_one() {
+    let sheet = |cols: &str| format!(r#"<worksheet><cols>{cols}</cols><sheetData><row r="1"><c r="A1"><v>7</v></c></row></sheetData></worksheet>"#);
+    let runs = |cols: &str| {
+        let r = SmlRenderer::from_xlsx(xlsx_with(&sheet(cols), &sst(&[]))).expect("from_xlsx");
+        assert!(r.warnings().is_empty());
+        r.indexes[0].col_runs.iter().map(|run| (run.min, run.max, run.width.unwrap())).collect::<Vec<_>>()
+    };
+    assert_eq!(runs(r#"<col width="20"/><col width="30"/>"#), [(1, 1, 20.0), (2, 2, 30.0)]);
+    assert_eq!(runs(r#"<col min="2" max="4" width="20"/><col width="30"/>"#), [(2, 4, 20.0), (5, 5, 30.0)]);
+    assert_eq!(runs(r#"<col min="3" width="20"/>"#), [(3, 3, 20.0)]);
 }
 
 #[test]
@@ -1412,9 +1342,7 @@ mod style_tests {
         // the OPC theme self-parse is covered by the renderer-level tests).
         let colors = super::super::model::ColorCtx::build(Default::default(), wb.styles());
         let formats = CellFormats::read(wb.styles(), &normal, &colors, "", false).into();
-        let (sheets, _w) = shim::load_sheets_tolerant(&mut wb);
-        let ls = sheets.into_iter().next().expect("one sheet");
-        SheetModel::from_resolved(&ls.sheet, &normal, fc, ls.col_widths_degraded, &formats)
+        SheetModel::from_resolved(&wb.resolved_sheet(0).expect("one sheet"), &normal, fc, &formats)
     }
 
     /// The styled.xlsx acceptance stylesheet (blue header fill + white bold
@@ -4095,16 +4023,11 @@ mod extract_tests {
     }
 }
 
-/// O(1)-opens pin: one `from_xlsx` load performs exactly ONE
-/// `engine::opc::OpcPackage` open (central-directory + content-types parse),
-/// shared by the theme, SST and drawings self-parses (rather than opening the
-/// archive three times over three fresh `bytes.to_vec()` copies).
-/// SCOPE: `OPEN_COUNT` instruments OUR shared handle only — the fork's own
-/// internal parse and `repair/`'s failure-path `ZipArchive` opens are separate
-/// and deliberately uncounted (repair only runs when a load has already
-/// failed).
+/// O(1)-opens pin: one `from_xlsx` load opens the package
+/// (central-directory + content-types parse) once to see whether it is a Strict one, and
+/// once for all of its parts.
 #[test]
-fn xlsx_load_opens_the_opc_package_exactly_once() {
+fn xlsx_load_opens_the_opc_package_once_for_all_parts() {
     let bytes = xlsx_with(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
@@ -4118,7 +4041,7 @@ fn xlsx_load_opens_the_opc_package_exactly_once() {
     let before = crate::engine::opc::OPEN_COUNT.with(|c| c.get());
     let r = SmlRenderer::from_xlsx(bytes).expect("from_xlsx");
     let opens = crate::engine::opc::OPEN_COUNT.with(|c| c.get()) - before;
-    assert_eq!(opens, 1, "one shared OpcPackage per xlsx load, got {opens}");
+    assert_eq!(opens, 2);
     assert_eq!(r.indexes.len(), 1, "the load still resolves the sheet");
 }
 

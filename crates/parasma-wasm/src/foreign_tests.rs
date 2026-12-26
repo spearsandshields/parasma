@@ -1,0 +1,308 @@
+//! Files that other programs write: whose parts are named otherwise than their
+//! relationships name them (ECMA-376 Part 2), or that lack something the schema
+//! requires. What counts is what a page draws of them.
+
+use crate::engine::displaylist::DrawCmd;
+use crate::oracle_tests::{build_docx, load_test_fonts};
+use crate::{LoadedDoc, Viewer};
+
+const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const PACKAGE: &str = "http://schemas.openxmlformats.org/package/2006";
+const NAMES: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main""#;
+
+/// The entries of a package in their order.
+#[derive(Clone)]
+struct File(Vec<(String, String)>);
+
+impl File {
+    /// A package whose main part is `main`, with `parts` and where the relationships of the
+    /// main part lead: the id, the kind, the target.
+    fn new(main: &str, kind: &str, parts: &[(&str, &str)], rels: &[(&str, &str, &str)]) -> File {
+        let types = format!(
+            r#"<Types xmlns="{PACKAGE}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/{main}" ContentType="application/vnd.openxmlformats-officedocument.{kind}.main+xml"/></Types>"#
+        );
+        let all = |rels: &[(&str, &str, &str)]| {
+            let rels: String = rels.iter().map(|(id, kind, target)| format!(r#"<Relationship Id="{id}" Type="{REL}/{kind}" Target="{target}"/>"#)).collect();
+            format!(r#"<Relationships xmlns="{PACKAGE}/relationships">{rels}</Relationships>"#)
+        };
+        let (folder, name) = main.split_once('/').expect("a folder");
+        let mut entries = vec![
+            ("[Content_Types].xml".to_string(), types),
+            ("_rels/.rels".to_string(), all(&[("rId1", "officeDocument", main)])),
+            (format!("{folder}/_rels/{name}.rels"), all(rels)),
+        ];
+        entries.extend(parts.iter().map(|(name, xml)| (name.to_string(), xml.to_string())));
+        File(entries)
+    }
+
+    /// The package with each entry changed.
+    fn with(&self, change: impl Fn(&str, &str) -> (String, String)) -> File {
+        File(self.0.iter().map(|(name, xml)| change(name, xml)).collect())
+    }
+
+    /// What its first page or sheet draws: the texts, and the colours that something is
+    /// filled with.
+    fn drawn(&self) -> Vec<String> {
+        let parts: Vec<(&str, &str)> = self.0.iter().map(|(name, xml)| (&**name, &**xml)).collect();
+        let bytes = build_docx(&parts);
+        let mut viewer = Viewer::new().expect("a viewer");
+        load_test_fonts(&mut viewer);
+        let is_there = |part: &str| self.0.iter().any(|(name, _)| name.replace('\\', "/").eq_ignore_ascii_case(part));
+        let cmds = if is_there("xl/workbook.xml") {
+            viewer.load_xlsx(bytes).expect("a workbook");
+            viewer.record_grid(0, 0.0, 0.0, 800.0, 400.0, 1.0)
+        } else if is_there("ppt/presentation.xml") {
+            viewer.load_pptx(bytes).expect("a deck");
+            let LoadedDoc::Pml(deck) = &viewer.loaded else { panic!("a deck") };
+            let pages = deck.build_pages_for_test(&viewer.font_cache);
+            *viewer.pml_pages.borrow_mut() = pages;
+            viewer.record_page(0, None)
+        } else {
+            viewer.load_docx(bytes).expect("a document");
+            viewer.run_layout_native().expect("layout");
+            viewer.record_page(0, None)
+        };
+        let (mut color, mut drawn) = (String::new(), Vec::new());
+        for cmd in cmds.expect("a page") {
+            match cmd {
+                DrawCmd::SetFillStyle(css) => color = css.to_ascii_lowercase(),
+                DrawCmd::Fill | DrawCmd::FillRect { .. } | DrawCmd::FillOnPixels { .. } => drawn.push(color.clone()),
+                // The marks that keep letters from being joined are not of the file.
+                DrawCmd::FillText { text, .. } => drawn.push(text.replace('\u{200c}', "")),
+                _ => {}
+            }
+        }
+        drawn
+    }
+
+    /// The texts among what it draws, in one.
+    fn text(&self) -> String {
+        self.drawn().into_iter().filter(|mark| !mark.starts_with('#')).collect::<Vec<_>>().join("|")
+    }
+
+    fn draws(&self, mark: &str) -> bool {
+        self.drawn().iter().any(|drawn| drawn == mark)
+    }
+}
+
+// ─── The formats ────────────────────────────────────────────────────────────
+
+fn document(body: &str) -> File {
+    let xml = format!(r#"<w:document {NAMES}><w:body>{body}</w:body></w:document>"#);
+    File::new("word/document.xml", "wordprocessingml.document", &[("word/document.xml", &xml)], &[])
+}
+
+fn paragraph(text: &str) -> String {
+    format!(r#"<w:p><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#)
+}
+
+/// A workbook of one sheet without headings, so that all texts are those of its cells.
+fn workbook(styles: &str, strings: &str, cells: &str, after: &str) -> File {
+    let xmlns = format!(r#"xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" {NAMES}"#);
+    let parts = [
+        ("xl/workbook.xml", format!(r#"<workbook {xmlns}><sheets><sheet name="S" sheetId="1" r:id="s"/></sheets></workbook>"#)),
+        ("xl/styles.xml", format!("<styleSheet {xmlns}>{styles}</styleSheet>")),
+        ("xl/sharedStrings.xml", format!("<sst {xmlns}>{strings}</sst>")),
+        ("xl/worksheets/sheet1.xml", format!(r#"<worksheet {xmlns}><sheetViews><sheetView showRowColHeaders="0" workbookViewId="0"/></sheetViews><sheetData>{cells}</sheetData>{after}</worksheet>"#)),
+    ];
+    let rels = [("s", "worksheet", "worksheets/sheet1.xml"), ("t", "styles", "styles.xml"), ("u", "sharedStrings", "sharedStrings.xml")];
+    File::new("xl/workbook.xml", "spreadsheetml.sheet", &parts.each_ref().map(|(name, xml)| (*name, &**xml)), &rels)
+}
+
+/// The cells of a row with the numbers from 1 to `count`.
+fn numbers(count: usize) -> String {
+    let cells: String = ('A'..).zip(1..=count).map(|(column, n)| format!(r#"<c r="{column}1"><v>{n}</v></c>"#)).collect();
+    format!(r#"<row r="1">{cells}</row>"#)
+}
+
+/// A deck of one slide.
+fn deck(objects: &str) -> File {
+    let parts = [
+        ("ppt/presentation.xml", format!(r#"<p:presentation {NAMES}><p:sldIdLst><p:sldId id="256" r:id="s"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>"#)),
+        ("ppt/slides/slide1.xml", format!("<p:sld {NAMES}><p:cSld><p:spTree>{objects}</p:spTree></p:cSld></p:sld>")),
+    ];
+    File::new("ppt/presentation.xml", "presentationml.presentation", &parts.each_ref().map(|(name, xml)| (*name, &**xml)), &[("s", "slide", "slides/slide1.xml")])
+}
+
+/// A shape an inch high that is filled with red.
+fn shape(paragraphs: &str) -> String {
+    format!(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="S"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="7315200" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></p:spPr><p:txBody><a:bodyPr/>{paragraphs}</p:txBody></p:sp>"#
+    )
+}
+
+fn one_of_each() -> [File; 3] {
+    [
+        document(&paragraph("whole")),
+        workbook("", "<si><t>whole</t></si>", r#"<row r="1"><c r="A1" t="s"><v>0</v></c></row>"#, ""),
+        deck(&shape("<a:p><a:r><a:t>whole</a:t></a:r></a:p>")),
+    ]
+}
+
+// ─── The names of the parts ─────────────────────────────────────────────────
+
+/// Part names are compared without regard to the case of ASCII letters. A backslash is no
+/// part of one, but some programs write `xl\workbook.xml`.
+#[test]
+fn a_part_is_found_whatever_its_case_and_its_slashes() {
+    for file in one_of_each() {
+        assert_eq!(file.text(), "whole");
+        for change in [
+            |name: &str| name.replace('/', "\\"),
+            |name: &str| name.to_ascii_lowercase(),
+            |name: &str| name.to_ascii_uppercase().replace('/', "\\"),
+        ] {
+            let changed = file.with(|name, xml| (change(name), xml.to_string()));
+            assert_eq!(changed.text(), "whole", "{}", changed.0[2].0);
+        }
+    }
+}
+
+/// The checks of a package see the part that the reader sees: tables in such a one that
+/// nest too deep for the stack are cut.
+#[test]
+fn a_part_with_an_unusual_name_is_checked_too() {
+    let tables = "<w:tbl><w:tr><w:tc>".repeat(100) + &paragraph("innermost") + &"</w:tc></w:tr></w:tbl>".repeat(100);
+    let file = document(&(paragraph("before") + &tables)).with(|name, xml| (name.to_ascii_uppercase().replace('/', "\\"), xml.to_string()));
+    let text = file.text().replace('|', "");
+    assert!(text.starts_with("before") && !text.contains("innermost"), "{text}");
+}
+
+/// A package must not have such names. The first is the part, for all that read it.
+#[test]
+fn of_two_entries_with_one_name_the_first_is_the_part() {
+    for file in one_of_each() {
+        for change in [|name: &str| name.to_ascii_uppercase(), |name: &str| name.replace('/', "\\")] {
+            let mut both = file.clone();
+            both.0.extend(file.with(|name, xml| (change(name), xml.replace("whole", "other"))).0.into_iter().skip(1));
+            assert_eq!(both.text(), "whole");
+            both.0.reverse();
+            assert_eq!(both.text(), "other");
+        }
+    }
+}
+
+#[test]
+fn the_parts_of_the_package_itself_can_have_a_prefix() {
+    for file in one_of_each() {
+        let changed = file.with(|name, xml| {
+            let is_of_package = name.ends_with(".rels") || name.starts_with('[');
+            let xml = xml.replace("</", "</ns0:").replace("<R", "<ns0:R").replace("<T", "<ns0:T").replace("<D", "<ns0:D").replace("<O", "<ns0:O").replace("xmlns=", "xmlns:ns0=");
+            (name.to_string(), if is_of_package { xml } else { file.0.iter().find(|part| part.0 == name).expect("the part").1.clone() })
+        });
+        assert!(changed.0[1].1.starts_with("<ns0:Relationships xmlns:ns0="));
+        assert_eq!(changed.text(), "whole");
+    }
+}
+
+// ─── References ─────────────────────────────────────────────────────────────
+
+/// XML 1.0 §4.1: a character stands for itself, or for its number, in text and in an
+/// attribute alike. What it gives is not read again.
+#[test]
+fn a_character_can_be_written_as_its_number() {
+    let text = "5 &#8364; &#x26; &amp;amp;";
+    let shown = "5 \u{20AC} & &amp;";
+    let word = document(&paragraph(text));
+    let cells = format!(r#"<row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>{text}</t></is></c></row><row r="3"><c r="A3" t="str"><v>{text}</v></c></row>"#);
+    let book = workbook("", &format!("<si><t>{text}</t></si>"), &cells, "");
+    let slide = deck(&shape(&format!("<a:p><a:r><a:t>{text}</a:t></a:r></a:p>")));
+    assert_eq!(word.text().replace('|', ""), shown);
+    assert_eq!(book.text(), [shown; 3].join("|"));
+    assert_eq!(slide.text().replace('|', ""), shown);
+
+    let styles = r#"<numFmts><numFmt numFmtId="164" formatCode="0 &quot;&#8364; &amp;amp;&quot;"/></numFmts><cellXfs><xf/><xf numFmtId="164"/></cellXfs>"#;
+    assert_eq!(workbook(styles, "", r#"<row r="1"><c r="A1" s="1"><v>5</v></c></row>"#, "").text(), "5 \u{20AC} &amp;");
+    let bullet = deck(&shape(r#"<a:p><a:pPr marL="342900" indent="-342900"><a:buChar char="&#8364;"/></a:pPr><a:r><a:t>x</a:t></a:r></a:p>"#));
+    assert_eq!(bullet.text(), "\u{20AC}|x");
+}
+
+// ─── Something is missing ───────────────────────────────────────────────────
+
+/// §17.6.11, §17.4.37, §17.18.36: a table without properties and grid, margins without one of
+/// them, and a header of no known kind, which is then that of all pages.
+#[test]
+fn a_document_is_read_without_what_it_lacks() {
+    let table = format!("<w:tbl><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>", paragraph("cell"));
+    let section = r#"<w:sectPr><w:headerReference w:type="odd" r:id="h"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:left="1440" w:header="720"/></w:sectPr>"#;
+    let run = r#"<w:p><w:r><w:rPr><w:b/><w:sz/><w:shd w:val="clear" w:fill="FF0000"/><w:color/></w:rPr><w:t>bold</w:t></w:r></w:p>"#;
+    let body = format!(r#"<w:document {NAMES}><w:body>{run}{table}{section}</w:body></w:document>"#);
+    let header = format!("<w:hdr {NAMES}>{}</w:hdr>", paragraph("head"));
+    let parts = [("word/document.xml", &*body), ("word/header1.xml", &*header)];
+    let file = File::new("word/document.xml", "wordprocessingml.document", &parts, &[("h", "header", "header1.xml")]);
+    let mut texts: Vec<_> = file.text().split('|').map(str::to_string).collect();
+    texts.sort();
+    assert_eq!(texts, ["bold", "cell", "head"]);
+    assert!(file.draws("#ff0000"), "the property after the one without a value");
+}
+
+/// The formats that a rule can give a cell: 0 fills it with red.
+const RED: &str = r#"<fonts><font><sz val="11"/><name val="Arimo"/></font></fonts><cellXfs><xf/></cellXfs><dxfs count="1"><dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf></dxfs>"#;
+
+/// §18.3.1.10: a rule without `priority` applies, and a threshold (§18.3.1.11) of no known
+/// kind is left out without the rules beside it.
+#[test]
+fn a_rule_is_read_without_what_it_lacks() {
+    let rule = |rules: &str| format!(r#"<conditionalFormatting sqref="A1:C1">{rules}</conditionalFormatting>"#);
+    let red = r#"<cfRule type="expression" dxfId="0"><formula>A1=2</formula></cfRule>"#;
+    let sheet = |rules: &str| workbook(RED, "", &numbers(3), &rule(rules));
+    let count = |file: File| file.drawn().iter().filter(|mark| *mark == "#ff0000").count();
+    assert_eq!(count(sheet(red)), 1, "no priority");
+    for beside in [
+        r#"<cfRule type="colorScale" priority="2"><colorScale><cfvo/><cfvo type="no such"/><color rgb="FF00FF00"/><color rgb="FF0000FF"/></colorScale></cfRule>"#,
+        r#"<cfRule type="dataBar" priority="2"><dataBar><cfvo type="min"/><cfvo type="max"/></dataBar></cfRule>"#,
+        r#"<cfRule type="iconSet" priority="2"><iconSet><cfvo/><cfvo/><cfvo/></iconSet></cfRule>"#,
+    ] {
+        let file = sheet(&format!("{}{beside}", red.replace("dxfId", r#"priority="1" dxfId"#)));
+        assert_eq!(count(file.clone()), 1, "{beside}");
+        assert_eq!(file.text(), "1|2|3");
+    }
+}
+
+/// A run without `t` (§18.4.4), and a font without the number of its size (§18.8.22).
+#[test]
+fn a_workbook_is_read_without_what_it_lacks() {
+    let strings = r#"<si><r><rPr><b/><sz val="11"/></rPr></r><r><rPr><sz/><rFont val="Arimo"/></rPr><t>one</t></r></si><si><t>two</t></si>"#;
+    let cells = r#"<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>"#;
+    assert_eq!(workbook("", strings, cells, "").text(), "one|two");
+
+    let fill = |color: &str| format!(r#"<fill><patternFill patternType="solid"><fgColor rgb="FF{color}"/></patternFill></fill>"#);
+    let styles = |first: &str, xfs: &str| format!(r#"<fonts>{first}</fonts><fills><fill/><fill/>{}{}</fills><cellXfs>{xfs}</cellXfs>"#, fill("FF0000"), fill("00FF00"));
+    let filled = r#"<row r="1"><c r="A1" s="1"><v>1</v></c><c r="B1" s="2"><v>2</v></c></row>"#;
+    let xfs = r#"<xf/><xf fillId="2"/><xf fillId="3"/>"#;
+    let without_size = workbook(&styles(r#"<font><sz/><name val="Arimo"/></font>"#, xfs), "", filled, "");
+    assert!(without_size.draws("#ff0000") && without_size.draws("#00ff00"), "the other parts of the style sheet are read");
+}
+
+/// §18.18.11: a date as ISO 8601 text.
+#[test]
+fn a_date_cell_shows_its_date() {
+    let styles = r#"<cellXfs><xf/><xf numFmtId="14"/></cellXfs>"#;
+    let cells = r#"<row r="1"><c r="A1" s="1" t="d"><v>2020-02-29</v></c><c r="B1" t="s"><v>0</v></c></row>"#;
+    let text = workbook(styles, "<si><t>after</t></si>", cells, "").text();
+    assert_eq!(text.split('|').last(), Some("after"));
+    assert!(text.contains("2020"), "{text}");
+}
+
+/// §21.1.3.2, §21.1.3.18: a table whose columns or rows do not say how large they are, and
+/// text properties that lack a value (§21.1.2.4.3, §21.1.2.3.7).
+#[test]
+fn a_slide_is_read_without_what_it_lacks() {
+    let table = |grid: &str, row: &str| {
+        let cell = |text: &str| format!("<a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>{text}</a:t></a:r></a:p></a:txBody></a:tc>");
+        deck(&format!(
+            r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="3" name="T"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="3657600" cy="914400"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblGrid>{grid}</a:tblGrid><a:tr {row}>{}{}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#,
+            cell("one"),
+            cell("two")
+        ))
+    };
+    let whole = table(r#"<a:gridCol w="1828800"/><a:gridCol w="1828800"/>"#, r#"h="914400""#);
+    assert_eq!(whole.text(), "one|two");
+    assert_eq!(table("<a:gridCol/><a:gridCol/>", r#"h="914400""#).text(), "one|two");
+    assert_eq!(table(r#"<a:gridCol w="1828800"/><a:gridCol w="1828800"/>"#, "").text(), "one|two");
+
+    let paragraphs = r#"<a:p><a:pPr><a:buChar/></a:pPr><a:r><a:rPr><a:solidFill><a:srgbClr/></a:solidFill><a:latin/></a:rPr><a:t>one</a:t></a:r></a:p><a:p><a:pPr><a:buAutoNum/></a:pPr><a:r><a:t>two</a:t></a:r></a:p>"#;
+    let slide = deck(&shape(paragraphs));
+    assert_eq!(slide.text(), "one|two");
+    assert!(slide.draws("#ff0000"));
+}

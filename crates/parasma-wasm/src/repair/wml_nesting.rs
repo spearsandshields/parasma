@@ -1,4 +1,4 @@
-//! RULE 7 — table-nesting depth cap (stack-overflow guard).
+//! Table-nesting depth cap (stack-overflow guard).
 //!
 //! The fork's generated parsers are recursive-descent: a `<w:tbl>` nested N
 //! deep recurses N frames. A torture file (corpus: POI deep-table-cell.docx,
@@ -6,11 +6,9 @@
 //! fatal wasm trap that KILLS THE VIEWER INSTANCE. Layout recursion has the
 //! same shape one stage later.
 //!
-//! A stack overflow is an UNCATCHABLE abort, not an `Err` — so unlike RULE
-//! 2/5/6 this rule cannot dispatch on failure. It is dispatch-on-SIGNATURE
-//! (eager pre-scan, the retired RULE-4 shape, kept for the same reason it was
-//! chosen there): before the FIRST parse attempt, where the package check found
-//! elements nested deep enough for it ([`checked_docx`]), scan `word/document.xml`
+//! A stack overflow is an UNCATCHABLE abort, not an `Err`, so this cannot wait for
+//! the parse to fail. Before it, where the package check found
+//! elements nested deep enough for it ([`checked_docx`]), scan the document part
 //! for `<w:tbl>` nesting depth; beyond [`MAX_TBL_DEPTH`] the offending
 //! subtree is replaced with a marker paragraph. Legitimate documents nest
 //! single digits deep — 32 is far past any real file while keeping parser AND
@@ -22,12 +20,14 @@
 //! levels — the graceful degrade (everything above the cap intact, a visible
 //! `[nested table truncated]` marker at the cap) is the honest rendering.
 
-use std::io::{Cursor, Read};
-
+use crate::engine::opc::OpcPackage;
 use crate::package_limits::{check, PackageLimit};
 
 /// Maximum permitted `<w:tbl>` nesting depth. Beyond this, subtrees truncate.
 pub(crate) const MAX_TBL_DEPTH: usize = 32;
+
+/// The most bytes of the document that are read for this.
+const MOST_BYTES: u64 = 256 << 20;
 
 /// The block-level marker that replaces a truncated subtree — a `<w:tc>`
 /// requires at least one block element, and a paragraph satisfies every
@@ -54,7 +54,13 @@ pub(crate) fn checked_docx(bytes: Vec<u8>) -> Result<Vec<u8>, PackageLimit> {
 /// surfaces its own error), or a rebuilt package with `word/document.xml`
 /// truncated at [`MAX_TBL_DEPTH`].
 fn cap_package_nesting(bytes: Vec<u8>) -> Vec<u8> {
-    let Some(doc_xml) = read_document_xml(&bytes) else {
+    // The check stopped at what nests too deep, so the size of the part is not known yet.
+    let main_part = |mut package: OpcPackage| {
+        // The relationship of a Strict document has another type.
+        let path = package.office_document().unwrap_or_else(|| "word/document.xml".to_string());
+        Some((package.read_part_within(&path, MOST_BYTES)?, path))
+    };
+    let Some((doc_xml, doc_path)) = OpcPackage::open(&bytes).and_then(main_part) else {
         return bytes;
     };
     let Ok(text) = std::str::from_utf8(&doc_xml) else {
@@ -70,7 +76,6 @@ fn cap_package_nesting(bytes: Vec<u8>) -> Vec<u8> {
     if capped.as_bytes() == doc_xml.as_slice() {
         return bytes;
     }
-    let doc_path = document_path(&bytes).unwrap_or_else(|| "word/document.xml".to_string());
     match crate::engine::repack::replace_parts(
         &bytes,
         &[(doc_path, capped.into_bytes())],
@@ -161,41 +166,4 @@ pub(crate) fn cap_table_nesting(s: &str) -> String {
     }
     out.push_str(&s[cursor..]);
     out
-}
-
-fn read_document_xml(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
-    let path = document_path_in(&mut archive).unwrap_or_else(|| "word/document.xml".to_string());
-    let mut entry = archive.by_name(&path).ok()?;
-    let declared = entry.size();
-    super::zip_read::read_entry_bytes(&mut entry, declared)
-}
-
-fn document_path(bytes: &[u8]) -> Option<String> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
-    document_path_in(&mut archive)
-}
-
-/// Root-rels officeDocument target (leading slash stripped) — the same
-/// resolution the RULE-2 repair uses.
-fn document_path_in(archive: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Option<String> {
-    let mut entry = archive.by_name("_rels/.rels").ok()?;
-    let mut rels = String::new();
-    entry.read_to_string(&mut rels).ok()?;
-    let mut rest = rels.as_str();
-    while let Some(p) = rest.find("<Relationship") {
-        let tag_end = rest[p..].find('>').map(|e| p + e + 1).unwrap_or(rest.len());
-        let tag = &rest[p..tag_end];
-        let ty_is_doc = tag
-            .split_whitespace()
-            .any(|a| a.starts_with("Type=") && a.contains("/officeDocument\""));
-        if ty_is_doc {
-            let key = "Target=\"";
-            let i = tag.find(key)? + key.len();
-            let j = tag[i..].find('"')? + i;
-            return Some(tag[i..j].trim_start_matches('/').to_string());
-        }
-        rest = &rest[tag_end.min(rest.len())..];
-    }
-    None
 }

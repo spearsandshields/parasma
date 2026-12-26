@@ -41,23 +41,20 @@ pub(crate) struct WorkbookDrawings {
 /// [`opc::OpcPackage`] — one open per load) for what is drawn on each. `common` is what
 /// its shapes share.
 ///
-/// Drawings are keyed by SHEET NAME (not index) because the `<col>` shim may
-/// DROP an unrecoverable sheet — the renderer's `sheets` vec indices then
+/// Drawings are keyed by SHEET NAME (not index) because a sheet that cannot be read
+/// has no index, and the places of the others then
 /// diverge from workbook order, but names stay stable (`ResolvedSheet::name`).
-/// Any structural miss (unopened package, no rels, no drawing, unreadable
+/// Any structural miss (no rels, no drawing, unreadable
 /// part) skips that sheet or object — graceful by construction, mirroring
 /// `pml::resolve_picture_images`. So does a drawing that was read before, once
 /// those have come to more than `most_repeated` bytes.
 pub(crate) fn parse_workbook_drawings(
-    pkg: Option<&mut opc::OpcPackage<'_>>,
+    pkg: &mut opc::OpcPackage<'_>,
     book: &super::WorkbookPart,
     common: &Rc<Common>,
     most_repeated: usize,
 ) -> WorkbookDrawings {
     let mut out = WorkbookDrawings::default();
-    let Some(pkg) = pkg else {
-        return out;
-    };
 
     // The keys of the pictures and charts that are in `out`: one that several objects
     // show is read once.

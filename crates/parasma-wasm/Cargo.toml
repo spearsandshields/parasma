@@ -28,22 +28,13 @@ debug-probe = []
 # AND the sml/ renderer module. Arms the ooxml-sml feature set required for the
 # grid geometry: column widths/row heights/sheetFormatPr/gridlines all live
 # behind sml-styling (generated.rs), so a structure-only feature set cannot
-# render a grid. sml-styling arms a strict <col> @min/@max parse, which the
-# sml/shim.rs render-only pre-repair contains. Off by default:
-# docx-only builds must not link ooxml-sml at all (verified by
-# check-wasm-identity.sh size/symbol tracking).
-# Theme/tint/indexed colors add `dep:ooxml-opc`: the SML renderer
-# self-parses `xl/theme/theme1.xml` via a second OPC `Package` over the retained
-# workbook bytes (the fork's `Workbook` exposes no theme-part accessor). ooxml-opc is ALREADY an optional
-# dep (armed by `pml`) and already in the dependency graph via
-# ooxml-sml itself, so this changes no lockfile entry and adds no code to the
-# docx-only build (feature off → crate unlinked, byte-identity preserved).
-# The lazy grid index self-parses `xl/sharedStrings.xml` through the fork's
-# GENERATED `SharedStrings::from_xml` (ooxml_sml::parsers — public, the same
-# FromXml machinery `parse_worksheet` drives) because the lazy path never calls
-# `resolved_sheet()` (which was the only SST conduit). It uses the quick-xml
-# dependency below. The text in the shapes on a sheet needs dml-text, as slides do.
-sml = ["ooxml-sml/sml-styling", "ooxml-sml/sml-structure", "ooxml-sml/sml-layout", "dep:ooxml-opc", "ooxml-dml/dml-text"]
+# render a grid. Off by default: docx-only builds must not link ooxml-sml at all
+# (verified by check-wasm-identity.sh size/symbol tracking).
+# The renderer finds the parts of a workbook itself (ooxml-opc) and reads each
+# through the fork's GENERATED parsers (`ooxml_sml::parsers`, with the quick-xml
+# dependency below), not through the fork's `Workbook`, which would read all strings a
+# second time. The text in the shapes on a sheet needs dml-text, as slides do.
+sml = ["ooxml-sml/sml-styling", "ooxml-sml/sml-structure", "ooxml-sml/sml-layout", "ooxml-dml/dml-text"]
 # PowerPoint (PresentationML) renderer. Gates the parserInfo link
 # probe AND the pml/ renderer module, which reads the parts of a deck itself and object by
 # object (`pml/tree.rs`), so that one that does not parse is left out alone. What the
@@ -53,7 +44,7 @@ sml = ["ooxml-sml/sml-styling", "ooxml-sml/sml-structure", "ooxml-sml/sml-layout
 # arm both on the already-present ooxml-dml dep. `dep:ooxml-pml` so the
 # crate only links when armed — docx-only (--no-default-features) stays
 # byte-identical (verified by check-wasm-identity.sh).
-pml = ["dep:ooxml-pml", "dep:ooxml-opc", "ooxml-dml/dml-text", "ooxml-dml/dml-tables"]
+pml = ["dep:ooxml-pml", "ooxml-dml/dml-text", "ooxml-dml/dml-tables"]
 # Metafile vector renderer for `image/x-emf` (MS-EMF) and `image/x-wmf` (MS-WMF)
 # picture parts. OFF by default and HAND-ROLLED (no new deps — the DIB decode is
 # a byte loop and the RGBA handoff reuses the existing ImageBitmap pipeline), so
@@ -76,14 +67,11 @@ zip = { version = "9.0.5", default-features = false }
 wasm-bindgen = { workspace = true }
 
 # Two users. (1) The decompression-bomb guard (`src/package_limits.rs`) meters
-# every entry's real inflated size before any parse. (2) The parser-repair
-# stopgap (`src/repair/`): on a strict-required-attr parse failure it opens the
-# original package bytes, byte-rewrites ONLY the failing part (pgMar gutter),
-# and re-zips every other entry UNCHANGED before re-parsing. zip 7 is
-# already in the build tree via ooxml-opc, and the workspace patch narrows it to
-# the wasm-safe `deflate` feature, so this adds no new compiled code. Only its
-# reader is used: its writer would link two compressors, so packages are rebuilt
-# by `src/engine/repack.rs`. Removing the repair module would not remove this dep.
+# every entry's real inflated size before any parse. (2) `src/engine/repack.rs`
+# copies the entries of a package, still compressed, into one with some parts
+# replaced. It is already in the build tree via ooxml-opc, with the wasm-safe
+# `deflate` feature alone, so this adds no new compiled code. Only its
+# reader is used: its writer would link two compressors.
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 # The checksum of a part that `src/engine/repack.rs` writes. `zip` brings it in
 # already.
@@ -113,10 +101,8 @@ ooxml-xml = { version = "0.1.1-alpha.2", default-features = false }
 # (`effectLst`, dml-effects), so all four are armed here rather than only by
 # `pml`; that grew the docx-only build's DrawingML feature set (re-record
 # `check-wasm-identity.sh`'s baseline across it). The dml-lines and dml-effects
-# parsers are tolerant (`.parse().ok()`). The strict ones these reach are a
-# `ShapeStyle`'s four required references and their `@idx`, and a theme's
-# `fmtScheme` with its four required lists: a style or a theme that omits one
-# fails its own parse and the shape draws without it.
+# parsers are tolerant (`.parse().ok()`). An element that lacks what it cannot be
+# without, such as a colour without its value, is left out alone.
 ooxml-dml = { version = "0.1.1-alpha.2", default-features = false, features = ["dml-charts", "dml-fills", "dml-colors", "dml-lines", "dml-shapes", "dml-themes", "dml-effects"] }
 # OMML (Office Math) typed tree — consumed directly by wml/math.rs.
 # ooxml-wml re-exports only `MathZone`; the per-construct enum + structs live
@@ -129,9 +115,9 @@ ooxml-omml = { version = "0.1.1-alpha.2", default-features = false }
 ooxml-pml = { version = "0.1.1-alpha.2", default-features = false, optional = true }
 
 # OPC package reader for the parts that the high-level parsers do not hand out: all of a
-# deck, and the themes and drawings of a workbook (`src/engine/opc.rs`). Already
-# in the dependency tree transitively; armed (linked) only by the `sml` and `pml` features.
-ooxml-opc = { version = "0.1.1-alpha.2", default-features = false, optional = true }
+# deck and of a workbook, and the parts of a document that are rewritten before it is
+# parsed (`src/engine/opc.rs`). Already in the dependency tree of every build.
+ooxml-opc = { version = "0.1.1-alpha.2", default-features = false }
 
 # quick-xml — drives the fork's generated `FromXml` entry points when
 # self-parsing parts (shapes, `SharedStrings`: the trait takes a

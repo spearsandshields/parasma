@@ -1,13 +1,12 @@
 //! Excel (SpreadsheetML) renderer.
 //!
 //! The web-sys-free foundation: an owned [`model::SheetModel`] from
-//! `ooxml_sml`'s parsed `Worksheet` / `ResolvedSheet`, a [`grid`] geometry layer
+//! `ooxml_sml`'s parsed `Worksheet` / `ResolvedSheet`, and a [`grid`] geometry layer
 //! that turns the used range into print-page [`grid::SheetPage`] structs with
-//! deterministic geometry hashes, and a [`shim`] that contains the strict
-//! `<col>` `@min`/`@max` parse failure re-armed by `sml-styling`.
+//! deterministic geometry hashes.
 //!
-//! It is wired into the `Viewer` facade: [`SmlRenderer`] owns the workbook +
-//! the tolerant-loaded sheets, builds [`model::SheetModel`]s (measuring MDW from
+//! It is wired into the `Viewer` facade: [`SmlRenderer`] owns the workbook + an index
+//! of each sheet, builds [`model::SheetModel`]s (measuring MDW from
 //! the loaded normal font), paginates them, and streams the pages into the
 //! Viewer's SHARED `sml_pages` / `layout_gen` / page-ready callback (option-A
 //! borrowed shared state — the renderer holds NO back-reference to `Viewer`,
@@ -56,7 +55,6 @@ mod rules;
 mod runs;
 mod scale;
 pub(crate) mod select;
-pub(crate) mod shim;
 mod shape_text;
 mod sign;
 mod slant;
@@ -95,22 +93,26 @@ use look::Looks;
 use model::{SheetFont, SheetModel};
 use objects::{FoundShape, PageObject, Shape, SheetObject};
 use runs::RunFonts;
-use shim::SheetWarning;
 use text::CellString;
+
+/// A warning recorded while loading a sheet, for later surfacing via
+/// documentInfo.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum SheetWarning {
+    /// A sheet could not be read and is left out.
+    SheetDropped { sheet: usize, reason: String },
+}
 
 /// The Excel renderer's document-specific state — Grid v2 (the lazy-index
 /// model).
 ///
 /// Load builds one cheap O(bytes) [`SheetIndex`] per sheet (pre-scan + husk
-/// parse through the EXISTING fork seams) — the eager full materialization
-/// (`load_sheets_tolerant` → `resolved_sheet` → `from_resolved` over all
-/// cells) is GONE from the load path. Everything
+/// parse through the EXISTING fork seams), and no sheet is read whole. Everything
 /// geometric (extent, scroll mapping, rails) answers closed-form off the
 /// index; cell CONTENT materializes per scroll window via synthetic-envelope
 /// slice parses cached in a chunk LRU (`window.rs`).
 pub(crate) struct SmlRenderer {
-    /// Per-sheet lazy indexes in workbook order (failed-and-unrecoverable
-    /// sheets dropped — the shim's Layer-1 containment, now per index build).
+    /// Per-sheet lazy indexes in workbook order, without the sheets that cannot be read.
     pub(crate) indexes: Vec<SheetIndex>,
     book: WorkbookPart,
     /// Workbook shared strings (§18.4), self-parsed at load via the fork's
@@ -143,8 +145,7 @@ pub(crate) struct SmlRenderer {
     /// `PmlRenderer::take_charts` contract) — the paint path reads them back
     /// via the borrowed map, so charts survive the drain.
     chart_parts: Vec<(String, PartBytes)>,
-    /// Per-sheet load warnings (e.g. `<col>` widths repaired / sheet dropped),
-    /// for later surfacing via documentInfo.
+    /// Per-sheet load warnings, for later surfacing via documentInfo.
     warnings: Vec<SheetWarning>,
     /// The print-page box every sheet paginates into (one shared print page;
     /// per-sheet page sizing is not implemented).
@@ -309,11 +310,13 @@ fn font_families(
 
 impl SmlRenderer {
     /// Build a renderer from raw `.xlsx` bytes — Grid v2 lazy load. Parses the
-    /// workbook envelope (`Workbook::from_reader` over a `Cursor`), resolves
+    /// workbook part, resolves
     /// the workbook's fonts + cell formats + theme + shared strings (all
     /// workbook-global, eager by design), then builds one O(bytes)
-    /// [`SheetIndex`] per sheet from its raw XML (`sheet_xml`, the shim's seam).
-    /// NO sheet is fully materialized at load.
+    /// [`SheetIndex`] per sheet from its raw XML.
+    /// NO sheet is fully materialized at load. A workbook without a workbook part
+    /// that can be read is an error. One whose styles or strings cannot be read shows
+    /// without them.
     ///
     /// MDW measurement is deferred to first geometry use (fonts arrive after
     /// load via `loadFont`), so this constructor needs no `FontCache`.
@@ -321,60 +324,39 @@ impl SmlRenderer {
         // An ISO Strict workbook is read as the Transitional one that it is translated
         // to. The parser opens none by itself, so there is no need to wait for its error.
         let bytes = downgrade_strict_package(&bytes).unwrap_or(bytes);
-        // The Workbook cursor BORROWS the retained bytes (the old
-        // `bytes.clone()` copy was pure waste; `Cursor<&[u8]>` is `Read+Seek`).
-        // (RULE 4 RETIRED: absolute rels Targets are resolved by the parser
-        // itself now — ooxml-opc resolve_part_path — so the straight open
-        // handles absolute and relative rels Targets directly.)
-        let mut wb = ooxml_sml::workbook::Workbook::from_reader(std::io::Cursor::new(&bytes[..]))
-            .map_err(|e| JsValue::from_str(&format!("xlsx parse failed: {e}")))?;
+        let failed = |what: &str| JsValue::from_str(&format!("xlsx parse failed: {what}"));
+        // ONE archive open for the whole load: all parts are read through this handle.
+        let pkg = &mut opc::OpcPackage::open(&bytes).ok_or_else(|| failed("no package"))?;
+        let book = WorkbookPart::read(pkg).ok_or_else(|| failed("no workbook part"))?;
+        let styles = read_styles(pkg, &book.path).unwrap_or_default();
+        let normal_font = SheetFont::normal(&styles);
 
-        let normal_font = SheetFont::normal(wb.styles());
-        // ONE shared OPC open for the whole load — the theme, SST
-        // and drawings self-parses below all read through this
-        // handle instead of each re-opening the archive over a fresh copy. An
-        // unopenable package hands every site `None` → its own empty-value default
-        // (the exact per-site posture the independent opens had).
-        let mut opc_pkg = opc::OpcPackage::open(&bytes);
-        let book = WorkbookPart::read(opc_pkg.as_mut());
-
-        // Workbook colour context — theme palette via the shared OPC
+        // Workbook colour context — theme palette via the
         // self-parse of the theme part, indexed palette from the stylesheet.
-        let theme = read_theme(opc_pkg.as_mut(), &book.path).unwrap_or_default();
-        let color_ctx = model::ColorCtx::build(theme_colors(&theme), wb.styles());
-        let formats = Rc::new(CellFormats::read(wb.styles(), &normal_font, &color_ctx, &theme, book.date1904));
+        let theme = read_theme(pkg, &book.path).unwrap_or_default();
+        let color_ctx = model::ColorCtx::build(theme_colors(&theme), &styles);
+        let formats = Rc::new(CellFormats::read(&styles, &normal_font, &color_ctx, &theme, book.date1904));
 
-        // Grid v2: shared strings via the shared OPC handle + the fork's
-        // generated `SharedStrings` parser (the lazy path never calls
-        // `resolved_sheet`, which was the only SST conduit).
-        let shared_strings = parse_workbook_sst(opc_pkg.as_mut(), &book.path, &formats.run_fonts);
+        let shared_strings = parse_workbook_sst(pkg, &book.path, &formats.run_fonts);
 
-        // Per-sheet lazy index (pre-scan + husk parse). `<col>` containment: a
-        // sheet whose husk cannot parse even after the <col> repair is dropped
-        // with a warning, never failing the workbook (the shim's Layer 1).
-        let names: Vec<Rc<str>> = wb.sheet_names().into_iter().map(|s| model::sheet_name(s).into()).collect();
+        // Per-sheet lazy index (pre-scan + husk parse). A sheet that cannot be read is
+        // left out with a warning, never failing the workbook.
+        let names: Vec<Rc<str>> = book.sheets.iter().map(|sheet| model::sheet_name(&sheet.name).into()).collect();
         let raising = if shared_strings.iter().any(CellString::raises) { &shared_strings[..] } else { &[] };
-        let (mut indexes, warnings) = index_sheets(names, |i| wb.sheet_xml(i).map_err(|e| e.to_string()), &formats, raising, MAX_REPEATED_BYTES);
-        if let Some(pkg) = &mut opc_pkg {
-            let styles = table_styles::TableStyles::read(wb.styles(), &formats.dxfs, &color_ctx);
-            table::read_tables(pkg, &book, styles, &mut indexes);
-            CellLinks::read_targets(pkg, &book, &mut indexes);
-            notes::Notes::read(pkg, &book, &mut indexes, &|string| formats.run_fonts.read(string), MAX_REPEATED_BYTES);
-        }
+        let (mut indexes, warnings) = index_sheets(names, |place| book.sheet_xml(pkg, place), &formats, raising, MAX_REPEATED_BYTES);
+        let table_styles = table_styles::TableStyles::read(&styles, &formats.dxfs, &color_ctx);
+        table::read_tables(pkg, &book, table_styles, &mut indexes);
+        CellLinks::read_targets(pkg, &book, &mut indexes);
+        notes::Notes::read(pkg, &book, &mut indexes, &|string| formats.run_fonts.read(string), MAX_REPEATED_BYTES);
         let names: Vec<_> = indexes.iter().map(|index| index.name.clone()).collect();
         for (place, index) in indexes.iter_mut().enumerate() {
             rules::read_rules(index, place, &names, &formats, &color_ctx);
         }
 
-        // Pictures, charts and shapes — the same shared OPC handle
-        // (sheet rels → drawing part → xdr anchors → media / chart-part bytes),
+        // Pictures, charts and shapes (sheet rels → drawing part → xdr anchors → media / chart-part bytes),
         // in the colours, styles and fonts of the workbook theme.
         let common = objects::Common::new(&theme);
-        let wd = drawings::parse_workbook_drawings(opc_pkg.as_mut(), &book, &common, MAX_REPEATED_BYTES);
-        // NOTE: the original bytes are NOT retained — every OPC self-parse
-        // (theme, SST, drawings) happens above through the one
-        // shared `OpcPackage`, so nothing reads the bytes after
-        // load.
+        let wd = drawings::parse_workbook_drawings(pkg, &book, &common, MAX_REPEATED_BYTES);
         let mut renderer = SmlRenderer {
             indexes,
             book,
@@ -399,11 +381,10 @@ impl SmlRenderer {
             active_shape: RefCell::default(),
             last_place: RefCell::default(),
         };
-        if let Some(pkg) = &mut opc_pkg {
-            renderer.read_attached(pkg, &common, MAX_REPEATED_BYTES);
-        }
+        // Nothing reads the bytes of the package after this, and they are not kept.
+        renderer.read_attached(pkg, &common, MAX_REPEATED_BYTES);
         let SmlRenderer { normal_font, formats, indexes, drawings, .. } = &renderer;
-        renderer.font_families = font_families(normal_font, wb.styles(), &formats.run_fonts, indexes, drawings);
+        renderer.font_families = font_families(normal_font, &styles, &formats.run_fonts, indexes, drawings);
         Ok(renderer)
     }
 
@@ -1256,7 +1237,6 @@ impl SmlRenderer {
             default_col_width: idx.default_col_width,
             view: idx.view,
             mdw: self.normal_font.digit_px(font_cache),
-            col_widths_degraded: idx.col_widths_degraded,
             merges: idx.merges.clone(),
             tables: idx.tables.clone(),
             rules: idx.rules.clone(),
@@ -1778,9 +1758,6 @@ fn index_sheets(
                         repeated += index.xml.len();
                     }
                 }
-                if index.col_widths_degraded {
-                    warnings.push(SheetWarning::ColWidthsRepaired { sheet });
-                }
                 indexes.push(index);
             }
             Err(reason) => warnings.push(SheetWarning::SheetDropped { sheet, reason }),
@@ -1827,13 +1804,10 @@ pub(crate) fn grid_window(
 
 // ─── OPC self-parse: the workbook, its strings and its theme ─────────────────
 
-/// What is taken from the workbook part (§18.2.27) beside what the fork's `Workbook`
-/// gives, which drops the state of a sheet and the active tab.
-#[derive(Default)]
+/// What is taken from the workbook part (§18.2.27).
 pub(crate) struct WorkbookPart {
     path: String,
-    /// Every sheet it lists (§18.2.20), in the order of the fork's `sheet_names`,
-    /// which comes from the same parser. Of these, one that has neither cells nor a chart
+    /// Every sheet it lists (§18.2.20). Of these, one that has neither cells nor a chart
     /// (a dialog sheet) or cannot be read has no [`SheetIndex`]: see [`SheetIndex::place`].
     sheets: Vec<ooxml_sml::types::Sheet>,
     /// The place in `sheets` of the one that it was saved on (§18.2.30 `@activeTab`).
@@ -1847,21 +1821,26 @@ pub(crate) struct WorkbookPart {
 }
 
 impl WorkbookPart {
-    pub(crate) fn read(pkg: Option<&mut opc::OpcPackage<'_>>) -> Self {
-        let Some(pkg) = pkg else { return Self::default() };
-        // What the root relationships say, or the usual place.
-        let path = pkg.office_document().unwrap_or_else(|| "xl/workbook.xml".to_string());
-        let xml = pkg.read_part(&path).unwrap_or_default();
+    /// `None` if the package has none that can be read.
+    pub(crate) fn read(pkg: &mut opc::OpcPackage<'_>) -> Option<Self> {
+        let path = pkg.office_document()?;
+        let xml = pkg.read_part(&path)?;
         // Only as far as the list of sheets, if its end is found as it is mostly
         // written: the names that a workbook defines come after it, and there can
         // be hundreds of thousands. The parser takes a part that ends early.
         let sheets_end = xml.windows(9).position(|tag| tag == b"</sheets>");
-        let book = parse_root::<ooxml_sml::types::Workbook>(&xml[..sheets_end.unwrap_or(xml.len())]);
+        let book = parse_root::<ooxml_sml::types::Workbook>(&xml[..sheets_end.unwrap_or(xml.len())])?;
         let after_sheets = xml[sheets_end.unwrap_or(0)..].into();
-        let Some(book) = book else { return WorkbookPart { path, ..Self::default() } };
         let active_tab = book.book_views.and_then(|views| views.workbook_view.first()?.active_tab);
         let date1904 = book.workbook_pr.and_then(|pr| pr.date1904).unwrap_or(false);
-        WorkbookPart { path, sheets: book.sheets.sheet, active_tab: active_tab.unwrap_or(0) as usize, date1904, after_sheets }
+        Some(WorkbookPart { path, sheets: book.sheets.sheet, active_tab: active_tab.unwrap_or(0) as usize, date1904, after_sheets })
+    }
+
+    /// The markup of the sheet at `place` in [`Self::sheets`], of whatever kind it is.
+    fn sheet_xml(&self, pkg: &mut opc::OpcPackage<'_>, place: usize) -> Result<Vec<u8>, String> {
+        let rels = pkg.rels(&self.path);
+        let rel = self.sheets.get(place).and_then(|sheet| rels.get(&sheet.id)).ok_or("no relationship")?;
+        pkg.read_part(&opc::resolve_target(&self.path, &rel.target)).ok_or_else(|| "no part".to_string())
     }
 
     /// The part of the sheet at `place` in [`Self::sheets`], with cells or with a chart.
@@ -1905,22 +1884,17 @@ const REL_CHARTSHEET: &str =
 const REL_SHARED_STRINGS: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings";
 
-/// Self-parse the workbook's shared strings (§18.4) through the load's SHARED
-/// [`opc::OpcPackage`] (one archive open per document): from the workbook part
-/// at `wb_path` by its sharedStrings rel, and parse the part through the fork's
-/// GENERATED `SharedStrings::from_xml` (public via `ooxml_sml::parsers` — the
-/// same FromXml machinery `parse_worksheet` drives; NO fork changes). String
-/// extraction mirrors the fork's `extract_shared_strings` exactly (plain `<t>`
-/// or concatenated rich-run `<r>/<t>` texts) so window-materialized cells
-/// resolve identically to the eager path's. Any structural miss — including a
-/// package that never opened (`None`) — returns an empty SST (shared-string
-/// cells then render empty — the same failure shape the fork's own loader
-/// has for an unreadable SST part). A string ends where a cell does
-/// ([`RunFonts::read`]).
-fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>, wb_path: &str, fonts: &RunFonts) -> Vec<CellString> {
-    let Some(pkg) = pkg else {
-        return Vec::new();
-    };
+/// The styles of a workbook (§18.8), the part that its part at `wb_path` names. `None` if
+/// it has none or they cannot be read.
+fn read_styles(pkg: &mut opc::OpcPackage<'_>, wb_path: &str) -> Option<ooxml_sml::types::Stylesheet> {
+    let target = opc::resolve_target(wb_path, &pkg.rels(wb_path).get_by_type(opc::rel_type::STYLES)?.target);
+    parse_root(&pkg.read_part(&target)?)
+}
+
+/// The workbook's shared strings (§18.4): the part that the one at `wb_path` names. None if
+/// it has none or they cannot be read: the cells with shared strings are empty then. A
+/// string ends where a cell does ([`RunFonts::read`]).
+fn parse_workbook_sst(pkg: &mut opc::OpcPackage<'_>, wb_path: &str, fonts: &RunFonts) -> Vec<CellString> {
     // Workbook rels → sharedStrings part path. NO conventional fallback here:
     // a workbook without the rel has no shared strings (the common case for
     // generated files), and probing would mask that.
@@ -1948,11 +1922,9 @@ fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>, wb_path: &str, font
     sst.si.iter().map(|si| fonts.read(si)).collect()
 }
 
-/// The workbook's theme part, through the load's SHARED [`opc::OpcPackage`] (the fork's
-/// `Workbook` exposes no accessor of it): from the workbook part at `wb_path` by its theme
+/// The workbook's theme part: from the workbook part at `wb_path` by its theme
 /// rel, or from the conventional place.
-fn read_theme(pkg: Option<&mut opc::OpcPackage<'_>>, wb_path: &str) -> Option<String> {
-    let pkg = pkg?;
+fn read_theme(pkg: &mut opc::OpcPackage<'_>, wb_path: &str) -> Option<String> {
     let rel = pkg.rels(wb_path).get_by_type(opc::rel_type::THEME).map(|r| opc::resolve_target(wb_path, &r.target));
     pkg.read_part_string(rel.as_deref().unwrap_or("xl/theme/theme1.xml"))
 }

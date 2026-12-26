@@ -43,19 +43,11 @@ pub(super) fn full_window_hash(r: &SmlRenderer, fc: &FontCache) -> u64 {
 }
 
 /// Hash the EAGER v1 continuous page of the same workbook, built standalone
-/// (shim load + from_resolved + continuous_page — the exact eager path).
+/// (from_resolved + continuous_page — the exact eager path).
 /// (`pub(super)`: hidden_tests reuses it for the hidden-rows/cols invariant.)
 pub(super) fn eager_continuous_hash(bytes: Vec<u8>, r: &SmlRenderer, fc: &FontCache) -> u64 {
     let mut wb = ooxml_sml::workbook::Workbook::from_reader(std::io::Cursor::new(bytes)).expect("open");
-    let (sheets, _) = crate::sml::shim::load_sheets_tolerant(&mut wb);
-    let ls = &sheets[0];
-    let mut m = SheetModel::from_resolved(
-        &ls.sheet,
-        r.normal_font(),
-        fc,
-        ls.col_widths_degraded,
-        &r.formats,
-    );
+    let mut m = SheetModel::from_resolved(&wb.resolved_sheet(0).expect("a sheet"), r.normal_font(), fc, &r.formats);
     m.objects = r.drawings.get(&m.name).cloned().unwrap_or_default();
     let p = grid::continuous_page(&m).expect("continuous page");
     grid::geometry_hash(std::slice::from_ref(&p))
@@ -503,7 +495,7 @@ fn print_keeps_trailing_custom_height_rows() {
 fn lazy_pagination_matches_eager_on_normal_fixtures() {
     // The pagination equivalence check: on every truthful (non-overstating) fixture,
     // the index-driven lazy pagination (materialize_model over the print
-    // range → paginate) reproduces the eager pagination (shim full load →
+    // range → paginate) reproduces the eager pagination (full load →
     // from_resolved → paginate) — same page COUNT, hash-identical GEOMETRY.
     let fc = calibri_font_cache();
     for (bytes, what) in [
@@ -522,16 +514,9 @@ fn lazy_pagination_matches_eager_on_normal_fixtures() {
         // The eager path, built standalone: full materialization of every
         // sheet, then the same paginate over the same page box.
         let mut wb = ooxml_sml::workbook::Workbook::from_reader(std::io::Cursor::new(bytes)).expect("open");
-        let (sheets, _) = crate::sml::shim::load_sheets_tolerant(&mut wb);
         let mut eager = Vec::new();
-        for (i, ls) in sheets.iter().enumerate() {
-            let mut m = SheetModel::from_resolved(
-                &ls.sheet,
-                r.normal_font(),
-                &fc,
-                ls.col_widths_degraded,
-                &r.formats,
-            );
+        for (i, sheet) in wb.resolved_sheets().expect("sheets").iter().enumerate() {
+            let mut m = SheetModel::from_resolved(sheet, r.normal_font(), &fc, &r.formats);
             m.objects = r.drawings.get(&m.name).cloned().unwrap_or_default();
             // The model has no lines, so it is given the heights of fitted rows.
             m.heights = r.ensure_geom(i, &fc).expect("geom").geom.heights.clone();

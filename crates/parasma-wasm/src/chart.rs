@@ -730,8 +730,7 @@ fn axes(plot: &ooxml_dml::types::PlotArea) -> (Axis, Axis) {
             gridlines: v.major_gridlines.is_some(),
             num_fmt: v.num_fmt.as_ref()
                 .filter(|f| !f.source_linked.unwrap_or(false))
-                // The parser leaves an attribute's `&quot;` as it is.
-                .map(|f| crate::engine::raw_xml::decode_char_refs(&f.format_code)),
+                .map(|f| f.format_code.clone()),
             unit: display_units(v.disp_units.as_deref()),
         }
     }).unwrap_or(Axis { gridlines: true, ..Axis::default() });

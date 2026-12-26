@@ -23,7 +23,7 @@ use super::tree::{each_element, ph_of, Files};
 use super::REL_SLIDE;
 use crate::engine::fonts::FontCache;
 use crate::engine::fragment::FragPara;
-use crate::engine::opc::OpcPackage;
+use crate::engine::opc::{part_key, OpcPackage};
 use crate::engine::raw_xml::{child, decode_char_refs, elements, first_chars, raw_attr, raw_children, xml_local_name};
 use crate::engine::repack::keep_parts;
 use crate::engine::text_body::{read_blank_too, settle_links, BodyTheme, TextStyleChain};
@@ -136,8 +136,9 @@ impl Written {
         // The notes have links, by relationships of their own.
         kept.extend(slides.iter().filter_map(|of| of.notes.as_deref()).map(rels_path_for).collect::<Vec<_>>());
         kept.extend(master.iter().chain(&authors).cloned());
+        let kept: HashSet<_> = kept.iter().map(|part| part_key(part)).collect();
         Some(Written {
-            package: keep_parts(bytes, &|name| name == "[Content_Types].xml" || kept.contains(name))?,
+            package: keep_parts(bytes, &|key| key == "[content_types].xml" || kept.contains(key))?,
             slides,
             master,
             authors,

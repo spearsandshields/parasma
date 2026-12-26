@@ -38,7 +38,7 @@ impl<'a> TableStyles<'a> {
             // A built-in style can be "written on the tableStyle record" with no elements.
             if !style.table_style_element.is_empty() {
                 let made = || Rc::new(TableStyle::of(&style.table_style_element, dxfs));
-                named.entry(decode_char_refs(&style.name).to_lowercase()).or_insert_with(made);
+                named.entry(style.name.to_lowercase()).or_insert_with(made);
             }
         }
         TableStyles { named, colors }

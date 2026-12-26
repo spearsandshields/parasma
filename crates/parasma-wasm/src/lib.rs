@@ -22,12 +22,8 @@ mod chart;
 mod cull;
 mod engine;
 mod field;
-// Consolidated parser-repair stopgap (dispatch-on-FAILURE, mirrors sml/shim.rs):
-// makes real-but-technically-malformed Office files PARSE by byte-rewriting the
-// offending package part BEFORE the fork parses, ONLY on a specific failure.
-// RULE 1 (sml <col>), RULE 2 (wml pgMar gutter) and others for Word. Each is a
-// deliberate workaround, removed by making the fork codegen lenient (which
-// deletes this module). See src/repair/mod.rs.
+// What is changed in a package before the parsers read it: tables that nest too deep,
+// and the Strict conformance class. See src/repair/mod.rs.
 mod repair;
 // Decompression-bomb guard: every loader meters the package's real inflated
 // size before the first parse. See src/package_limits.rs.
@@ -56,6 +52,8 @@ mod pml;
 mod emf;
 #[cfg(test)]
 mod oracle_tests;
+#[cfg(all(test, feature = "sml", feature = "pml"))]
+mod foreign_tests;
 // Test-only counting allocator: ground truth for the memory census
 // (`memory_census`, oracle_tests.rs). Wraps System with current/peak byte
 // counters. Process-global, so the census test must run ALONE
@@ -2249,19 +2247,8 @@ impl Viewer {
     /// `run_layout()` (which can stream pages back via callback).
     #[wasm_bindgen(js_name = loadDocx)]
     pub fn load_docx(&mut self, bytes: Vec<u8>) -> Result<(), JsValue> {
-        let bytes = repair::checked_docx(bytes).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        // Tolerant load (RULE 2): try the original bytes first; ONLY on a
-        // missing-required-attribute failure (e.g. a gutter-less
-        // `<w:pgMar>` from a third-party generator) do we inject the
-        // missing pgMar attrs and re-parse. Valid files parse on the first
-        // attempt and never reach the repair.
-        // Markup Compatibility (ECMA-376 Part 3): resolve every
-        // `mc:AlternateContent` to the branch the engine can draw before the
-        // parser runs, so the text boxes and shapes Word 2010+ writes inside it
-        // reach every reader as ordinary content.
-        let bytes = wml::markup_compat::resolve_package(bytes);
-        let repaired = repair::RepairedDocx::default();
-        let mut doc = repair::load_docx_tolerant(&bytes, &repaired)
+        let bytes = wml::loader::readable_package(bytes).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let mut doc = ooxml_wml::Document::from_reader(std::io::Cursor::new(&bytes[..]))
             .map_err(|e| JsValue::from_str(&format!("docx parse error: {e}")))?;
         self.page_size = PageGeometry::from_doc(&doc);
         let settings = doc.package_mut().read_part_string("word/settings.xml").unwrap_or_default();
@@ -2547,8 +2534,8 @@ impl Viewer {
     }
 
     /// Parse an XLSX from raw bytes. Additive sibling of
-    /// `loadDocx`: clears shared state, builds an `SmlRenderer` (#56-tolerant
-    /// shim; never `resolved_sheets()`), drains its picture media, sets
+    /// `loadDocx`: clears shared state, builds an `SmlRenderer`, drains its picture
+    /// media, sets
     /// `page_size`, installs `LoadedDoc::Sml`. Layout runs via `runLayout()`.
     #[cfg(feature = "sml")]
     #[wasm_bindgen(js_name = loadXlsx)]
