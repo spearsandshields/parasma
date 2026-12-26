@@ -9,7 +9,7 @@ use crate::engine::fonts::FontCache;
 use crate::engine::geom::PathCmd;
 
 use super::marks::{Drawn, Rect};
-use super::axes::{short, Laid, Reading};
+use super::axes::{short, Laid, Reading, ValueLabels};
 use super::labels::MAX_LABELS;
 use super::read::{At, Chart, ChartType, Colors, Group, Legend, LegendPos, Place, Plane, Title, Words};
 use super::series;
@@ -307,14 +307,24 @@ impl Chart {
             own.cat.draw_grid(plot, out);
             own.val.draw_grid(plot, out);
         }
+        let draw_axes = |out: &mut Drawn| for own in &laid {
+            own.val.draw_line(plot, out);
+            own.cat.draw_line(plot, out);
+        };
+        // In the charts that Office drew, lines and points lie over the axes. Guessed: bars and areas
+        // lie under them.
+        let mut has_axes = false;
         for (plane, own) in planes.iter().zip(&laid) {
             for group in &plane.groups {
+                if !has_axes && !matches!(group.kind, ChartType::Bar | ChartType::Area) {
+                    draw_axes(out);
+                    has_axes = true;
+                }
                 series::draw(group, &own.field, self.blanks, room.colors, out);
             }
         }
-        for own in &laid {
-            own.val.draw_line(plot, out);
-            own.cat.draw_line(plot, out);
+        if !has_axes {
+            draw_axes(out);
         }
         let mut left = MAX_LABELS;
         for (plane, own) in planes.iter().zip(&laid) {
@@ -371,7 +381,9 @@ impl Chart {
             path
         };
         // Guessed: the steps of a radar may stand closer than those of an upright axis.
-        let (scale, _) = plane.scale((r, r), line * 0.6, &|_| 0.0, self.blanks);
+        let mut labels = ValueLabels::new(val, plane.value_format(), false, Reading { blanks: self.blanks, date1904: self.date1904 }, room);
+        labels.line *= 0.6;
+        let (scale, _) = plane.scale(r, &labels, self.blanks);
         let shown = count.min(MOST_SPOKES);
         if let Some(grid) = &val.gridlines {
             for v in scale.ticks() {
@@ -419,9 +431,8 @@ impl Chart {
         }
         // The values stand beside the first spoke.
         if !val.is_deleted && val.labels.is_some() {
-            let pen = val.letters.pen(room.colors.theme, room.fonts);
             for v in scale.ticks() {
-                let text = pen.write(&val.value_label(v, plane.value_format(), false, self.date1904), None);
+                let text = labels.write(v);
                 let corner = (cx - AXIS_TITLE_GAP - text.w, cy - r * scale.at(v) - text.h / 2.0);
                 out.text(text, corner);
             }

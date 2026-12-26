@@ -6,9 +6,9 @@ use std::borrow::Cow;
 
 use super::layout::{Room, Set, LABEL_SHARE};
 use super::marks::{Drawn, Rect};
-use super::read::{number_label, Axis, Blanks, Crosses, LabelsAt, Plane, Ticks};
+use super::read::{number_label, Axis, Blanks, ChartType, Crosses, LabelsAt, Plane, Series, Ticks};
 use super::scale::{Scale, Scaling};
-use super::text::Pen;
+use super::text::{Block, Pen};
 
 /// Between an axis and its labels, of an upright one and of one that runs across, and how much
 /// more there is beside its marks.
@@ -94,6 +94,8 @@ pub(super) struct Field<'a> {
     pub cat: Track,
     pub val: Track,
     pub scale: Scale,
+    /// The scale of the first values of points, in place of the categories.
+    pub across: Option<Scale>,
     pub slots: Slots<'a>,
     /// Whether some values are past the ends of the axis.
     pub is_cut: bool,
@@ -105,10 +107,22 @@ impl Field<'_> {
         self.val.at(self.scale.at(v).clamp(-10.0, 11.0))
     }
 
-    /// Where the value `v` of category `ci` is.
-    pub fn point(&self, ci: usize, v: f64) -> (f64, f64) {
-        let (along, up) = (self.cat.at(self.slots.middle(ci)), self.of_value(v));
+    /// Where the value `v` of point `i` is in `series`, whose axis has a place for it.
+    pub fn point(&self, series: &Series, i: usize, v: f64) -> (f64, f64) {
+        let share = match (&self.across, series.xs.get(i)) {
+            (Some(across), Some(x)) => across.at(x.unwrap_or(0.0)).clamp(-10.0, 11.0),
+            _ => self.slots.middle(i),
+        };
+        let (along, up) = (self.cat.at(share), self.of_value(v));
         if self.is_flat { (up, along) } else { (along, up) }
+    }
+
+    /// Whether point `i` of `series` has a place along the axis, be it past its ends.
+    pub fn has(&self, series: &Series, i: usize) -> bool {
+        match &self.across {
+            Some(across) => series.xs.get(i).copied().flatten().is_some_and(|x| across.log_base.is_none() || x > 0.0),
+            None => true,
+        }
     }
 }
 
@@ -159,7 +173,7 @@ impl<'a> Run<'a> {
     }
 
     /// Put `text` beside the axis, `along` px along it.
-    fn put(&mut self, text: super::text::Block, turn: f64, along: f64) {
+    fn put(&mut self, text: Block, turn: f64, along: f64) {
         let (w, h) = text.turned(turn);
         let at = match self.is_upright {
             true => (self.edge + self.side * w / 2.0, along),
@@ -243,49 +257,64 @@ impl Plane {
         let cat_track = Track::new(plot, is_flat, cat.scaling.is_reversed);
         let val_track = Track::new(plot, !is_flat, val.scaling.is_reversed);
 
-        let pen = val.letters.pen(room.colors.theme, room.fonts);
-        let line = pen.line();
-        let turn = val.letters.turn.unwrap_or(0.0);
-        let is_percent = self.is_percent();
-        let label = |v: f64| val.value_label(v, self.value_format(), is_percent, reading.date1904);
-        let wide = |v: f64| pen.write(&label(v), None).turned(turn).0;
-        let (scale, is_cut) = self.scale((plot.w, plot.h), line, &wide, reading.blanks);
+        let val_labels = ValueLabels::new(val, self.value_format(), self.is_percent(), reading, room);
+        let (scale, is_cut) = self.scale(if is_flat { plot.w } else { plot.h }, &val_labels, reading.blanks);
+        let across = self.x_range().map(|range| {
+            let format = self.groups.iter().flat_map(|group| &group.series).find_map(|series| series.x_format.as_deref());
+            let labels = ValueLabels::new(cat, format, false, reading, room);
+            (labels.scale(range, cat_track.px(), is_flat), labels)
+        });
 
         // §21.2.2.33: the axis of the categories crosses that of the values at a value, and that
         // one it at a category.
-        let mut cat_run = Run::new(cat, is_flat, val_track, scale.at(scale.within(match cat.crosses {
+        let crossed = |scale: &Scale, crosses: Crosses| scale.at(scale.within(match crosses {
             Crosses::Zero => 0.0,
             Crosses::Min => scale.min,
             Crosses::Max => scale.max,
             Crosses::At(v) => v,
-        })));
-        let mut val_run = Run::new(val, !is_flat, cat_track, match (val.crosses, &self.dates) {
-            (Crosses::Zero | Crosses::Min, _) => 0.0,
-            (Crosses::Max, _) => 1.0,
-            (Crosses::At(v), Some(dates)) => slots.before(dates.place(v) as f64),
-            (Crosses::At(v), None) => slots.before(v - 1.0),
+        }));
+        let mut cat_run = Run::new(cat, is_flat, val_track, crossed(&scale, cat.crosses));
+        let mut val_run = Run::new(val, !is_flat, cat_track, match (&across, val.crosses, &self.dates) {
+            (Some(((across, _), _)), crosses, _) => crossed(across, crosses),
+            (_, Crosses::Zero | Crosses::Min, _) => 0.0,
+            (_, Crosses::Max, _) => 1.0,
+            (_, Crosses::At(v), Some(dates)) => slots.before(dates.place(v) as f64),
+            (_, Crosses::At(v), None) => slots.before(v - 1.0),
         }.clamp(0.0, 1.0));
 
-        let ticks = scale.ticks();
-        val_run.steps = ticks.iter().map(|v| val_track.at(scale.at(*v))).collect();
-        if val.minor_gridlines.is_some() || val.minor_ticks != Ticks::default() {
-            val_run.minor = scale.minor_ticks(val.scaling.minor).into_iter().map(|v| val_track.at(scale.at(v))).collect();
-        }
-        if val_run.has_labels() {
-            for v in ticks {
-                val_run.put(pen.write(&label(v), None), turn, val_track.at(scale.at(v)));
+        val_labels.lay(&mut val_run, &scale, val_track, plot);
+        let mut is_cut = is_cut || slots.places.is_some_and(|places| (0..places.len()).any(|i| !slots.has(i)));
+        let across = match across {
+            Some(((across, is_past), labels)) => {
+                labels.lay(&mut cat_run, &across, cat_track, plot);
+                is_cut |= is_past;
+                Some(across)
             }
-            // The caption of the display units (§21.2.2.46 `dispUnitsLbl`). Declared: it stands
-            // over the labels of the values, not turned beside the axis.
-            if let Some((_, Some(name))) = val.unit {
-                let text = pen.write(name, None);
-                let x = if is_flat { plot.x } else { val_run.edge };
-                val_run.labels.push(Set { hold: (0.0, text.h), text, at: (x, plot.y - line / 2.0), turn: 0.0 });
+            None => {
+                self.lay_categories(&mut cat_run, &slots, cat_track, reading, room);
+                None
             }
+        };
+        Laid { field: Field { plot, is_flat, cat: cat_track, val: val_track, scale, across, slots, is_cut }, cat: cat_run, val: val_run }
+    }
+
+    /// From where to where the first values of its points go.
+    fn x_range(&self) -> Option<(f64, f64)> {
+        if !self.has_numbers() {
+            return None;
         }
-        self.lay_categories(&mut cat_run, &slots, cat_track, reading, room);
-        let is_cut = is_cut || slots.places.is_some_and(|places| (0..places.len()).any(|i| !slots.has(i)));
-        Laid { field: Field { plot, is_flat, cat: cat_track, val: val_track, scale, slots, is_cut }, cat: cat_run, val: val_run }
+        let is_log = self.cat.scaling.log_base.is_some();
+        let all = self.groups.iter().flat_map(|group| &group.series).flat_map(|series| &series.xs).flatten().filter(|x| !is_log || **x > 0.0);
+        Some(self.with_bubbles(all.fold(None, |range, x| widen(range, *x)).unwrap_or((0.0, 1.0))))
+    }
+
+    /// `range` with room for the bubbles at its ends. Guessed.
+    fn with_bubbles(&self, (lo, hi): (f64, f64)) -> (f64, f64) {
+        if self.groups.iter().all(|group| group.kind != ChartType::Bubble) {
+            return (lo, hi);
+        }
+        let more = (hi - lo) * 0.15;
+        (if lo >= 0.0 { (lo - more).max(0.0) } else { lo - more }, if hi <= 0.0 { (hi + more).min(0.0) } else { hi + more })
     }
 
     /// The steps and the labels of the axis of the categories.
@@ -332,24 +361,61 @@ impl Plane {
         }
     }
 
-    /// The scale of the values in a plot that is `w` px wide and `h` high, and whether some are past
-    /// its ends. `wide` is how wide the label of a value is.
-    pub fn scale(&self, (w, h): (f64, f64), line: f64, wide: &dyn Fn(f64) -> f64, blanks: Blanks) -> (Scale, bool) {
+    /// The scale of the values on an axis that is `px` long, and whether some are past its ends.
+    pub fn scale(&self, px: f64, labels: &ValueLabels, blanks: Blanks) -> (Scale, bool) {
         let own = &self.val.scaling;
         let mut range: Option<(f64, f64)> = None;
         for group in &self.groups {
             for ci in 0..group.count() {
                 for (_, top) in group.plotted(ci, blanks).into_iter().flatten().filter(|(_, top)| own.log_base.is_none() || *top > 0.0) {
-                    range = Some(range.map_or((top, top), |(lo, hi)| (lo.min(top), hi.max(top))));
+                    range = widen(range, top);
                 }
             }
         }
-        let (lo, hi) = range.unwrap_or((0.0, 1.0));
-        let fits = |count: f64, step: f64| match self.is_flat() {
-            true => count * (wide(hi).max(wide(lo)).max(wide(step)) + line / 2.0) <= w,
-            false => count * line * 1.4 <= h,
+        labels.scale(self.with_bubbles(range.unwrap_or((0.0, 1.0))), px, !self.is_flat())
+    }
+}
+
+fn widen(range: Option<(f64, f64)>, v: f64) -> Option<(f64, f64)> {
+    Some(range.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))))
+}
+
+/// What writes the labels of an axis of values.
+pub(super) struct ValueLabels<'a> {
+    axis: &'a Axis,
+    /// The format code of its values.
+    format: Option<&'a str>,
+    is_percent: bool,
+    date1904: bool,
+    pen: Pen<'a>,
+    /// How high a line of them has to be.
+    pub line: f64,
+}
+
+impl<'a> ValueLabels<'a> {
+    pub fn new(axis: &'a Axis, format: Option<&'a str>, is_percent: bool, reading: Reading, room: &Room<'a>) -> Self {
+        let pen = axis.letters.pen(room.colors.theme, room.fonts);
+        ValueLabels { axis, format, is_percent, date1904: reading.date1904, line: pen.line(), pen }
+    }
+
+    pub fn write(&self, v: f64) -> Block {
+        self.pen.write(&self.axis.value_label(v, self.format, self.is_percent, self.date1904), None)
+    }
+
+    fn turn(&self) -> f64 {
+        self.axis.letters.turn.unwrap_or(0.0)
+    }
+
+    /// The scale that shows the values from `lo` to `hi` on `px`, and whether some are past its
+    /// ends.
+    fn scale(&self, (lo, hi): (f64, f64), px: f64, is_upright: bool) -> (Scale, bool) {
+        let own = &self.axis.scaling;
+        let wide = |v: f64| self.write(v).turned(self.turn()).0;
+        let fits = |count: f64, step: f64| match is_upright {
+            true => count * self.line * 1.4 <= px,
+            false => count * (wide(hi).max(wide(lo)).max(wide(step)) + self.line / 2.0) <= px,
         };
-        let scale = if self.is_percent() {
+        let scale = if self.is_percent {
             // All parts of a whole are on its axis, and no more.
             let least = if lo < 0.0 { -1.0 } else { 0.0 };
             Scale::of(&Scaling { min: own.min.or(Some(least)), max: own.max.or(Some(1.0)), ..own.clone() }, (least, 1.0), &fits)
@@ -358,6 +424,29 @@ impl Plane {
         };
         let is_cut = lo < scale.min || hi > scale.max;
         (scale, is_cut)
+    }
+
+    /// The steps of `scale` and their labels.
+    fn lay(&self, run: &mut Run, scale: &Scale, track: Track, plot: Rect) {
+        let axis = self.axis;
+        let ticks = scale.ticks();
+        run.steps = ticks.iter().map(|v| track.at(scale.at(*v))).collect();
+        if axis.minor_gridlines.is_some() || axis.minor_ticks != Ticks::default() {
+            run.minor = scale.minor_ticks(axis.scaling.minor).into_iter().map(|v| track.at(scale.at(v))).collect();
+        }
+        if !run.has_labels() {
+            return;
+        }
+        for v in ticks {
+            run.put(self.write(v), self.turn(), track.at(scale.at(v)));
+        }
+        // The caption of the display units (§21.2.2.46 `dispUnitsLbl`). Declared: it stands
+        // over the labels of the values, not turned beside the axis.
+        if let Some((_, Some(name))) = axis.unit {
+            let text = self.pen.write(name, None);
+            let x = if run.is_upright { run.edge } else { plot.x };
+            run.labels.push(Set { hold: (0.0, text.h), text, at: (x, plot.y - self.line / 2.0), turn: 0.0 });
+        }
     }
 }
 

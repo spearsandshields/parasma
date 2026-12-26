@@ -1,4 +1,4 @@
-//! The scale of a value axis (§21.2.2.161 `c:scaling`): from where to where it goes, its steps,
+//! The scale of a value axis (§21.2.2.160 `c:scaling`): from where to where it goes, its steps,
 //! and where a value is on it.
 
 /// The most steps of an axis that takes its own.

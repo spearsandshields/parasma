@@ -68,6 +68,11 @@ are held stable regardless.
   file, and the series of a line chart have lines in the legend. A scatter chart whose
   points have no lines shows points alone. A chart on a slide has no white ground unless it
   asks for one.
+- Charts: the points of a scatter chart stand at their two values, with even steps and
+  labels on both axes, also on one of powers of ten. They stood side by side at even
+  distances, in the order of the file, over their first values as if these were names.
+  Bubble charts show the sizes of their bubbles, which were points. Lines lie over the
+  axes, and a marker at the edge of the plot is whole.
 - Charts: a chart draws all of its groups, such as columns with a line, and each on its own
   axes. A second axis stands at the other side of the plot with its own scale. Only the
   first group was drawn. An axis has its line and the marks of its steps, stands where it

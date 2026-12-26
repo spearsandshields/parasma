@@ -44,6 +44,7 @@ pub(super) enum ChartType {
     Area,
     Doughnut,
     Radar,
+    Bubble,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -114,6 +115,12 @@ pub(super) struct Series {
     pub labels: Labels,
     /// The format code of its values, unless it is General.
     pub value_format: Option<String>,
+    /// Where its points are along the axis of the first values, and the format code of that. Empty
+    /// for a series whose points stand at categories.
+    pub xs: Vec<Option<f64>>,
+    pub x_format: Option<String>,
+    /// How large its bubbles are.
+    pub sizes: Vec<Option<f64>>,
 }
 
 /// What a data label says (§21.2.2.189 `showVal` and its like).
@@ -195,9 +202,22 @@ pub(super) struct Group {
     pub first_slice_deg: f64,
     /// A doughnut's hole, as a fraction of its radius (§21.2.2.82).
     pub hole: f64,
+    /// How large bubbles are drawn.
+    pub bubbles: Bubbles,
 }
 
-/// Where a part of the chart stands by `c:manualLayout` (§21.2.2.95), in fractions of the chart.
+/// How the sizes of bubbles are drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Bubbles {
+    /// How large the largest one is, as a share of what is usual (§21.2.2.21 `bubbleScale`).
+    pub scale: f64,
+    /// Whether the size is the width of a bubble, not its area (§21.2.2.193 `sizeRepresents`).
+    pub is_width: bool,
+    /// Whether those below 0 are drawn (§21.2.2.185 `showNegBubbles`).
+    pub has_negative: bool,
+}
+
+/// Where a part of the chart stands by `c:manualLayout` (§21.2.2.104), in fractions of the chart.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Place {
     pub x: Option<At>,
@@ -208,7 +228,7 @@ pub(super) struct Place {
     pub is_inner: bool,
 }
 
-/// `edge` or `factor` (§21.2.3.21): from the corner of the chart, or from where the part would
+/// `edge` or `factor` (§21.2.3.20): from the corner of the chart, or from where the part would
 /// stand by itself. For a width, up to that place or as wide.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum At {
@@ -251,7 +271,7 @@ pub(super) enum LabelsAt {
     High,
 }
 
-/// The marks of the steps of an axis (§21.2.2.107 `majorTickMark`): whether they stand on the
+/// The marks of the steps of an axis (§21.2.2.101 `majorTickMark`): whether they stand on the
 /// side of its labels, and on the other one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Ticks {
@@ -284,7 +304,7 @@ pub(super) struct Axis {
     /// The labels' own format code (§21.2.2.121 `numFmt`), `None` when the
     /// axis takes its data's format (`sourceLinked`) or names none.
     pub num_fmt: Option<String>,
-    /// Display units (§21.2.2.46): the divisor, and the caption to show
+    /// Display units (§21.2.2.45): the divisor, and the caption to show
     /// when the chart asks for one (`dispUnitsLbl`).
     pub unit: Option<(f64, Option<&'static str>)>,
 }
@@ -413,6 +433,7 @@ struct RawSeries<'a> {
     sp_pr: Option<&'a dml::CTShapeProperties>,
     cat: Option<&'a dml::AxisDataSource>,
     val: Option<&'a dml::NumericDataSource>,
+    size: Option<&'a dml::NumericDataSource>,
     marker: Option<&'a dml::ChartMarker>,
     smooth: Option<bool>,
     d_pt: &'a [dml::DataPoint],
@@ -434,6 +455,7 @@ macro_rules! raw_series {
             sp_pr: $s.sp_pr.as_deref(),
             cat: $s.$cat.as_deref(),
             val: $s.$val.as_deref(),
+            size: None,
             marker: $marker,
             smooth: $smooth,
             d_pt: &$s.d_pt,
@@ -453,6 +475,14 @@ macro_rules! raw_series {
     ($ser:expr, $cat:ident, $val:ident, invert) => {
         $ser.iter()
             .map(|s| raw_series!(@one s, $cat, $val, None, None, chart_bool(s.invert_if_negative.as_deref()).unwrap_or(false)))
+            .collect::<Vec<_>>()
+    };
+    ($ser:expr, $cat:ident, $val:ident, size) => {
+        $ser.iter()
+            .map(|s| RawSeries {
+                size: s.bubble_size.as_deref(),
+                ..raw_series!(@one s, $cat, $val, None, None, chart_bool(s.invert_if_negative.as_deref()).unwrap_or(false))
+            })
             .collect::<Vec<_>>()
     };
     ($ser:expr, $cat:ident, $val:ident) => {
@@ -485,6 +515,10 @@ struct RawGroup<'a> {
     is_filled: bool,
     first_slice: Option<&'a dml::FirstSliceAngle>,
     hole: f64,
+    /// Whether the series of points have lines, and smooth ones, if they say nothing.
+    has_lines: bool,
+    is_smooth: bool,
+    bubbles: Bubbles,
     axes: &'a [dml::CTUnsignedInt],
 }
 
@@ -503,6 +537,9 @@ impl<'a> RawGroup<'a> {
             is_filled: false,
             first_slice: None,
             hole: 0.0,
+            has_lines: true,
+            is_smooth: false,
+            bubbles: Bubbles { scale: 1.0, is_width: false, has_negative: false },
             axes: &[],
         }
     }
@@ -511,10 +548,9 @@ impl<'a> RawGroup<'a> {
 /// The groups of a plot.
 ///
 /// Declared: the 3-D kinds are drawn as the flat ones, a pie of a pie (§21.2.2.126) as its main
-/// pie, a stock chart (§21.2.2.199) as lines, a bubble chart (§21.2.2.20) as points without
-/// their sizes, and a surface chart is not drawn.
+/// pie, a stock chart (§21.2.2.198) as lines, and a surface chart is not drawn.
 fn raw_groups(plot: &dml::PlotArea) -> Vec<RawGroup<'_>> {
-    use dml::{BarDirectionType, BarGroupingType, GroupingType};
+    use dml::{BarDirectionType, BarGroupingType, GroupingType, ScatterStyleType};
     use ChartType::*;
     let bars = |g: Option<&dml::BarGrouping>| match g.and_then(|g| g.value.as_ref()) {
         Some(BarGroupingType::Stacked) => Grouping::Stacked,
@@ -566,7 +602,9 @@ fn raw_groups(plot: &dml::PlotArea) -> Vec<RawGroup<'_>> {
     }));
     all.extend(plot.scatter_chart.iter().map(|s| RawGroup {
         axes: &s.ax_id,
-        has_markers: true,
+        has_markers: !matches!(s.scatter_style.value, Some(ScatterStyleType::Line | ScatterStyleType::Smooth | ScatterStyleType::None)),
+        has_lines: !matches!(s.scatter_style.value, Some(ScatterStyleType::Marker | ScatterStyleType::None)),
+        is_smooth: matches!(s.scatter_style.value, Some(ScatterStyleType::Smooth | ScatterStyleType::SmoothMarker)),
         ..RawGroup::new(Scatter, raw_series!(s.ser, x_val, y_val, marker, smooth), s.vary_colors.as_deref(), s.d_lbls.as_deref())
     }));
     all.extend(plot.area_chart.iter().map(|a| RawGroup {
@@ -593,8 +631,12 @@ fn raw_groups(plot: &dml::PlotArea) -> Vec<RawGroup<'_>> {
     }));
     all.extend(plot.bubble_chart.iter().map(|b| RawGroup {
         axes: &b.ax_id,
-        has_markers: true,
-        ..RawGroup::new(Scatter, raw_series!(b.ser, x_val, y_val), b.vary_colors.as_deref(), b.d_lbls.as_deref())
+        bubbles: Bubbles {
+            scale: chart_pct(b.bubble_scale.as_deref().and_then(|own| own.value.as_deref())).unwrap_or(1.0).clamp(0.0, 3.0),
+            is_width: b.size_represents.as_deref().is_some_and(|own| own.value == Some(dml::SizeRepresentsType::W)),
+            has_negative: chart_bool(b.show_neg_bubbles.as_deref()).unwrap_or(false),
+        },
+        ..RawGroup::new(Bubble, raw_series!(b.ser, x_val, y_val, size), b.vary_colors.as_deref(), b.d_lbls.as_deref())
     }));
     all
 }
@@ -653,10 +695,15 @@ fn planes(plot: &dml::PlotArea, date1904: bool, all: Option<&dml::TextBody>, col
         ChartType::Area | ChartType::Doughnut => 0,
         ChartType::Bar | ChartType::Pie => 1,
         ChartType::Line | ChartType::Radar => 2,
-        ChartType::Scatter => 3,
+        ChartType::Scatter | ChartType::Bubble => 3,
     });
     raw.truncate(MAX_GROUPS);
-    let count: usize = raw.iter().map(|group| group.series.len()).sum();
+    // Points have two values each, and bubbles three.
+    let count: usize = raw.iter().map(|group| group.series.len() * match group.kind {
+        ChartType::Scatter => 2,
+        ChartType::Bubble => 3,
+        _ => 1,
+    }).sum();
     let most = (MAX_VALUES / count.max(1)).min(MAX_POINTS);
     let mut sets: Vec<(RawAxes, Vec<RawGroup>)> = Vec::new();
     for group in raw {
@@ -688,7 +735,9 @@ impl Plane {
             _ => None,
         };
         let (cat, val) = axes.read(all, colors);
-        let groups = raw.into_iter().map(|raw| Group::read(raw, categories.len(), most, all, colors)).collect();
+        // Points on an axis of categories stand at these.
+        let has_numbers = matches!(axes.cat, Some(RawCat::Values(_)));
+        let groups = raw.into_iter().map(|raw| Group::read(raw, categories.len(), most, has_numbers, all, colors)).collect();
         Plane { cat, val, groups, categories, dates }
     }
 
@@ -702,6 +751,11 @@ impl Plane {
         self.groups.iter().any(Group::is_percent)
     }
 
+    /// Whether its points stand at numbers, not at categories.
+    pub fn has_numbers(&self) -> bool {
+        self.groups.iter().any(|group| group.series.iter().any(|series| !series.xs.is_empty()))
+    }
+
     /// The format code of the first values that have one, which a source-linked axis shows.
     pub fn value_format(&self) -> Option<&str> {
         self.groups.iter().flat_map(|group| &group.series).find_map(|series| series.value_format.as_deref())
@@ -709,9 +763,9 @@ impl Plane {
 }
 
 impl Group {
-    fn read(raw: RawGroup, n_cats: usize, most: usize, all: Option<&dml::TextBody>, colors: Colors) -> Group {
+    fn read(raw: RawGroup, n_cats: usize, most: usize, has_numbers: bool, all: Option<&dml::TextBody>, colors: Colors) -> Group {
         let kind = raw.kind;
-        let series = raw.series.iter().map(|s| Series::read(s, n_cats, most, &raw, all, colors)).collect();
+        let series = raw.series.iter().map(|s| Series::read(s, n_cats, most, has_numbers, &raw, all, colors)).collect();
         let is_stacked = raw.grouping != Grouping::Clustered;
         Group {
             kind,
@@ -730,6 +784,7 @@ impl Group {
             },
             first_slice_deg: raw.first_slice.and_then(|a| a.value).map_or(0.0, f64::from),
             hole: raw.hole,
+            bubbles: raw.bubbles,
         }
     }
 
@@ -797,7 +852,7 @@ impl Series {
         (total > 0.0 && total.is_finite()).then_some(total)
     }
 
-    fn read(raw: &RawSeries, n_cats: usize, most: usize, group: &RawGroup, all: Option<&dml::TextBody>, colors: Colors) -> Series {
+    fn read(raw: &RawSeries, n_cats: usize, most: usize, has_numbers: bool, group: &RawGroup, all: Option<&dml::TextBody>, colors: Colors) -> Series {
         let mut values = numeric_values(raw.val, most);
         values.resize(n_cats, None);
         let idx = raw.idx as usize;
@@ -827,13 +882,24 @@ impl Series {
             })
             .collect();
         points.sort_by_key(|(at, _)| *at);
+        // Points whose first values are texts, or that have none, stand at 1, 2, 3.
+        let (mut xs, x_format) = numbers_of(raw.cat, most).filter(|(xs, _)| xs.iter().any(Option::is_some)).unwrap_or_default();
+        if !has_numbers {
+            xs.clear();
+        } else if xs.is_empty() {
+            xs = (1..=n_cats).map(|n| Some(n as f64)).collect();
+        }
+        let mut line = if has_lines { colors.stroke(raw.sp_pr, solid(line, 2.25)) } else { Rc::default() };
+        if !group.has_lines && raw.sp_pr.is_none_or(|sp_pr| sp_pr.line.is_none()) {
+            line = Rc::default();
+        }
         Series {
             name: series_name(raw.tx).unwrap_or_else(|| format!("Series{}", raw.idx + 1)),
             values,
-            line: if has_lines { colors.stroke(raw.sp_pr, solid(line, 2.25)) } else { Rc::default() },
+            line,
             marker: marker(raw.marker, group.has_markers, look.fill.clone(), colors),
             look,
-            is_smooth: raw.smooth.unwrap_or(false),
+            is_smooth: raw.smooth.unwrap_or(group.is_smooth),
             points,
             inverts: raw.invert_if_negative,
             explosion: raw.explosion.map_or(0.0, |e| f64::from(e) / 100.0),
@@ -842,6 +908,9 @@ impl Series {
                 .collect(),
             labels: raw.labels.or(group.labels).map(|own| labels(own, all, colors)).unwrap_or_default(),
             value_format: value_format(raw.val),
+            xs,
+            x_format,
+            sizes: numeric_values(raw.size, most),
         }
     }
 }
@@ -919,7 +988,7 @@ fn place(layout: Option<&dml::ChartLayout>) -> Option<Place> {
     let own = layout?.manual_layout.as_deref()?;
     let at = |mode: &Option<Box<dml::LayoutMode>>, value: &Option<Box<dml::CTDouble>>| {
         let value = value.as_ref().map(|v| v.value).filter(|v| v.is_finite())?.clamp(-4.0, 4.0);
-        // Without a mode it is `factor` (§21.2.3.21).
+        // Without a mode it is `factor` (§21.2.3.20).
         let is_edge = mode.as_ref().and_then(|mode| mode.value.as_ref()) == Some(&dml::LayoutModeType::Edge);
         Some(if is_edge { At::Edge(value) } else { At::Factor(value) })
     };
@@ -1111,7 +1180,7 @@ impl<'a> RawAxes<'a> {
         let names = || plot.cat_ax.iter().take(4 * MAX_GROUPS);
         let dates = || plot.date_ax.iter().take(4 * MAX_GROUPS);
         let mut cat = names().find(|c| is_own(&c.ax_id)).map(RawCat::Names).or_else(|| dates().find(|d| is_own(&d.ax_id)).map(RawCat::Dates));
-        if cat.is_none() && group.kind == ChartType::Scatter {
+        if cat.is_none() && matches!(group.kind, ChartType::Scatter | ChartType::Bubble) {
             // One that runs across is that of the first values. Of two that say the same it is
             // the one that the group names first.
             let is_across = |v: &dml::ValueAxis| matches!(v.ax_pos.value, dml::AxisPositionType::B | dml::AxisPositionType::T);
@@ -1187,7 +1256,7 @@ impl<'a> RawAxes<'a> {
 
 // ─── Dates ──────────────────────────────────────────────────────────────────
 
-/// What an axis of dates counts (§21.2.2.17 `baseTimeUnit`).
+/// What an axis of dates counts (§21.2.2.18 `baseTimeUnit`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum TimeUnit {
     Days,
@@ -1307,7 +1376,7 @@ impl TimeUnit {
     }
 }
 
-/// Display units (§21.2.2.46): a built-in unit or a custom divisor, with the
+/// Display units (§21.2.2.45): a built-in unit or a custom divisor, with the
 /// caption Office shows when `dispUnitsLbl` is present. Declared: a caption
 /// with its own text (`dispUnitsLbl/tx`) shows the built-in name.
 fn display_units(d: Option<&dml::DisplayUnits>) -> Option<(f64, Option<&'static str>)> {

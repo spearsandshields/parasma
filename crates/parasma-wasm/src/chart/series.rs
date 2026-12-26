@@ -7,7 +7,7 @@ use crate::engine::shape::ShapeFill;
 
 use super::axes::{Field, Slots};
 use super::marks::{along, Drawn, Look, Mark, Rect};
-use super::read::{Blanks, ChartType, Colors, Group, Marker, Series, Symbol};
+use super::read::{Blanks, Bubbles, ChartType, Colors, Group, Marker, Series, Symbol};
 
 /// The most points of the lines and areas of a chart, once those that fall on each other are
 /// left out. Declared: the series after them are not drawn.
@@ -18,22 +18,26 @@ const FINEST: f64 = 0.25;
 
 /// Draw the series of `group`. What is past the ends of an axis is cut off.
 pub(super) fn draw(group: &Group, field: &Field, blanks: Blanks, colors: Colors, out: &mut Drawn) {
-    if group.kind == ChartType::Bar {
-        return draw_bars(group, field, blanks, colors, out);
-    }
-    if field.is_cut {
-        out.marks.push(Mark::Clip(field.plot));
-    }
     match group.kind {
-        ChartType::Area => draw_areas(group, field, blanks, out),
+        ChartType::Bar => draw_bars(group, field, blanks, colors, out),
+        ChartType::Area => cut(field.is_cut, field, out, |out| draw_areas(group, field, blanks, out)),
+        ChartType::Bubble => cut(true, field, out, |out| draw_bubbles(group, field, colors, out)),
         _ => draw_lines(group, field, blanks, out),
     }
-    if field.is_cut {
+}
+
+/// Draw what is cut off at the edges of the plot if `is_cut`.
+fn cut(is_cut: bool, field: &Field, out: &mut Drawn, draw: impl FnOnce(&mut Drawn)) {
+    if is_cut {
+        out.marks.push(Mark::Clip(field.plot));
+    }
+    draw(out);
+    if is_cut {
         out.marks.push(Mark::EndClip);
     }
 }
 
-/// Bars (§21.2.2.13 gapWidth, §21.2.2.131 overlap): each category
+/// Bars (§21.2.2.75 gapWidth, §21.2.2.131 overlap): each category
 /// holds its bars and one gap; series sit side by side in the direction of the
 /// axis, overlapping by `overlap` of a bar width (fully when stacked).
 struct Bars {
@@ -111,12 +115,14 @@ fn draw_bars(group: &Group, field: &Field, blanks: Blanks, colors: Colors, out: 
 /// is. One past the ends of the axis has none.
 pub(super) fn spots<'a>(group: &'a Group, field: &'a Field<'a>, blanks: Blanks) -> impl Iterator<Item = (usize, usize, Spot)> + 'a {
     let bars = Bars::of(group, &field.slots);
+    let bubbles = Sizes::of(group, field);
     let labelled = group.series.iter().any(|series| !series.labels.is_empty());
     let count = if labelled { group.count() } else { 0 };
     (0..count).filter(|ci| field.slots.has(*ci)).flat_map(move |ci| {
         let spots: Vec<(usize, usize, Spot)> = group.plotted(ci, blanks).into_iter().enumerate().filter_map(|(si, ends)| {
             let (base, top) = ends?;
-            group.series[si].labels.of(ci)?;
+            let series = &group.series[si];
+            series.labels.of(ci).filter(|_| field.has(series, ci))?;
             let spot = match group.kind {
                 ChartType::Bar => {
                     let towards = match (field.is_flat, (top < base) == (field.val.sign() < 0.0)) {
@@ -128,8 +134,9 @@ pub(super) fn spots<'a>(group: &'a Group, field: &'a Field<'a>, blanks: Blanks) 
                     Spot::Bar { rect: bars.rect(field, si, ci, (base, top)), towards }
                 }
                 _ if field.scale.within(top) != top => return None,
-                ChartType::Area => Spot::Point { at: half_way(field.point(ci, base), field.point(ci, top)), r: 0.0 },
-                _ => Spot::Point { at: field.point(ci, top), r: group.series[si].marker.as_ref().map_or(0.0, |marker| marker.px / 2.0) },
+                ChartType::Bubble => Spot::Point { at: field.point(series, ci, top), r: bubbles.radius(series, ci)? },
+                ChartType::Area => Spot::Point { at: half_way(field.point(series, ci, base), field.point(series, ci, top)), r: 0.0 },
+                _ => Spot::Point { at: field.point(series, ci, top), r: series.marker.as_ref().map_or(0.0, |marker| marker.px / 2.0) },
             };
             Some((si, ci, spot))
         }).collect();
@@ -174,7 +181,7 @@ fn draw_areas(group: &Group, field: &Field, blanks: Blanks, out: &mut Drawn) {
         let ends = |top: bool| -> Vec<(f64, f64)> {
             let points = rows.iter().enumerate().map(|(ci, row)| {
                 let (base, end) = row.get(si).copied().flatten().unwrap_or((0.0, 0.0));
-                field.point(ci, field.scale.within(if top { end } else { base }))
+                field.point(series, ci, field.scale.within(if top { end } else { base }))
             });
             thinned(points)
         };
@@ -190,6 +197,54 @@ fn draw_areas(group: &Group, field: &Field, blanks: Blanks, out: &mut Drawn) {
     }
 }
 
+/// How large the bubbles of a group are drawn.
+struct Sizes {
+    /// The size of the largest one, and its radius, px.
+    most: f64,
+    r: f64,
+    of: Bubbles,
+}
+
+impl Sizes {
+    /// Guessed: the largest bubble is as wide as a quarter of the shorter side of the plot.
+    fn of(group: &Group, field: &Field) -> Self {
+        let sizes = group.series.iter().flat_map(|series| &series.sizes).flatten().filter(|size| **size > 0.0 || group.bubbles.has_negative);
+        let most = sizes.map(|size| size.abs()).fold(0.0, f64::max);
+        Sizes { most, r: field.plot.w.min(field.plot.h) / 8.0 * group.bubbles.scale, of: group.bubbles }
+    }
+
+    /// The radius of bubble `i` of `series`, none for one that is not drawn. A series without
+    /// sizes has large ones.
+    fn radius(&self, series: &Series, i: usize) -> Option<f64> {
+        if series.sizes.is_empty() {
+            return Some(self.r);
+        }
+        let size = series.sizes.get(i).copied().flatten().filter(|size| *size > 0.0 || *size < 0.0 && self.of.has_negative)?;
+        let share = size.abs() / self.most;
+        Some(self.r * if self.of.is_width { share } else { share.sqrt() })
+    }
+}
+
+/// Bubbles (§21.2.2.20). One below 0 that is drawn is white in the line of its colour where its
+/// series says so (§21.2.2.86).
+fn draw_bubbles(group: &Group, field: &Field, colors: Colors, out: &mut Drawn) {
+    let sizes = Sizes::of(group, field);
+    for (si, series) in group.series.iter().enumerate() {
+        for (i, v) in series.values.iter().enumerate() {
+            let (Some(v), Some(r)) = (v, sizes.radius(series, i)) else { continue };
+            if !field.has(series, i) || out.is_full() {
+                continue;
+            }
+            let (cx, cy) = field.point(series, i, *v);
+            let circle = [PathCmd::Arc { cx, cy, rx: r, ry: r, start_deg: 0.0, sweep_deg: 360.0 }, PathCmd::Close];
+            let look = group.point_look(si, i, colors);
+            let is_negative = series.sizes.get(i).copied().flatten().is_some_and(|size| size < 0.0);
+            let look = if is_negative && series.inverts { inverted(&look) } else { look };
+            out.path(circle, Rect { x: cx - r, y: cy - r, w: 2.0 * r, h: 2.0 * r }, &look);
+        }
+    }
+}
+
 fn draw_lines(group: &Group, field: &Field, blanks: Blanks, out: &mut Drawn) {
     let rows: Vec<Vec<Option<(f64, f64)>>> = (0..group.count()).map(|ci| group.plotted(ci, blanks)).collect();
     let mut left = MAX_PATH_POINTS;
@@ -198,19 +253,20 @@ fn draw_lines(group: &Group, field: &Field, blanks: Blanks, out: &mut Drawn) {
         // chart spans blanks.
         let mut runs: Vec<Vec<(f64, f64)>> = vec![Vec::new()];
         for (ci, row) in rows.iter().enumerate() {
-            match row.get(si).copied().flatten() {
-                Some((_, top)) => runs.last_mut().expect("there is one").push(field.point(ci, top)),
+            match row.get(si).copied().flatten().filter(|_| field.has(series, ci)) {
+                Some((_, top)) => runs.last_mut().expect("there is one").push(field.point(series, ci, top)),
                 None if blanks == Blanks::Span => {}
                 None if runs.last().is_some_and(Vec::is_empty) => {}
                 None => runs.push(Vec::new()),
             }
         }
-        draw_runs(series, runs, &mut left, out);
+        draw_runs(series, field, runs, &mut left, out);
     }
 }
 
-/// The line through each of `runs`, and the markers on their points.
-fn draw_runs(series: &Series, runs: Vec<Vec<(f64, f64)>>, left: &mut usize, out: &mut Drawn) {
+/// The line through each of `runs`, and the markers on their points. A marker at the edge of the
+/// plot is whole, as Office draws it, and one past it is not drawn.
+fn draw_runs(series: &Series, field: &Field, runs: Vec<Vec<(f64, f64)>>, left: &mut usize, out: &mut Drawn) {
     let mut path = Vec::new();
     let mut points = Vec::new();
     for run in runs {
@@ -225,11 +281,13 @@ fn draw_runs(series: &Series, runs: Vec<Vec<(f64, f64)>>, left: &mut usize, out:
         points.extend(run);
     }
     if !path.is_empty() {
-        out.path(path, Rect::default(), &series.line);
+        cut(field.is_cut, field, out, |out| out.path(path, Rect::default(), &series.line));
     }
     let Some(marker) = &series.marker else { return };
     let mut before = (f64::NAN, f64::NAN);
-    for at in points {
+    let around = field.plot.inset([-FINEST; 4]);
+    let is_shown = |at: &(f64, f64)| (around.x..=around.right()).contains(&at.0) && (around.y..=around.bottom()).contains(&at.1);
+    for at in points.into_iter().filter(is_shown) {
         // One that lies on the one before it hides it.
         if (at.0 - before.0).abs() < FINEST && (at.1 - before.1).abs() < FINEST {
             continue;

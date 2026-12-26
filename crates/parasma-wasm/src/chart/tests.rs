@@ -51,7 +51,11 @@ fn color(look: &marks::Look) -> &str {
 
 /// The scale of the values in a chart with room for all of its steps.
 fn scale(chart: &Chart) -> Scale {
-    chart.planes[0].scale((1e4, 1e4), 10.0, &|_| 0.0, chart.blanks).0
+    let (fonts, theme) = (fonts(), BodyTheme::default());
+    let room = Room { size: (1e4, 1e4), colors: Colors { theme: &theme, on_slide: false }, fonts: &fonts };
+    let plane = &chart.planes[0];
+    let labels = axes::ValueLabels::new(&plane.val, None, plane.is_percent(), axes::Reading { blanks: chart.blanks, date1904: false }, &room);
+    plane.scale(1e4, &labels, chart.blanks).0
 }
 
 /// The label that the values' axis of a chart has at `v`.
@@ -429,7 +433,7 @@ fn more_chart_types_draw_as_their_nearest() {
     assert_eq!(group(&model(&stock)).kind, ChartType::Line);
     let bubble_ser = r#"<c:ser><c:idx val="0"/><c:order val="0"/><c:yVal><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>3</c:v></c:pt></c:numLit></c:yVal></c:ser>"#;
     let bubble = chart_xml(&format!(r#"<c:bubbleChart>{bubble_ser}<c:axId val="1"/><c:axId val="2"/></c:bubbleChart>{AXES}"#), "");
-    assert_eq!(group(&model(&bubble)).kind, ChartType::Scatter);
+    assert_eq!(group(&model(&bubble)).kind, ChartType::Bubble);
 }
 
 // ─── Titles, letters, places ────────────────────────────────────────────────
@@ -499,7 +503,7 @@ fn letters_look_as_the_file_has_them() {
     assert!(cmds.iter().any(|cmd| matches!(cmd, DrawCmd::SetFillStyle(color) if color.eq_ignore_ascii_case("#ff0000"))));
 }
 
-/// §21.2.2.95: a part stands where the file has it.
+/// §21.2.2.104: a part stands where the file has it.
 #[test]
 fn a_manual_layout_places_the_plot_the_title_and_the_legend() {
     let at = |inner: &str, x: f64, y: f64, w: f64, h: f64| format!(
@@ -787,7 +791,7 @@ fn axes_and_their_labels_stand_where_the_file_has_them() {
     assert!(values > second);
 }
 
-/// §21.2.2.107, §21.2.2.32: the steps of an axis have marks, by themselves outside of the plot.
+/// §21.2.2.101, §21.2.2.32: the steps of an axis have marks, by themselves outside of the plot.
 /// Those of the categories stand between them, or on them if the values cross there.
 #[test]
 fn axes_have_marks_at_their_steps() {
@@ -872,4 +876,98 @@ fn dates_and_crossings_of_any_numbers_are_drawn() {
     // As many groups as there can be, each with axes of its own.
     let many: String = (0..2_000).map(|i| group_on("lineChart", "", &ser(i, i, "", "", &[(0, "1")], 1), [2 * i, 2 * i + 1]) + &axis("catAx", 2 * i, "", 2 * i + 1) + &axis("valAx", 2 * i + 1, "", 2 * i)).collect();
     assert!(marks_of(&many, "") < 50_000);
+}
+
+// ─── Points and bubbles ─────────────────────────────────────────────────────
+
+fn literal(tag: &str, values: &[&str]) -> String {
+    let pts: String = values.iter().enumerate().map(|(i, v)| format!(r#"<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>"#)).collect();
+    format!(r#"<c:{tag}><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val="{}"/>{pts}</c:numLit></c:{tag}>"#, values.len())
+}
+
+/// A scatter or bubble chart of one series, which has `values`, with `inner` in its axis across.
+fn points(kind: &str, head: &str, values: &str, tail: &str, inner: &str) -> Vec<DrawCmd> {
+    let s = format!(r#"<c:ser><c:idx val="0"/><c:order val="0"/>{values}</c:ser>{tail}"#);
+    let upright = axis("valAx", 2, "", 1).replace(r#"val="b""#, r#"val="l""#);
+    painted(&chart_xml(&(group_on(kind, head, &s, [1, 2]) + &axis("valAx", 1, "", 2).replace("<c:scaling/>", inner) + &upright), ""))
+}
+
+/// The circles of a chart: where their middles are across, and how wide they are.
+fn circles(cmds: &[DrawCmd]) -> Vec<(f64, f64)> {
+    cmds.iter().filter_map(|cmd| match cmd { DrawCmd::Ellipse { x, rx, .. } => Some((*x, *rx)), _ => None }).collect()
+}
+
+/// A point of a scatter chart stands at its two values, on a scale each.
+#[test]
+fn points_stand_at_their_first_values() {
+    let drawn = |xs: &[&str], scaling: &str| {
+        let values = literal("xVal", xs) + &literal("yVal", &["1", "2", "3"]);
+        points("scatterChart", r#"<c:scatterStyle val="lineMarker"/>"#, &values, "", &format!("<c:scaling>{scaling}</c:scaling>"))
+    };
+    let ratio = |xs: &[&str], scaling: &str| {
+        let at: Vec<f64> = circles(&drawn(xs, scaling)).iter().map(|(x, _)| *x).collect();
+        (at[2] - at[1]) / (at[1] - at[0])
+    };
+    assert!((ratio(&["1", "2", "10"], "") - 8.0).abs() < 1e-6);
+    let all = texts(&drawn(&["1", "2", "10"], ""));
+    assert!(shown(&all, "12").x > shown(&all, "0").x + 200.0, "even steps from 0 to 12");
+    assert!((ratio(&["1", "10", "1000"], r#"<c:logBase val="10"/>"#) - 2.0).abs() < 1e-6);
+    let down = circles(&drawn(&["1", "2", "10"], r#"<c:orientation val="maxMin"/>"#));
+    assert!(down[0].0 > down[2].0);
+    // First values that are no numbers count from 1.
+    assert!((ratio(&["a", "b", "c"], "") - 1.0).abs() < 1e-6);
+    // One that is missing costs its own point.
+    assert_eq!(circles(&drawn(&["1", "", "3"], "")).len(), 2);
+}
+
+/// §21.2.2.162: the style of a scatter chart says what a series has that says nothing itself.
+#[test]
+fn a_scatter_chart_has_lines_and_markers_by_its_style() {
+    let of = |style: &str, own: &str| {
+        let values = own.to_owned() + &literal("xVal", &["1", "2", "3"]) + &literal("yVal", &["1", "3", "2"]);
+        let cmds = points("scatterChart", &format!(r#"<c:scatterStyle val="{style}"/>"#), &values, "", "<c:scaling/>");
+        // The line of a series is 2.25 points wide.
+        let has_line = cmds.iter().any(|cmd| matches!(cmd, DrawCmd::SetLineWidth(3.0)));
+        (has_line, cmds.iter().any(|cmd| matches!(cmd, DrawCmd::BezierCurveTo { .. })), circles(&cmds).len())
+    };
+    assert_eq!(of("lineMarker", ""), (true, false, 3));
+    assert_eq!(of("marker", ""), (false, false, 3));
+    assert_eq!(of("line", ""), (true, false, 0));
+    assert_eq!(of("smoothMarker", ""), (true, true, 3));
+    let own = r#"<c:spPr><a:ln w="28575"><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:ln></c:spPr>"#;
+    assert_eq!(of("marker", own), (true, false, 3), "a line of its own");
+}
+
+/// §21.2.2.20: bubbles are as large as their sizes, by area or by width. Those below 0 show only
+/// where the file says so.
+#[test]
+fn bubbles_have_their_sizes() {
+    let drawn = |tail: &str| {
+        let values = literal("xVal", &["1", "2", "3"]) + &literal("yVal", &["1", "3", "2"]) + &literal("bubbleSize", &["4", "1", "-1"]);
+        points("bubbleChart", "", &format!(r#"<c:dLbls><c:showBubbleSize val="1"/></c:dLbls>{values}"#), tail, "<c:scaling/>")
+    };
+    let sizes = |tail: &str| circles(&drawn(tail)).iter().map(|(_, r)| *r).collect::<Vec<_>>();
+    let by_area = sizes("");
+    assert_eq!(by_area.len(), 2);
+    assert!((by_area[0] / by_area[1] - 2.0).abs() < 1e-6, "{by_area:?}");
+    let by_width = sizes(r#"<c:sizeRepresents val="w"/>"#);
+    assert!((by_width[0] / by_width[1] - 4.0).abs() < 1e-6, "{by_width:?}");
+    let half = sizes(r#"<c:bubbleScale val="50"/>"#);
+    assert!((by_area[0] / half[0] - 2.0).abs() < 1e-6, "{half:?}");
+    assert_eq!(sizes(r#"<c:showNegBubbles val="1"/>"#).len(), 3);
+    assert!(texts(&drawn("")).iter().any(|text| text.text == "4"), "the label of the largest one");
+}
+
+/// First values of any numbers leave a chart that can be drawn.
+#[test]
+fn points_of_any_numbers_are_drawn() {
+    for xs in [["1e-300", "1e300", "NaN"], ["INF", "-INF", "NaN"], ["0", "0", "0"], ["-1e308", "1e308", "1"]] {
+        for own in ["", r#"<c:logBase val="10"/>"#, r#"<c:max val="1e-300"/>"#, r#"<c:min val="1e300"/>"#] {
+            for kind in ["scatterChart", "bubbleChart"] {
+                let values = literal("xVal", &xs) + &literal("yVal", &["1", "3", "2"]) + if kind == "bubbleChart" { literal("bubbleSize", &xs) } else { String::new() }.as_str();
+                let count = points(kind, "", &values, "", &format!("<c:scaling>{own}</c:scaling>")).len();
+                assert!((1..50_000).contains(&count), "{xs:?} {own}: {count}");
+            }
+        }
+    }
 }

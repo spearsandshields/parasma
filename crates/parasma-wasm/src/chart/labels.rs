@@ -55,7 +55,11 @@ impl Chart {
         let shown_value = || value.map(|v| number_label(v, code.or(series.value_format.as_deref()).unwrap_or("General"), self.date1904));
         // A format of its own is that of the value, and of the percentage only without one.
         let percent = || share.map(|share| number_label(share, code.filter(|_| !of.shows.value).unwrap_or("0%"), self.date1904));
-        let category = || plane.categories.get(pi).cloned();
+        let category = || match series.xs.get(pi) {
+            Some(x) => x.map(|x| number_label(x, series.x_format.as_deref().unwrap_or("General"), self.date1904)),
+            None => plane.categories.get(pi).cloned(),
+        };
+        let size = || series.sizes.get(pi).copied().flatten().map(|size| number_label(size, "General", self.date1904));
         let wide = Some(room.size.0 * LABEL_SHARE);
         let text = match own.and_then(|own| own.words.as_ref()) {
             Some(Words::Rich(body)) => {
@@ -64,6 +68,7 @@ impl Chart {
                     "CATEGORYNAME" | "XVALUE" => category(),
                     "SERIESNAME" => Some(series.name.clone()),
                     "PERCENTAGE" => percent(),
+                    "BUBBLESIZE" => size(),
                     _ => None,
                 });
                 Block::of(&of.letters.rich(&body, room.colors.theme, room.fonts), wide, room.fonts)
@@ -76,6 +81,7 @@ impl Chart {
                     shows.category.then(category).flatten(),
                     shows.value.then(shown_value).flatten(),
                     shows.percent.then(percent).flatten(),
+                    shows.size.then(size).flatten(),
                 ];
                 let parts: Vec<String> = parts.into_iter().flatten().filter(|part| !part.is_empty()).collect();
                 if parts.is_empty() {
