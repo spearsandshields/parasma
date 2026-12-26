@@ -21,7 +21,7 @@ pub(crate) mod transform;
 pub(crate) mod tests;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use wasm_bindgen::JsValue;
@@ -31,7 +31,8 @@ use crate::engine::paint::Painter;
 use crate::engine::transform::Xywh;
 
 use reader::Cursor;
-use records::{BlitHeader, EmrRecord, RectL, ROP_AND, ROP_OR, ROP_XOR};
+use dc::{DcStack, GdiObject};
+use records::{BlitHeader, EmrRecord, LogFont, RectL, ROP_AND, ROP_OR, ROP_XOR};
 use transform::MapState;
 
 /// `dSignature` in EMR_HEADER — the ASCII " EMF" (little-endian u32).
@@ -68,6 +69,27 @@ impl EmfPicture {
     /// metrics so metric map modes can scale).
     pub(crate) fn map_seed(&self) -> MapState {
         MapState { szl_device: self.szl_device, szl_mm: self.szl_mm, ..MapState::default() }
+    }
+
+    /// The fonts that it sets text in. It can make others, which programs do to select one back.
+    pub(crate) fn text_fonts(&self) -> HashSet<LogFont> {
+        let (mut dcs, mut fonts) = (DcStack::new(self.map_seed()), HashSet::new());
+        for record in &self.records {
+            match record {
+                EmrRecord::CreateFont(ih, font) => dcs.create(*ih, GdiObject::Font(font.clone())),
+                EmrRecord::SelectObject(ih) => dcs.select(*ih),
+                EmrRecord::DeleteObject(ih) => dcs.delete(*ih),
+                EmrRecord::SaveDc => dcs.save(),
+                EmrRecord::RestoreDc(n) => {
+                    dcs.restore(*n);
+                }
+                EmrRecord::ExtTextOut(_) if !fonts.contains(&dcs.dc.font) => {
+                    fonts.insert(dcs.dc.font.clone());
+                }
+                _ => {}
+            }
+        }
+        fonts
     }
 
     /// Number of PAINTABLE ops — used to detect a near-empty downlevel stream in

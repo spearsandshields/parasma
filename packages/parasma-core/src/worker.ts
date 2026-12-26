@@ -37,9 +37,32 @@ let ready: Promise<void> | null = null;
 const decodedEmfRels = new Set<string>();
 
 /**
- * The worker half of `EngineFacade.rasterizeEmf`: lazily decode the rel's DIB
- * blits (awaited — worker rasters are complete by construction, MODULO
- * decode-failed blits: the catch-continue below memoizes past a permanently
+ * Settles when this thread has the fonts that the document's EMF pictures set text in: its
+ * canvases do not see `document.fonts`. `null` = not asked for yet, and again after every
+ * `load*`, for the same reasons as {@link decodedEmfRels}.
+ */
+let emfFonts: Promise<void> | null = null;
+
+async function takeEmfFonts(v: WasmViewer): Promise<void> {
+  const list = (v as unknown as Record<string, unknown>).emfFonts;
+  const own = (self as unknown as { fonts?: FontFaceSet }).fonts;
+  if (typeof list !== "function" || !own) return; // stale wasm / no fonts in workers: a system font
+  const cuts = list.call(v) as Array<{ family: string; weight: number; italic: boolean; bytes: Uint8Array }>;
+  const faces = await Promise.all(
+    cuts.map(({ family, weight, italic, bytes }) =>
+      new FontFace(family, bytes as Uint8Array<ArrayBuffer>, { weight: `${weight}`, style: italic ? "italic" : "normal" })
+        .load()
+        .catch((err: unknown) => console.warn(`[parasma worker] font of an EMF failed: ${family}:`, err)),
+    ),
+  );
+  own.clear();
+  for (const face of faces) if (face) own.add(face);
+}
+
+/**
+ * The worker half of `EngineFacade.rasterizeEmf`: lazily take the fonts and
+ * decode the rel's DIB blits (awaited — worker rasters are complete by
+ * construction, MODULO decode-failed blits: the catch-continue below memoizes past a permanently
  * corrupt DIB, freezing a partial raster with no retry. Deliberate parity with
  * the in-process path, whose permanently-failing decode never completes
  * either — a deterministic failure would fail every retry anyway), paint the EMF
@@ -52,6 +75,7 @@ async function rasterizeEmf(v: WasmViewer, key: string, pxW: number, pxH: number
   const w = v as unknown as Record<string, ((...a: unknown[]) => unknown) | undefined>;
   const render = w.renderEmfToCanvas;
   if (typeof render !== "function" || typeof OffscreenCanvas === "undefined") return null;
+  await (emfFonts ??= takeEmfFonts(v));
   // Rel ids are xsd:ID (no ':'), so stripping the "emf-pic:" prefix is safe.
   const rel = key.startsWith("emf-pic:") ? key.slice("emf-pic:".length) : key;
   const blitRefsFn = w.emfBlitRefs;
@@ -164,8 +188,12 @@ self.onmessage = async (ev: MessageEvent<ReqMessage>) => {
     let transfer: Transferable[] = [];
 
     // A new document invalidates the per-rel EMF blit-decode memo (the wasm
-    // `emf_pics` is repopulated; a same-relId new doc must decode NEW blits).
-    if (method.startsWith("load")) decodedEmfRels.clear();
+    // `emf_pics` is repopulated; a same-relId new doc must decode NEW blits),
+    // and a new document or font the fonts of its EMFs.
+    if (method.startsWith("load")) {
+      decodedEmfRels.clear();
+      emfFonts = null;
+    }
 
     if (method === "rasterizeEmf") {
       // Special case BEFORE the generic dispatcher: "rasterizeEmf" is not a

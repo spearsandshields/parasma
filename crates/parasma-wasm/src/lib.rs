@@ -2679,12 +2679,21 @@ impl Viewer {
     /// testable and callable from other exports.
     fn families_used_native(&self) -> Vec<String> {
         let mut families = HashSet::new();
+        // The fonts that EMF pictures set text in. Those for East Asian text are left out:
+        // nothing is measured in them, a browser has one of its own for such text, and ours is
+        // 16 MB, for which the first page would wait.
+        #[cfg(feature = "emf")]
+        for pic in self.emf_pics.borrow().values() {
+            let fonts = pic.text_fonts().into_iter().filter(|font| !font.is_east_asian());
+            families.extend(fonts.map(|font| font.face).filter(|face| !face.is_empty()));
+        }
         // SML: the workbook reports its stylesheet fonts directly (normal +
         // per-cell families) so the JS font plan loads substitutes before
         // layout — same contract as the WML scan below.
         #[cfg(feature = "sml")]
         if let LoadedDoc::Sml(s) = &self.loaded {
             let mut v = s.font_families();
+            v.extend(families);
             v.push(DEFAULT_FONT_FAMILY.to_string());
             return v;
         }
@@ -6005,7 +6014,7 @@ impl Viewer {
         let painter = crate::engine::paint::CanvasPainter::new(ctx, &images);
         ctx.save();
         let _ = ctx.scale(scale, scale);
-        let ok = emf::render::paint(pic, &painter, 0.0, 0.0, w_px / scale, h_px / scale).is_ok();
+        let ok = emf::render::paint(pic, &painter, &self.font_cache, 0.0, 0.0, w_px / scale, h_px / scale).is_ok();
         ctx.restore();
         ok
     }
@@ -6034,6 +6043,28 @@ impl Viewer {
                 let bytes = js_sys::Uint8Array::new_with_length(blit.rgba.len() as u32);
                 bytes.copy_from(&blit.rgba);
                 let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("bytes"), &bytes);
+                array.push(&obj);
+            }
+        }
+        array.into()
+    }
+
+    /// The loaded fonts that the EMF pictures of the document set text in, `[{ family, weight,
+    /// italic, bytes }]`. The WORKER gives them to its canvases, which do not see the page's.
+    #[cfg(feature = "emf")]
+    #[wasm_bindgen(js_name = emfFonts)]
+    pub fn emf_fonts(&self) -> JsValue {
+        let pics = self.emf_pics.borrow();
+        let fonts = pics.values().flat_map(|pic| pic.text_fonts());
+        let families: HashSet<String> = fonts.map(|font| resolve_font_with_fallbacks(&font.face, &self.font_cache)).collect();
+        let array = js_sys::Array::new();
+        for family in &families {
+            for (weight, italic, bytes) in self.font_cache.cuts(family) {
+                let obj = js_sys::Object::new();
+                let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("family"), &JsValue::from_str(family));
+                let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("weight"), &JsValue::from_f64(weight.into()));
+                let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("italic"), &JsValue::from_bool(italic));
+                let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("bytes"), &js_sys::Uint8Array::from(bytes));
                 array.push(&obj);
             }
         }

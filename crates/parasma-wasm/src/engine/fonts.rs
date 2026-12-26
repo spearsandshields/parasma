@@ -518,6 +518,14 @@ impl FontCache {
         self.closest_cut(effective)
     }
 
+    /// Every loaded cut of `family`: its weight, whether it is italic, and its bytes.
+    #[cfg(feature = "emf")]
+    pub(crate) fn cuts(&self, family: &str) -> impl Iterator<Item = (u16, bool, &[u8])> {
+        let lower = family.to_lowercase();
+        let effective = self.family_aliases.get(&lower).cloned().unwrap_or(lower);
+        self.fonts.iter().filter(move |(k, _)| k.family == effective).map(|(k, font)| (k.weight, k.italic, font.data()))
+    }
+
     /// The loaded OpenType math face (`XITS Math`), or `None` when no math font
     /// is present. Uses [`resolve_exact`] so absence is detectable — the sole
     /// fallback guard for OMML math layout.

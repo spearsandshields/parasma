@@ -128,12 +128,21 @@ pub(crate) struct LogBrush {
     pub color: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct LogFont {
     pub height: i32,
     pub weight: i32,
     pub italic: bool,
+    /// MS-WMF §2.1.1.5.
+    pub charset: u8,
     pub face: String,
+}
+
+impl LogFont {
+    /// Whether it is for Japanese, Korean (its two sets) or Chinese (simplified and traditional).
+    pub(crate) fn is_east_asian(&self) -> bool {
+        matches!(self.charset, 128..=130 | 134 | 136)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -475,11 +484,12 @@ fn decode_inner(itype: u32, b: &Body) -> Option<EmrRecord> {
         }
         EMR_EXTCREATEFONTINDIRECTW => {
             // ihFont(u32) LOGFONT{height(i32) width(i32) esc(i32) orient(i32)
-            //   weight(i32) italic(u8) ... face[32]*u16}
+            //   weight(i32) italic(u8) underline(u8) strikeOut(u8) charSet(u8) ... face[32]*u16}
             let ih = b.u32(0)?;
             let height = b.i32(4)?;
             let weight = b.i32(20)?;
             let italic = b.u16(24).map(|v| (v & 0xFF) != 0).unwrap_or(false);
+            let charset = b.slice(27, 1).map_or(0, |set| set[0]);
             // lfFaceName starts 28 bytes into LOGFONT ⇒ body offset 4+28 = 32.
             let mut chars = Vec::new();
             let mut off = 32;
@@ -491,7 +501,7 @@ fn decode_inner(itype: u32, b: &Body) -> Option<EmrRecord> {
                 off += 2;
             }
             let face = String::from_utf16_lossy(&chars);
-            EmrRecord::CreateFont(ih, LogFont { height, weight, italic, face })
+            EmrRecord::CreateFont(ih, LogFont { height, weight, italic, charset, face })
         }
 
         EMR_SELECTOBJECT => EmrRecord::SelectObject(b.u32(0)?),

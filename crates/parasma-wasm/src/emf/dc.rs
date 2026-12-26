@@ -64,7 +64,7 @@ impl Default for Dc {
             world: Mat::IDENTITY,
             pen: LogPen { style: 0, width: 0, color: "#000000".into() },
             brush: LogBrush { style: 0, color: "#ffffff".into() },
-            font: LogFont { height: -12, weight: 400, italic: false, face: String::new() },
+            font: LogFont { height: -12, weight: 400, italic: false, charset: 0, face: String::new() },
             text_color: "#000000".into(),
             bk_color: "#ffffff".into(),
             // GDI default is OPAQUE, but the renderer only draws an opaque box

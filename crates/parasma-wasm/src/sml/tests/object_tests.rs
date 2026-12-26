@@ -548,6 +548,18 @@ fn pictures(viewer: &mut Viewer, picture: (&str, &str)) -> [Vec<String>; 2] {
     [names(&viewer.record_grid(0, 0.0, 0.0, 900.0, 600.0, 1.0).expect("grid")), names(&viewer.record_page(0, None).expect("page"))]
 }
 
+#[cfg(feature = "emf")]
+#[test]
+fn the_fonts_of_a_metafile_are_among_those_to_load() {
+    let mut viewer = Viewer::new().expect("a viewer");
+    viewer.font_cache = calibri_font_cache();
+    let metafile = crate::emf::tests::emf_in_fonts(&[("Georgia", 0), ("System", 0)]);
+    pictures(&mut viewer, ("image1.emf", &String::from_utf8(metafile).expect("ASCII")));
+    let plan = viewer.families_used_native();
+    assert!(plan.iter().any(|family| family == "Georgia"), "{plan:?}");
+    assert!(plan.iter().all(|family| family != "System"), "{plan:?}");
+}
+
 /// The page draws the metafile itself when it is told how large, and has the result under that
 /// name. A picture of the next file with the same name is not one.
 #[cfg(feature = "emf")]

@@ -216,6 +216,38 @@ describe("viewer.refreshFonts() — the re-resolve pipeline", () => {
     expect(wasm.runLayoutCount).toBe(3);
   });
 
+  it("an EMF picture is drawn again once its fonts are others", async () => {
+    let drawn = 0;
+    const wasm = Object.assign(new FakeWasm(), {
+      renderPage: () => undefined,
+      setImageBitmap: () => undefined,
+      takeEmfPaintRequests: () => [{ key: "emf-pic:rId1", dw: 30, dh: 40 }],
+      renderEmfToCanvas: () => !!++drawn,
+    });
+    vi.stubGlobal("OffscreenCanvas", class {
+      getContext = () => ({});
+      transferToImageBitmap = () => ({ close: () => undefined });
+    });
+    const canvas = { getContext: () => ({}) } as unknown as HTMLCanvasElement;
+    const viewer = makeViewer(wasm);
+    viewer.setLocalFontSource({ fetchLocalFont: async () => new Uint8Array([42]).buffer });
+    const paint = async () => {
+      await viewer.renderPage(0, canvas);
+      await settle();
+      return drawn;
+    };
+    await viewer.load(new Uint8Array([1]));
+    expect(await paint()).toBe(1);
+    expect(await paint()).toBe(1);
+    await viewer.refreshFonts(); // nothing to change
+    expect(await paint()).toBe(1);
+    viewer.setLocalFontsEnabled(true);
+    await viewer.refreshFonts();
+    expect(await paint()).toBe(2);
+    expect(await paint()).toBe(2);
+    vi.unstubAllGlobals();
+  });
+
   it("racing load wins: a load() issued after refreshFonts() makes the refresh exit untouched", async () => {
     const wasm = new FakeWasm();
     const viewer = makeViewer(wasm);

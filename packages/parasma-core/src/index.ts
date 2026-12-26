@@ -3460,6 +3460,9 @@ export class Viewer {
     // replaces same-key faces) → the retained FontFace is deleted-then-replaced.
     await this.#loadFontsFor(this.#lastFamiliesUsed, gen);
     if (stale()) return { changed: false };
+    // The rasters of EMF pictures have their text in the fonts of before. Each
+    // shows until the next paint has made it anew.
+    this.#emfRaster.clear();
 
     // Fresh layout over the SAME loaded document (run_layout clears pages at
     // entry). Announce the refresh BEFORE kicking layout so the fonts:refreshed

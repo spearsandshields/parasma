@@ -18930,6 +18930,20 @@ fn an_emf_picture_in_a_header_is_drawn() {
     assert!(keys.iter().any(|k| k.starts_with("emf-pic:")), "the header's EMF draws from its metafile: {keys:?}");
 }
 
+/// The fonts that a metafile sets text in are loaded with those of the document, but for the ones
+/// of East Asian character sets, for which the browser has its own. A font that it only makes is
+/// not needed.
+#[cfg(feature = "emf")]
+#[test]
+fn the_font_plan_has_the_fonts_of_an_emf_picture() {
+    let docx = unzip_replace(two_header_docx(false, false, None), "word/_rels/header1.xml.rels", "media/a.png", "media/a.emf");
+    let emf = crate::emf::tests::emf_in_fonts(&[("Georgia", 0), ("MS Gothic", 128), ("SimSun", 134), ("System", 0)]);
+    let plan = layout(unzip_add(docx, "word/media/a.emf", emf)).families_used_native();
+    let has = |name: &str| plan.iter().any(|family| family == name);
+    assert!(has("Georgia"), "{plan:?}");
+    assert!(!has("MS Gothic") && !has("SimSun") && !has("System"), "{plan:?}");
+}
+
 /// The picture ids in a page's header, at any depth.
 fn header_pictures(v: &Viewer, page: usize) -> Vec<String> {
     let pages = v.pages.borrow();

@@ -4,6 +4,7 @@
 
 use wasm_bindgen::JsValue;
 
+use crate::engine::fonts::{resolve_font_with_fallbacks, FontCache};
 use crate::engine::paint::Painter;
 
 use super::dc::{BkMode, DcStack, GdiObject, HAlign, VBaseline};
@@ -26,10 +27,12 @@ const ROP_BLACKNESS: u32 = 0x0000_0042;
 const ROP_WHITENESS: u32 = 0x00FF_0062;
 const ROP_PATCOPY: u32 = 0x00F0_0021;
 
-/// Paint `pic` into the inline destination rect `(dx,dy,dw,dh)` in page px.
+/// Paint `pic` into the inline destination rect `(dx,dy,dw,dh)` in page px, its text with the
+/// loaded `fonts`.
 pub(crate) fn paint(
     pic: &EmfPicture,
     p: &dyn Painter,
+    fonts: &FontCache,
     dx: f64,
     dy: f64,
     dw: f64,
@@ -119,7 +122,7 @@ pub(crate) fn paint(
             EmrRecord::SetTextAlign(flags) => apply_text_align(&mut dcs.dc, *flags),
             EmrRecord::SetPolyFillMode(_) => {}
 
-            EmrRecord::ExtTextOut(t) => paint_text(p, &dcs, composed(&place, &dcs), t)?,
+            EmrRecord::ExtTextOut(t) => paint_text(p, fonts, &dcs, composed(&place, &dcs), t)?,
 
             EmrRecord::CreatePen(ih, pen) => dcs.create(*ih, GdiObject::Pen(pen.clone())),
             EmrRecord::CreateBrush(ih, b) => dcs.create(*ih, GdiObject::Brush(b.clone())),
@@ -361,7 +364,9 @@ fn apply_text_align(dc: &mut super::dc::Dc, flags: u32) {
     dc.update_cp = flags & TA_UPDATECP != 0;
 }
 
-fn font_css(font: &LogFont, px: f64) -> String {
+/// The font of the file where the browser has it, as the glyphs are placed for that one, and else
+/// the loaded one that stands for it in the rest of the document (Carlito for Calibri).
+fn font_css(font: &LogFont, px: f64, fonts: &FontCache) -> String {
     let mut css = String::new();
     if font.italic {
         css.push_str("italic ");
@@ -373,12 +378,13 @@ fn font_css(font: &LogFont, px: f64) -> String {
     if font.face.is_empty() {
         css.push_str("sans-serif");
     } else {
-        css.push_str(&format!("\"{}\", sans-serif", font.face));
+        let loaded = resolve_font_with_fallbacks(&font.face, fonts);
+        css.push_str(&format!("\"{}\", \"{loaded}\", sans-serif", font.face));
     }
     css
 }
 
-fn paint_text(p: &dyn Painter, dcs: &DcStack, m: Mat, t: &EmrText) -> Result<(), JsValue> {
+fn paint_text(p: &dyn Painter, fonts: &FontCache, dcs: &DcStack, m: Mat, t: &EmrText) -> Result<(), JsValue> {
     // ETO_GLYPH_INDEX: the "string" is font-specific glyph IDs, not Unicode —
     // degrade (do not render glyph IDs as text).
     if t.options & ETO_GLYPH_INDEX != 0 {
@@ -399,7 +405,7 @@ fn paint_text(p: &dyn Painter, dcs: &DcStack, m: Mat, t: &EmrText) -> Result<(),
     }
 
     let px = (dcs.dc.font.height.unsigned_abs() as f64 * m.uniform_scale()).max(1.0);
-    p.set_font(&font_css(&dcs.dc.font, px));
+    p.set_font(&font_css(&dcs.dc.font, px, fonts));
     p.set_fill_style_str(&dcs.dc.text_color);
     p.set_text_baseline(match dcs.dc.v_baseline {
         VBaseline::Top => "top",

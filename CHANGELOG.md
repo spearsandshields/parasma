@@ -817,6 +817,11 @@ are held stable regardless.
 - Documents: a centred text in an EMF picture, such as the name under the icon of an embedded
   file, is centred, and one aligned to the right ends where it should. Each began at the
   place that it is aligned to, and its end was often cut off.
+- Documents: the text of an EMF picture, such as the preview of an embedded workbook, is set
+  in the font that stands for the one that the picture names, as the text around it is, if
+  the reader's computer does not have that font. A wider one stood in, and its letters ran
+  into each other. The fonts that only a picture names are loaded too, but for those of
+  Chinese, Japanese and Korean, for which the browser has its own.
 - Documents: text after a right tab stop at the right margin stays on its
   line, flush with the margin. Depending on the exact text widths, a rounding
   error could wrap it to a line of its own, as with the right-hand part of a

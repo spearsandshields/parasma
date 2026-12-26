@@ -7,6 +7,7 @@ use std::cell::RefCell;
 
 use wasm_bindgen::JsValue;
 
+use crate::engine::fonts::FontCache;
 use crate::engine::paint::Painter;
 
 use super::records::{self, EmrRecord};
@@ -381,7 +382,7 @@ fn renders_synthetic_emf_to_painter_ops() {
     let pic = parse(&bytes).unwrap();
     let rec = RecordingPainter::default();
     // dest is 2× the bounds (200×100 vs 100×50) → placement scale ×2.
-    render::paint(&pic, &rec, 0.0, 0.0, 200.0, 100.0).unwrap();
+    render::paint(&pic, &rec, &FontCache::new(), 0.0, 0.0, 200.0, 100.0).unwrap();
     let ops = rec.ops();
 
     // Coordinate composition: (10,10)→(20,20), (90,40)→(180,80).
@@ -451,7 +452,7 @@ fn composition_order_world_then_map_then_place() {
 
     let pic = parse(&bytes).unwrap();
     let rec = RecordingPainter::default();
-    render::paint(&pic, &rec, 0.0, 0.0, 10.0, 10.0).unwrap();
+    render::paint(&pic, &rec, &FontCache::new(), 0.0, 0.0, 10.0, 10.0).unwrap();
     let ops = rec.ops();
 
     // Correct order p = M_place·M_map·M_world·p_logical:
@@ -734,7 +735,7 @@ fn polygon_fills_with_brush_then_strokes() {
 
     let pic = parse(&bytes).unwrap();
     let rec = RecordingPainter::default();
-    render::paint(&pic, &rec, 0.0, 0.0, 10.0, 10.0).unwrap();
+    render::paint(&pic, &rec, &FontCache::new(), 0.0, 0.0, 10.0, 10.0).unwrap();
     let ops = rec.ops();
     let i_close = ops.iter().position(|o| matches!(o, Op::ClosePath)).expect("close_path");
     let i_fill_style = ops.iter().position(|o| *o == Op::FillStyle("#00ff00".into())).expect("green fill");
@@ -820,7 +821,7 @@ fn object_index_beyond_sixteen_bits_is_ignored() {
     pen.extend_from_slice(&b_u32(0x0000_00FF)); // red
     let pic = parse(&emf_with(records::EMR_CREATEPEN, &pen)).unwrap();
     let rec = RecordingPainter::default();
-    render::paint(&pic, &rec, 0.0, 0.0, 10.0, 10.0).unwrap();
+    render::paint(&pic, &rec, &FontCache::new(), 0.0, 0.0, 10.0, 10.0).unwrap();
     assert!(!rec.ops().contains(&Op::StrokeStyle("#ff0000".into())), "the pen was never stored");
 }
 
@@ -876,7 +877,7 @@ fn drawn_bitmaps(bodies: &[(u32, Vec<u8>)]) -> Vec<([f64; 4], Vec<u8>)> {
     w.record(records::EMR_EOF, &[0u8; 12]);
     let pic = parse(&w.finish()).expect("a picture");
     let rec = RecordingPainter::default();
-    render::paint(&pic, &rec, 0.0, 0.0, 10.0, 10.0).unwrap();
+    render::paint(&pic, &rec, &FontCache::new(), 0.0, 0.0, 10.0, 10.0).unwrap();
     let bitmap = |op: &Op| match op {
         Op::DrawImage(key, x, y, w, h) => {
             let at: usize = key.trim_start_matches("emf::").parse().expect("its number");
@@ -1062,7 +1063,7 @@ fn placed_text(align: u32, options: u32, text: &str, dx: &[i32]) -> Vec<(String,
     w.record(records::EMR_EXTTEXTOUTW, &body);
     w.record(records::EMR_EOF, &[0u8; 12]);
     let rec = RecordingPainter::default();
-    render::paint(&parse(&w.finish()).expect("a picture"), &rec, 0.0, 0.0, 400.0, 200.0).unwrap();
+    render::paint(&parse(&w.finish()).expect("a picture"), &rec, &FontCache::new(), 0.0, 0.0, 400.0, 200.0).unwrap();
     rec.ops().into_iter().filter_map(|op| if let Op::FillText(text, x, _) = op { Some((text, x)) } else { None }).collect()
 }
 
@@ -1084,4 +1085,47 @@ fn the_steps_of_a_text_are_those_of_its_units() {
     assert_eq!(after, [placed("\u{1F4C4}", 80.0), placed("a", 100.0), placed("b", 140.0)]);
     let pairs = placed_text(records::TA_RIGHT, records::ETO_PDY, "ab", &[10, 7, 20, 7]);
     assert_eq!(pairs, [placed("a", 140.0), placed("b", 160.0)]);
+}
+
+/// A font that is `ih` in the table of a picture, for the characters of `charset`.
+fn font_body(ih: u32, face: &str, charset: u8) -> Vec<u8> {
+    let mut body = [b_u32(ih), b_i32(20), [0; 4], [0; 4], [0; 4], b_i32(800), [1, 0, 0, charset], [0; 4]].concat();
+    body.extend(face.encode_utf16().flat_map(u16::to_le_bytes));
+    body.resize(4 + 92, 0);
+    body
+}
+
+/// A picture with a text in each of `fonts`, the last of which is only made and selected. If the
+/// numbers of their character sets are, all of its bytes are ASCII.
+pub(crate) fn emf_in_fonts(fonts: &[(&str, u8)]) -> Vec<u8> {
+    let mut w = EmfWriter::new();
+    w.record(records::EMR_HEADER, &header_body((0, 0, 100, 100)));
+    w.buf[72..88].fill(1); // szlDevice, szlMillimeters
+    let mut text = ext_text_out_w_body(10, 10, "Hi");
+    text[20..28].fill(0); // exScale, eyScale
+    for (n, (face, charset)) in fonts.iter().enumerate() {
+        w.record(records::EMR_EXTCREATEFONTINDIRECTW, &font_body(1, face, *charset));
+        w.record(records::EMR_SELECTOBJECT, &b_u32(1));
+        if n + 1 < fonts.len() {
+            w.record(records::EMR_EXTTEXTOUTW, &text);
+        }
+        w.record(records::EMR_DELETEOBJECT, &b_u32(1));
+    }
+    w.record(records::EMR_EOF, &[0u8; 12]);
+    w.finish()
+}
+
+/// The browser takes the first of the names that it has.
+#[test]
+fn a_text_has_the_font_of_the_file_or_the_loaded_one_for_it() {
+    let mut fonts = FontCache::new();
+    let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/test-fonts/Carlito-Regular.ttf")).expect("a font");
+    fonts.insert("Carlito", bytes, 400, false).expect("a font");
+    fonts.add_alias("Calibri", "Carlito");
+    let pic = parse(&emf_in_fonts(&[("Calibri", 0), ("Unknown", 0), ("", 0), ("System", 0)])).expect("a picture");
+    let rec = RecordingPainter::default();
+    render::paint(&pic, &rec, &fonts, 0.0, 0.0, 100.0, 100.0).unwrap();
+    let set: Vec<String> = rec.ops().into_iter().filter_map(|op| if let Op::Font(font) = op { Some(font) } else { None }).collect();
+    let after = |faces: &str| format!("italic bold 20px {faces}sans-serif");
+    assert_eq!(set, [after("\"Calibri\", \"carlito\", "), after("\"Unknown\", \"carlito\", "), after("")]);
 }
