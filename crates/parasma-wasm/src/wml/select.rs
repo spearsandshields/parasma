@@ -473,7 +473,7 @@ pub(crate) fn x_to_byte_local(it: &Item, x_local: f64) -> usize {
 /// Snap `byte` down to the nearest char boundary at or before it, clamped into
 /// `text` (`str::floor_char_boundary` is still nightly-only). The stable stand-in
 /// used wherever a byte offset must land on a valid slice edge.
-fn floor_char_boundary(text: &str, byte: usize) -> usize {
+pub(crate) fn floor_char_boundary(text: &str, byte: usize) -> usize {
     let mut b = byte.min(text.len());
     while b > 0 && !text.is_char_boundary(b) {
         b -= 1;

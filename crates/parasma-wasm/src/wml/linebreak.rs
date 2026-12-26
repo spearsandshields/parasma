@@ -47,6 +47,7 @@ use crate::wml::notes::{NoteKind, NoteRef};
 use crate::wml::content_walk::{self, Revision, Visit};
 use crate::wml::page::{AnchoredImageLayout, PagedTableRow, PlacedStory, PositionedTextBox, StoryFloats};
 use crate::wml::render::FitToText;
+use crate::wml::select::floor_char_boundary;
 use crate::wml::paragraph::{AbsoluteTab, LineAlign};
 use crate::wml::symbol_font::SymbolFont;
 use crate::wml::word_faces;
@@ -178,6 +179,21 @@ type CollectedItems = (
     Vec<i64>,
     Vec<i64>,
 );
+
+/// The most items of a paragraph, and bytes of its text, that are laid out. It is
+/// laid out as a whole, so the memory is not looked at in between. This is 700
+/// pages of words; a novel has fewer.
+const MAX_PARAGRAPH_ITEMS: usize = 1 << 19;
+const MAX_PARAGRAPH_TEXT: usize = 1 << 22;
+
+/// Whether a paragraph ends with `items`, whatever comes after them.
+fn ends_with(items: &[Item]) -> bool {
+    let ends = items.len() >= MAX_PARAGRAPH_ITEMS;
+    if ends {
+        crate::memory::leave_out();
+    }
+    ends
+}
 
 /// Walk a paragraph's runs, find UAX #14 break opportunities, emit
 /// break-bounded items with measured widths. Known limits: a token with no
@@ -338,6 +354,7 @@ pub(crate) fn collect_items(
                     para_bookmarks.push(comment_anchor_name(id));
                 }
             }
+            Visit::Run(_) if runs_to_process.len() >= MAX_PARAGRAPH_ITEMS => crate::memory::leave_out(),
             Visit::Run(r) => {
                 // A comment with no range at all is anchored at its reference
                 // mark (a point comment).
@@ -501,6 +518,9 @@ pub(crate) fn collect_items(
     // How much text the first `counted` items have.
     let (mut text_before, mut counted) = (0, 0);
     for pending in &runs_to_process {
+        if ends_with(&items) {
+            break;
+        }
         let entry = match pending {
             Pending::Run(e) => e,
             Pending::Math(item) => {
@@ -629,10 +649,16 @@ pub(crate) fn collect_items(
                 RunText::of(run, deleted, symbol_font, caps, font_cache)
             }
         };
-        let text = run_text.text.as_str();
+        let text = &run_text.text[..floor_char_boundary(&run_text.text, MAX_PARAGRAPH_TEXT.saturating_sub(byte_cursor as usize))];
+        if text.len() < run_text.text.len() {
+            crate::memory::leave_out();
+        }
         let tab_chunks: Vec<&str> = text.split('\t').collect();
         let mut chunk_base = 0;
         for (chunk_idx, chunk) in tab_chunks.iter().enumerate() {
+            if ends_with(&items) {
+                break;
+            }
             if chunk_idx > 0 {
                 chunk_base += 1; // the '\t' between this chunk and the last
             }
@@ -663,6 +689,9 @@ pub(crate) fn collect_items(
 
             let mut last_emit_idx = 0;
             for (idx, raw_mandatory) in run_text.breaks(chunk, base) {
+                if ends_with(&items) {
+                    break;
+                }
                 let segment = &chunk[last_emit_idx..idx];
                 let hard_break = match segment.chars().last() {
                     _ if !raw_mandatory => BreakAfter::Allowed,

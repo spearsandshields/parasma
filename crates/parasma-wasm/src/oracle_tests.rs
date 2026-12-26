@@ -12843,9 +12843,9 @@ fn rollback_census_covers_every_resume_variant() {
 
 // ── backpressure: layout stops BEFORE the memory wall ────────────────────────
 //
-// The page-boundary yield points check `should_truncate_layout()`, and so does
-// each block of a section before its first page; these tests inject pressure through the native `test_memory_bytes` stand-in (real
-// wasm reads `memory_size`). Pressure is raised FROM THE PAGE SINK so the run
+// The page-boundary yield points look at the memory, and so does each block of a
+// section before its first page; these tests inject pressure through the native
+// stand-in of `crate::memory` (real wasm reads `memory_size`). Pressure is raised FROM THE PAGE SINK so the run
 // truncates mid-document, not at page one — the shape a real memory ramp has.
 
 #[test]
@@ -12859,7 +12859,7 @@ fn layout_truncates_at_memory_budget() {
     let n = viewer
         .run_layout_native_with(|idx| {
             if idx == 1 {
-                viewer.set_test_memory_bytes(2_000, 0); // over budget after page 2 lands
+                crate::memory::set_stand_in(2_000, 0); // over budget after page 2 lands
             }
         })
         .expect("truncated layout still returns Ok");
@@ -12881,7 +12881,7 @@ fn truncated_layout_is_a_byte_identical_prefix() {
     viewer
         .run_layout_native_with(|idx| {
             if idx == 1 {
-                viewer.set_test_memory_bytes(2_000, 0);
+                crate::memory::set_stand_in(2_000, 0);
             }
         })
         .expect("truncated layout");
@@ -12900,7 +12900,7 @@ fn truncation_resets_on_relayout_and_zero_budget_disables() {
 
     // Trip it once…
     viewer.set_memory_budget(1_000.0);
-    viewer.set_test_memory_bytes(2_000, 0);
+    crate::memory::set_stand_in(2_000, 1);
     viewer.run_layout_native().expect("truncated layout");
     assert!(viewer.layout_truncated_at_js().is_some(), "precondition: tripped");
 
@@ -12924,14 +12924,62 @@ fn layout_truncates_before_a_sections_first_page() {
     assert_eq!(lines(), 30);
 
     viewer.set_memory_budget(1_000.0);
-    viewer.set_test_memory_bytes(0, 100);
+    crate::memory::set_stand_in(0, 100);
     assert_eq!(viewer.run_layout_native().expect("truncated layout"), 1);
     assert_eq!(viewer.layout_truncated_at_js(), Some(1));
     assert!((1..20).contains(&lines()), "{} lines", lines());
 
-    viewer.set_test_memory_bytes(2_000, 0);
+    crate::memory::set_stand_in(2_000, 0);
     viewer.run_layout_native().expect("layout");
     assert_eq!(lines(), 30);
+}
+
+/// What a document before it left behind does not end a document of many pages
+/// either.
+#[test]
+fn a_document_uses_the_memory_that_is_there() {
+    let viewer = layout(perf_docx(&perf_float_free_body(48)));
+    let full = viewer.page_count();
+    viewer.set_memory_budget(1_000.0);
+    crate::memory::set_stand_in(2_000, 0);
+    assert_eq!(viewer.run_layout_native().expect("layout"), full);
+    assert_eq!(viewer.layout_truncated_at_js(), None);
+}
+
+/// A table ends with the rows that the memory is enough for, and a merge with
+/// them. So does a cell with its paragraphs. Nothing after them is shown.
+#[test]
+fn layout_truncates_inside_a_table() {
+    let cell = |inner: &str| format!("<w:tc>{inner}</w:tc>");
+    let text = "<w:p><w:r><w:t>text</w:t></w:r></w:p>";
+    let merged = cell(&format!("<w:tcPr><w:vMerge/></w:tcPr>{text}"));
+    let rows = format!("<w:tr>{merged}{}</w:tr>", cell(text)).repeat(200);
+    let table = |rows: &str| format!("<w:tbl><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid>{rows}</w:tbl><w:p/><w:p/>");
+    let one_cell = table(&format!("<w:tr>{}</w:tr>", cell(&text.repeat(200))));
+    for (body, at_least) in [(table(&rows), 10), (one_cell, 1)] {
+        let viewer = layout(perf_docx(&body));
+        let whole = geometry_dump(&viewer).len();
+        viewer.set_memory_budget(1_000.0);
+        crate::memory::set_stand_in(0, 10);
+        viewer.run_layout_native().expect("truncated layout");
+        assert!(viewer.layout_truncated_at_js().is_some());
+        let shown = viewer.pages.borrow().iter().map(|page| page.elements.len()).sum::<usize>();
+        assert!((at_least..100).contains(&shown), "{shown} rows and lines");
+        assert!(geometry_dump(&viewer).len() < whole / 2);
+        crate::memory::set_stand_in(0, 0);
+    }
+}
+
+/// A paragraph has an end, and what comes after its end is not shown as if it
+/// followed.
+#[test]
+fn layout_truncates_a_paragraph_without_end() {
+    let viewer = layout(perf_docx(&format!(
+        "<w:p>{}<w:r><w:t>past the end</w:t></w:r></w:p><w:p><w:r><w:t>after</w:t></w:r></w:p>",
+        "<w:r/>".repeat(1 << 19)
+    )));
+    assert_eq!(viewer.layout_truncated_at_js(), Some(1));
+    assert_eq!(viewer.pages.borrow()[0].elements.len(), 1);
 }
 
 // ─── complex-script shaping coverage — Arabic ───────────────────────────────

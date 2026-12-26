@@ -2166,6 +2166,9 @@ fn build_table<'a>(
     let cells_by_row: Vec<_> = table_rows.iter().map(|r| collect_row_cells(r)).collect();
     let merges = vertical_merges(&cells_by_row, &grid.rows);
     for (((row_idx, row), shape), row_cells) in table_rows.iter().enumerate().zip(&grid.rows).zip(&cells_by_row) {
+        if row_idx > 0 && crate::memory::is_full() {
+            break;
+        }
         let num_cols = row_cells.len();
         let mut cells = Vec::with_capacity(num_cols);
         let mut row_direct = Vec::with_capacity(num_cols);
@@ -2218,6 +2221,9 @@ fn build_table<'a>(
                 let mut blocks = Vec::new();
                 flatten_blocks(&cell.block_content, &mut blocks);
                 for block in blocks {
+                    if crate::memory::is_full() {
+                        break;
+                    }
                     match block {
                         FlatBlock::Para(p) => {
                             let marker = resolve_numbering_marker(p, numbering_levels, list_counters, style_ctx);
@@ -2368,6 +2374,17 @@ fn build_table<'a>(
             indent_px: exception.and_then(|ex| ex.tbl_ind.as_deref()).map_or(indent_px, table_indent_px),
         });
         direct_edges.push(row_direct);
+    }
+    // A merge ends with the rows there are, if the memory ended them.
+    let end = rows.len().saturating_sub(1);
+    for (r, row) in rows.iter_mut().enumerate() {
+        for cell in &mut row.cells {
+            match cell.merge {
+                CellMerge::From { last } if last > end && r == end => cell.merge = CellMerge::None,
+                CellMerge::From { last } if last > end => cell.merge = CellMerge::From { last: end },
+                _ => {}
+            }
+        }
     }
     for r in 0..rows.len() {
         for i in 0..rows[r].cells.len() {

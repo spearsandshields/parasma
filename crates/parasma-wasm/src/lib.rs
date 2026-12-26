@@ -1928,8 +1928,9 @@ pub struct Viewer {
     /// `memory_budget_bytes` bounds total LINEAR MEMORY (not per-document
     /// allocation: doc bytes, images and caches all count, because the wall
     /// they share is the same wall). Checked at the page-boundary yield
-    /// point, and after each block that is laid out before its section's first
-    /// page; when exceeded, layout returns the pages laid so far and stamps
+    /// point, and in what is laid out before its section's first page: after
+    /// each block of it, and of a cell (`memory::Room`). When exceeded, layout
+    /// returns the pages laid so far and stamps
     /// `layout_truncated_at = Some(page_count)`. Default 2 GiB: a
     /// measured 0.7 MB/page puts that near 2,900 pages, and it leaves the same
     /// again in headroom to the 4 GiB wasm32 wall for paint buffers and
@@ -1941,11 +1942,6 @@ pub struct Viewer {
     /// start; `None` therefore also means "layout was never truncated", so
     /// JS can render "showing the first n pages" exactly when it should.
     layout_truncated_at: std::cell::Cell<Option<u32>>,
-    /// Native stand-in for `memory_size` (tests inject pressure through it;
-    /// default 0 = never over budget, so the existing suite is untouched), and
-    /// how much it grows each time it is read.
-    #[cfg(not(target_arch = "wasm32"))]
-    test_memory_bytes: std::cell::Cell<(u64, u64)>,
 
     /// Fixpoint observability, reset per layout. The counters are written only
     /// by the checkpoint and fixpoint machinery; docs without such floats or
@@ -2126,8 +2122,6 @@ impl Viewer {
             layout_gen: std::cell::Cell::new(0),
             memory_budget_bytes: std::cell::Cell::new(DEFAULT_MEMORY_BUDGET_BYTES),
             layout_truncated_at: std::cell::Cell::new(None),
-            #[cfg(not(target_arch = "wasm32"))]
-            test_memory_bytes: std::cell::Cell::new((0, 0)),
             layout_stats: std::cell::Cell::new(LayoutStats::default()),
             #[cfg(test)]
             force_capture: std::cell::Cell::new(false),
@@ -2176,33 +2170,14 @@ impl Viewer {
         self.layout_stats.get()
     }
 
-    /// Total linear memory right now. On wasm this is the real,
-    /// irreversible number (`memory.grow` has no inverse, so it only rises);
-    /// natively it is the test-injected stand-in, default 0.
-    fn linear_memory_bytes(&self) -> u64 {
-        #[cfg(target_arch = "wasm32")]
-        {
-            core::arch::wasm32::memory_size::<0>() as u64 * 65536
+    /// How large the memory gets for a layout that began when it had `at_start`
+    /// bytes: the budget, and no end for a budget of 0. What the document before
+    /// this one took stays with the wasm module, and is there for this one to use.
+    fn memory_limit(&self, at_start: u64) -> u64 {
+        match self.memory_budget_bytes.get() {
+            0 => u64::MAX,
+            budget => budget.max(at_start),
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let (now, growth) = self.test_memory_bytes.get();
-            self.test_memory_bytes.set((now + growth, growth));
-            now
-        }
-    }
-
-    /// True once THIS layout run must stop where it next can: either
-    /// the budget is exceeded now, or a prior check already stamped the
-    /// truncation (an allocation failure in `push_page` sets the stamp
-    /// directly, and the loop must not keep laying pages it cannot store).
-    /// A budget of 0 disables the check entirely.
-    fn should_truncate_layout(&self) -> bool {
-        if self.layout_truncated_at.get().is_some() {
-            return true;
-        }
-        let budget = self.memory_budget_bytes.get();
-        budget != 0 && self.linear_memory_bytes() > budget
     }
 
     /// Stamp the layout as stopped after the pages it has, and count them.
@@ -2220,7 +2195,7 @@ impl Viewer {
     /// the 4 GiB wall.
     #[wasm_bindgen(js_name = memoryBytes)]
     pub fn memory_bytes_js(&self) -> f64 {
-        self.linear_memory_bytes() as f64
+        memory::size() as f64
     }
 
     /// `Some(n)` iff the most recent layout stopped early after `n` pages —
@@ -2231,8 +2206,7 @@ impl Viewer {
     }
 
     /// Set the memory budget in bytes (0 disables; see the field doc — the
-    /// default is provisional). Takes effect at the next page boundary, or
-    /// paragraph of a section that has no page yet, so it
+    /// default is provisional). Takes effect at the next page boundary, so it
     /// may be called while a layout is in flight.
     ///
     /// Headroom note: there is deliberately NO link-time memory cap
@@ -2243,13 +2217,6 @@ impl Viewer {
     #[wasm_bindgen(js_name = setMemoryBudget)]
     pub fn set_memory_budget(&self, bytes: f64) {
         self.memory_budget_bytes.set(bytes as u64);
-    }
-
-    /// Native test hook: inject linear-memory pressure.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[allow(dead_code)] // read only by the truncation tests (cfg(test))
-    pub(crate) fn set_test_memory_bytes(&self, bytes: u64, growth: u64) {
-        self.test_memory_bytes.set((bytes, growth));
     }
 
     /// Parse a DOCX from raw bytes. Layout does not run here — call
@@ -3060,7 +3027,7 @@ impl Viewer {
         // document is being loaded), bail at the next page boundary so this
         // future releases the Viewer borrow before the new `loadDocx`.
         let my_gen = self.layout_gen.get();
-        let memory_at_start = self.linear_memory_bytes();
+        let memory_at_start = memory::size();
 
         self.pages.borrow_mut().clear();
         self.layout_truncated_at.set(None); // fresh doc/run starts untruncated
@@ -3132,7 +3099,7 @@ impl Viewer {
         let mut carry: Option<Handover> = None;
         // The notes of the page being filled, which go with it into a section
         // that continues on it.
-        let note_book = NoteBook::new(w, &self.font_cache);
+        let note_book = NoteBook::new(w, &self.font_cache, self.memory_limit(memory_at_start));
         let mut notes = NoteArea::default();
         let mut endnotes = Endnotes::default();
         // Demotion ledger. Doc-scoped HashSet keyed by
@@ -3166,6 +3133,11 @@ impl Viewer {
             // take their relative sizes against its page.
             let page_sizes = wml::vml::size_against(geo);
 
+            // The text of a section is laid out before its pages, which copy it.
+            // They have the last quarter of the memory that is left.
+            let memory_now = memory::size();
+            let room = memory::Room::up_to(memory_now + self.memory_limit(memory_at_start).saturating_sub(memory_now) / 4 * 3);
+
             // Layout header/footer content for this section: across the
             // page's text width, whatever its columns (§17.10).
             let mut laid_out_hf = layout_section_hdr_ftr(
@@ -3178,8 +3150,6 @@ impl Viewer {
             let heads_before_section = running_heads.as_ref().map_or(0, |h| h.len());
             let mut block_caches: Vec<BlockCache> = Vec::new();
             let mut flat_blocks = Vec::new();
-            // Whether the memory budget ended the section before its text did.
-            let mut cut = false;
             flatten_blocks(&section.blocks, &mut flat_blocks);
             for (block_idx, block) in flat_blocks.iter().enumerate() {
                 let mut cap = crate::wml::select::ParaCapture {
@@ -3217,13 +3187,13 @@ impl Viewer {
                 if let (Some(heads), Some(block)) = (running_heads.as_mut(), block_caches.last()) {
                     heads.collect(block, &para_sink);
                 }
-                // What the document before this one took stays with the wasm
-                // module, and is there for this one to use.
-                if self.should_truncate_layout() && self.linear_memory_bytes() > memory_at_start {
-                    cut = true;
+                if memory::is_full() {
                     break;
                 }
             }
+            // Whether the memory ended the section before its text did.
+            let cut = room.was_cut();
+            drop(room);
             drop(page_sizes);
 
             // Text frames stand apart from the text (§17.3.1.11).
@@ -3879,7 +3849,10 @@ impl Viewer {
                         // (PAGE/NUMPAGES) is skipped exactly as on abort, so a
                         // NUMPAGES field in a truncated view shows its cached
                         // value — declared, not silent.
-                        if self.should_truncate_layout() {
+                        // A page that could not be stored has stamped it already.
+                        if self.layout_truncated_at.get().is_some() || note_book.cut.get()
+                            || memory::size() > self.memory_limit(memory_at_start)
+                        {
                             return Ok(self.truncate_layout());
                         }
                         global_page_idx += 1;

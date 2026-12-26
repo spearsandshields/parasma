@@ -73,7 +73,7 @@
 //!   endnote; neither keeps to the document grid (§17.6.5);
 //! - a picture or text box floating in a footnote is not drawn.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -84,6 +84,7 @@ use ooxml_wml::types::{
 };
 
 use crate::engine::fonts::FontCache;
+use crate::memory::Room;
 use crate::wml::linebreak::{Item, OPEN_COMMENT_IDS};
 use crate::wml::loader::Section;
 use crate::wml::notes::{mark, mark_on_page, within_note, NoteKind};
@@ -540,6 +541,9 @@ impl Endnotes {
 pub(crate) struct NoteBook<'a> {
     doc: &'a WmlRenderer,
     fonts: &'a FontCache,
+    /// How large the memory gets for them, bytes, and whether that cut one short.
+    memory: u64,
+    pub(crate) cut: Cell<bool>,
     /// How many of them there are.
     pub(crate) count: usize,
     /// The separator and the continuation separator of a document whose settings
@@ -551,7 +555,7 @@ pub(crate) struct NoteBook<'a> {
 }
 
 impl<'a> NoteBook<'a> {
-    pub(crate) fn new(doc: &'a WmlRenderer, fonts: &'a FontCache) -> Self {
+    pub(crate) fn new(doc: &'a WmlRenderer, fonts: &'a FontCache, memory: u64) -> Self {
         // Its own of the same type is not read then (§17.11.9), and Word sets a
         // line of the default text with the mark alone, single spaced (inferred
         // from page counts of documents with lines spaced otherwise).
@@ -575,7 +579,7 @@ impl<'a> NoteBook<'a> {
             plain(RunContent::ContinuationSeparator(Box::new(CTEmpty))),
         ];
         let count = doc.footnotes.values().filter(|note| is_note(note)).count();
-        Self { doc, fonts, count, plain_separators, laid_out: RefCell::default(), text: RefCell::default() }
+        Self { doc, fonts, memory, cut: Cell::new(false), count, plain_separators, laid_out: RefCell::default(), text: RefCell::default() }
     }
 
     /// What can be copied of the notes, once they all stand on their pages.
@@ -625,6 +629,7 @@ impl<'a> NoteBook<'a> {
         // The comments open in the text around a reference do not reach into
         // its note.
         let open = OPEN_COMMENT_IDS.with(RefCell::take);
+        let room = Room::up_to(self.memory);
         let lay_out = |capture: Option<&mut ParaCapture>| within_note(kind, mark, || layout_story(
             content, self.fonts, width, &self.doc.style_ctx, self.doc.default_ppr.as_ref(),
             self.doc.default_tab_stop_px, &self.doc.theme_fonts, &self.doc.numbering_levels, None, capture,
@@ -634,6 +639,7 @@ impl<'a> NoteBook<'a> {
             None => lay_out(None),
         };
         OPEN_COMMENT_IDS.with(|c| c.replace(open));
+        self.cut.set(self.cut.get() || room.was_cut());
         story.ok()
     }
 

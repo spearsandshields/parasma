@@ -169,6 +169,13 @@ are held stable regardless.
   a theme 32, as many as a line of a theme has dashes.
 - Documents: a long text takes about a third of the memory that it took, and its pages
   come sooner. What the words of a text have in common is now kept once.
+- Documents: a small file could still use up the memory of the browser with one very
+  long table or paragraph, or hold up the page for minutes with a paragraph of
+  very many pieces. A document that is too large for the memory now shows its
+  first pages from there too, and says so, where it showed one page or none. A
+  paragraph has at most 524,288 words and 4 MB of text, and a document ends
+  with one that is longer. An ordinary document that is opened after a very
+  large one is shown whole.
 - Large files open faster in Chrome, the more so the more memory they need. The browser
   is asked for memory in larger steps.
 - Charts: a small file could use up the memory of the browser through a chart

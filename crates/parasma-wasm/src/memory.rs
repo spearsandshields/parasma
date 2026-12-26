@@ -1,5 +1,73 @@
 //! The linear memory of the wasm module. It only grows, up to 4 GiB
-//! (`docs/memory-architecture.md`).
+//! (`docs/memory-architecture.md`), and a layout ends before that: it opens a
+//! [`Room`], and what can be long asks [`is_full`] as it goes.
+
+use std::cell::Cell;
+
+thread_local! {
+    /// The room that is open: where it ends, and whether something was left out.
+    static OPEN: Cell<Option<(u64, bool)>> = const { Cell::new(None) };
+    /// Off wasm, the [`size`] that a test gives and what each question adds to it.
+    #[cfg(not(target_arch = "wasm32"))]
+    static STAND_IN: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+}
+
+/// How large the memory is, bytes.
+pub(crate) fn size() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        core::arch::wasm32::memory_size::<0>() as u64 * 65536
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (now, growth) = STAND_IN.get();
+        STAND_IN.set((now + growth, growth));
+        now
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn set_stand_in(bytes: u64, growth: u64) {
+    STAND_IN.set((bytes, growth));
+}
+
+/// The memory that what is laid out has while this lives. It opens and closes with
+/// no wait between them, for the documents of a page share the memory.
+pub(crate) struct Room {
+    around: Option<(u64, bool)>,
+}
+
+impl Room {
+    /// Room for a memory of `bytes`.
+    pub(crate) fn up_to(bytes: u64) -> Self {
+        Self { around: OPEN.replace(Some((bytes, false))) }
+    }
+
+    /// Whether something was left out, so that nothing after it is to be shown.
+    pub(crate) fn was_cut(&self) -> bool {
+        OPEN.get().is_some_and(|(_, cut)| cut)
+    }
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        OPEN.set(self.around);
+    }
+}
+
+/// Whether the room that is open has an end here. What asks leaves out the rest.
+pub(crate) fn is_full() -> bool {
+    let full = OPEN.get().is_some_and(|(end, cut)| cut || size() > end);
+    if full {
+        leave_out();
+    }
+    full
+}
+
+/// Say that something is left out.
+pub(crate) fn leave_out() {
+    OPEN.set(OPEN.get().map(|(end, _)| (end, true)));
+}
 
 /// The allocator takes memory from the browser as it needs it, 64 KiB at a time.
 /// V8 takes a time for each step that grows with the memory there is already:

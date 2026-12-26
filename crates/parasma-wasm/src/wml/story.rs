@@ -78,6 +78,9 @@ pub(crate) fn layout_story(
     flatten_blocks(blocks, &mut flat);
     let mut out_blocks = Vec::new();
     for (i, block) in flat.iter().enumerate() {
+        if i > 0 && crate::memory::is_full() {
+            break;
+        }
         if let Some(cap) = capture.as_deref_mut() {
             cap.location = ParaLocation::Body { sec: cap.location.block().0, block: i };
         }
