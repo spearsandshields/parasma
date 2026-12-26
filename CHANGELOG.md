@@ -395,8 +395,8 @@ are held stable regardless.
   slides shows them by their numbers.
 - Presentations: a picture fills the shape or the background of the slide that it is for,
   and the members of a group that take the fill of their group have it. Nothing was there.
-  A picture that repeats as tiles is stretched. The pictures and links in a diagram are
-  its own; it could show those of the slide.
+  A picture that repeats as tiles is stretched, and an EMF or WMF picture does not fill
+  yet. The pictures and links in a diagram are its own; it could show those of the slide.
 - Presentations: a shape, a line or a background that takes its look from a style of the
   theme has that look: the gradient or the picture, the width and the dashes of the line,
   and the shadow. A shape had one plain colour and no shadow, a line had the width that

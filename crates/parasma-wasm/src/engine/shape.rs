@@ -142,7 +142,8 @@ impl ShapeFill {
 /// Deviations, declared: a tiled fill (`a:tile`, §20.1.8.58) is drawn
 /// stretched over the shape's box, as a tiled picture is. A metafile picture
 /// (EMF, WMF) draws the missing-picture placeholder: this paint draws the
-/// key's bitmap and does not reach a host's metafile rasterizer.
+/// key's bitmap and does not reach a host's metafile rasterizer. A slide gives
+/// it no key, so that it draws nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PictureFill {
     /// The relationship id of its picture (`a:blip@r:embed`, §20.1.8.13),

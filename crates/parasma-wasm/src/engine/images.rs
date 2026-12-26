@@ -42,6 +42,11 @@ fn mime_from_path(path: &str) -> String {
     .to_string()
 }
 
+/// Whether the picture at `path` is a metafile (EMF, WMF), which no page decodes as a bitmap.
+pub(crate) fn is_metafile(path: &str) -> bool {
+    matches!(mime_from_path(path).as_str(), "image/x-emf" | "image/x-wmf")
+}
+
 /// `path` with its `.`, `..` and empty segments resolved.
 pub(crate) fn plain_path(path: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();

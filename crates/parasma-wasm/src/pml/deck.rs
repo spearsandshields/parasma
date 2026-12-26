@@ -175,7 +175,7 @@ impl Made {
         let theme_part = first(files, &path, rel_type::THEME).unwrap_or_default();
         let theme = files.read(&theme_part).and_then(|xml| String::from_utf8(xml).ok()).unwrap_or_default();
         let mut pictures = Reader::of(files, &theme_part, None);
-        let format = format_scheme(&theme, &mut |id| Some(pictures.picture(id)));
+        let format = format_scheme(&theme, &mut |id| pictures.fill_picture(id));
         let clrmap = part.clr_map.as_ref().map(mapping).unwrap_or_default();
         let theme = Rc::new(BodyTheme { scheme: theme_colors(&theme), clrmap, fonts: ThemeFontScheme::read(&theme) });
         let styles: CTSlideMasterTextStyles = part.tx_styles.as_ref().and_then(parse_as).unwrap_or_default();

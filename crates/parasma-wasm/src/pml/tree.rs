@@ -15,7 +15,7 @@ use quick_xml::events::Event;
 
 use super::links::SlideLinks;
 use super::shape::{chart_key, image_key};
-use crate::engine::images::{ImageBytes, MediaParts, PartBytes};
+use crate::engine::images::{is_metafile, ImageBytes, MediaParts, PartBytes};
 use crate::engine::opc::{resolve_target, OpcPackage};
 use crate::engine::raw_shape::{child_space, fill_of, group_fill, key_picture, member_click, shape_props, space_in, xfrm_of};
 use crate::engine::raw_xml::{child, elements, raw_attr, raw_children, understood, xml_local_name};
@@ -237,12 +237,12 @@ impl<'b> Reader<'_, 'b> {
             return parse_as(style).map(Bg::Style);
         }
         let mut fill = parse_as(fill_of(child(element, "bgPr")?)?)?;
-        key_picture(Some(&mut fill), &mut |id| Some(self.picture(id)));
+        key_picture(Some(&mut fill), &mut |id| self.fill_picture(id));
         Some(Bg::Own(fill))
     }
 
     /// The key of the picture `id`, whose bytes are kept. One without a file draws nothing.
-    pub(super) fn picture(&mut self, id: &str) -> String {
+    fn picture(&mut self, id: &str) -> String {
         let key = image_key(&self.keys, id);
         let Files { pkg, media, images, keys, .. } = &mut *self.files;
         if let Some(rel) = self.rels.get(id).filter(|_| keys.insert(key.clone())) {
@@ -250,6 +250,14 @@ impl<'b> Reader<'_, 'b> {
             images.extend(media.picture(&part, &key, &mut || pkg.read_part(&part)).map(|picture| (key.clone(), picture)));
         }
         key
+    }
+
+    /// The same for a picture that fills. Declared: a metafile fills nothing, as the paint
+    /// of a fill has no more than its placeholder for it, which would hide the text that is
+    /// under the shape.
+    pub(super) fn fill_picture(&mut self, id: &str) -> Option<String> {
+        let part = resolve_target(self.path, &self.rels.get(id)?.target);
+        (!is_metafile(&part)).then(|| self.picture(id))
     }
 
     /// The key of the chart `id`, whose part is kept.
@@ -307,7 +315,7 @@ impl<'b> Reader<'_, 'b> {
         let inside = Held {
             holder: held.holder.max(Holder::Group),
             group: inner.unwrap_or(held.group),
-            fill: group_fill(props, held.fill.as_ref(), &mut |id| Some(self.picture(id))),
+            fill: group_fill(props, held.fill.as_ref(), &mut |id| self.fill_picture(id)),
         };
         elements(element).for_each(|member| self.object(member, &inside));
     }
@@ -317,7 +325,7 @@ impl<'b> Reader<'_, 'b> {
         let mut props = sp_pr.and_then(|sp_pr| shape_props(sp_pr, held.fill.as_ref())).unwrap_or_default();
         // Nothing draws the picture of a placeholder on a layout.
         let is_drawn = self.slide.is_some();
-        key_picture(props.typed.fill_properties.as_deref_mut(), &mut |id| is_drawn.then(|| self.picture(id)));
+        key_picture(props.typed.fill_properties.as_deref_mut(), &mut |id| if is_drawn { self.fill_picture(id) } else { None });
         Sp {
             ph: placeholder(element),
             own: sp_pr.and_then(xfrm_of).map(|(own, _)| own),

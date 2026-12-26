@@ -403,6 +403,32 @@ fn a_picture_fills_a_shape_and_a_background() {
     assert_eq!(boxes, [(key.clone(), 0.0, 0.0, 960.0, 720.0), (key, 0.0, 0.0, 96.0, 96.0)]);
 }
 
+/// The paint of a fill has only a grey box for a metafile, which would hide the text under
+/// the shape.
+#[test]
+fn a_metafile_fills_nothing() {
+    let fill = r#"<a:blipFill><a:blip r:embed="i"/></a:blipFill>"#;
+    let filled = |props: &str| shape(props, "").replace("<p:txBody>", r#"<p:style><a:lnRef idx="0"/><a:fillRef idx="3"><a:srgbClr val="445566"/></a:fillRef><a:effectRef idx="0"/><a:fontRef idx="minor"/></p:style><p:txBody>"#);
+    let objects = filled(&format!(r#"<a:prstGeom prst="rect"/>{fill}"#)) + &filled(r#"<a:prstGeom prst="rect"/>"#);
+    for (file, is_drawn) in [("a.emf", false), ("a.WMF", false), ("a.png", true)] {
+        let target = format!("../media/{file}");
+        let xml = with_background(&slide(&objects, ""), &format!("<p:bg><p:bgPr>{fill}</p:bgPr></p:bg>"));
+        let mut deck = styled(Parts::default().presentation(&["slide1"], &["slide1"]).master(1, "112233", MAP, ""), STYLES);
+        deck.0.iter_mut().filter(|(name, _)| name.ends_with("theme1.xml.rels")).for_each(|(_, rels)| *rels = rels.replace("theme.png", file));
+        let page = deck
+            .part("ppt/slides/slide1.xml", &xml, &[("l", "slideLayout", "../slideLayouts/slideLayout1.xml"), ("i", "image", &target)])
+            .part(&format!("ppt/media/{file}"), "", &[])
+            .pages()
+            .remove(0);
+        let is_picture = |fill: &Option<ShapeFill>| matches!(fill, Some(ShapeFill::Picture(_)));
+        let [own, by_style] = &page.shapes[..] else { panic!("two shapes") };
+        assert_eq!([is_picture(&page.bg), is_picture(&own.paint.fill), is_picture(&by_style.paint.fill)], [is_drawn; 3], "{file}");
+        if !is_drawn {
+            assert_eq!([&page.bg, &own.paint.fill, &by_style.paint.fill], [&None, &None, &solid("#445566")], "{file}");
+        }
+    }
+}
+
 /// §20.1.8.35: the members of a group share its fill, which spans the group.
 #[test]
 fn a_group_fills_its_members() {
