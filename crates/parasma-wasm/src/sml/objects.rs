@@ -240,10 +240,7 @@ impl DrawingReader<'_> {
         for anchor in anchors {
             let ext = child(anchor, "ext").map(|ext| emu_pair(ext, "cx", "cy"));
             let place = match xml_local_name(&anchor.name) {
-                "twoCellAnchor" | "oneCellAnchor" => child(anchor, "from").and_then(anchor_point).map(|from| {
-                    let to = child(anchor, "to").and_then(anchor_point);
-                    Place::Cells { from, to, ext }
-                }),
+                "twoCellAnchor" | "oneCellAnchor" => place_between(anchor, ext),
                 "absoluteAnchor" => child(anchor, "pos").zip(ext).map(|(pos, ext)| Place::At { pos: emu_pair(pos, "x", "y"), ext }),
                 _ => None,
             };
@@ -344,6 +341,12 @@ fn understood<'a>(element: &'a RawXmlElement, out: &mut Vec<&'a RawXmlElement>) 
         return out.push(element);
     }
     raw_children(element, "Fallback").flat_map(elements).for_each(|element| understood(element, out));
+}
+
+/// The place that the `xdr:from` and the `xdr:to` in `anchor` name, or the first and `ext`.
+pub(super) fn place_between(anchor: &RawXmlElement, ext: Option<(i64, i64)>) -> Option<Place> {
+    let point = |name| child(anchor, name).and_then(anchor_point);
+    Some(Place::Cells { from: point("from")?, to: point("to"), ext })
 }
 
 /// The point that `xdr:from` or `xdr:to` names, `None` if it is not on a sheet.

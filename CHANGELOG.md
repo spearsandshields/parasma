@@ -394,6 +394,9 @@ are held stable regardless.
   the page setup of the sheet asks for them where they lie. They did not show.
 - Spreadsheets: EMF pictures are drawn, on the grid and on paper, and are as sharp as the
   zoom asks for. A placeholder stood in their place.
+- Spreadsheets: the picture of an embedded object, such as a document or another workbook,
+  shows where the object lies, and so does that of an ActiveX control. Nothing was there.
+  An object does not open.
 - The comments panel can be used with the keyboard: Tab goes to a comment and Enter to its
   place, and Tab goes on from there. A panel that is closed no longer takes part in this.
   The comment that was chosen last has its frame, which never showed, and a panel with

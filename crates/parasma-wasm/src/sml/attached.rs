@@ -1,7 +1,7 @@
 //! What lies on a sheet by its legacy drawing (`legacyDrawing`, Part 4 §15.4.1.1): VML shapes, each
 //! with the data of what it stands for (`x:ClientData`, Part 4 §19.4.2.12). A note that always
-//! shows is one. Each is one more object of the sheet, and [`super::objects`] puts it there and
-//! paints it.
+//! shows is one, and so are the pictures of an embedded object and of an ActiveX control. Each is
+//! one more object of the sheet, and [`super::objects`] puts it there and paints it.
 //!
 //! The shape of a note that shows only under the pointer is passed over, however many there are.
 //!
@@ -14,18 +14,20 @@ use std::rc::Rc;
 
 use ooxml_xml::{RawXmlElement, RawXmlNode};
 
+use super::drawings::image_key;
 use super::format::CellFont;
 use super::model::{MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
 use super::notes::{tags, Tag};
-use super::objects::{AnchorPoint, Common, Place, Shape, SheetObject, What};
+use super::objects::{place_between, AnchorPoint, Common, Place, Shape, SheetObject, What};
 use super::shape_text::{Held, Piece, ShapeText};
 use super::text::CellString;
 use super::SmlRenderer;
+use crate::engine::images::MediaParts;
 use crate::engine::opc;
 use crate::engine::raw_xml::{child, raw_attr};
 use crate::engine::typed_xml::read_raw;
 use crate::engine::units::EMU_PER_PX;
-use crate::engine::vml::{insets, VmlShape, VmlShapeTypes};
+use crate::engine::vml::{imagedata_rel_id, insets, VmlKind, VmlShape, VmlShapeTypes};
 
 const REL_VML: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing";
 
@@ -42,6 +44,7 @@ impl SmlRenderer {
     /// are in two lists, and nothing says how they go together.
     pub(super) fn read_attached(&mut self, pkg: &mut opc::OpcPackage<'_>, common: &Rc<Common>, most_repeated: usize) {
         let (mut seen, mut repeated, mut left) = (HashSet::new(), 0, MAX_ATTACHED);
+        let (mut kept, mut media) = (HashSet::new(), MediaParts::default());
         // A note that names no font has the one of the cells.
         let plain = Rc::new(CellFont::read(&Default::default(), &self.normal_font, &self.color_ctx));
         for index in &self.indexes {
@@ -67,14 +70,39 @@ impl SmlRenderer {
             let (types, shapes) = shapes(&xml, left);
             left -= shapes.len();
             let types = VmlShapeTypes::new(&types);
+            let rels = pkg.rels(&path);
             let mut more = Vec::new();
             for shape in shapes.iter().filter_map(Attached::of) {
-                let Some(place) = shape.place() else { continue };
-                if shape.data("ObjectType") == Some("Note") {
-                    let Some(text) = shape.cell().and_then(|cell| index.notes.show(cell)) else { continue };
-                    let look = VmlShape::read(shape.shape, &types);
-                    let what = What::Shape(Rc::new(Shape::legacy(look, shape.note(&text, &plain), common)));
-                    more.push(SheetObject::attached(place, tail.prints_notes, what));
+                let place = shape.number().and_then(|number| tail.places.get(&number).copied());
+                let Some(place) = place.or_else(|| shape.place()) else { continue };
+                let mut look = VmlShape::read(shape.shape, &types);
+                let prints = !shape.data("PrintObject").is_some_and(says_no);
+                let mut add = |prints, what| more.push(SheetObject::attached(place, prints, what));
+                match shape.data("ObjectType") {
+                    Some("Note") => {
+                        let Some(text) = shape.cell().and_then(|cell| index.notes.show(cell)) else { continue };
+                        add(tail.prints_notes, What::Shape(Rc::new(Shape::legacy(look, shape.note(&text, &plain), common))));
+                    }
+                    Some("Pict") if !look.style.hidden => {
+                        let VmlKind::Picture(image) = look.kind else { continue };
+                        let Some(rel) = imagedata_rel_id(image).and_then(|id| rels.get(id)) else { continue };
+                        // The ids of this part can be those of the drawing.
+                        let key = image_key(index.place, &format!("vml/{}", rel.id));
+                        if kept.insert(key.clone()) {
+                            let path = opc::resolve_target(&path, &rel.target);
+                            let image = media.picture(&path, &key, &mut || pkg.read_part(&path));
+                            self.images.extend(image.map(|image| (key.clone(), image)));
+                        }
+                        let picture = What::Picture { key, style: look.picture_style() };
+                        // What the picture leaves free is in the colour of the shape. Its line
+                        // is that of the picture.
+                        if look.fill.on {
+                            look.stroke.on = false;
+                            add(prints, What::Shape(Rc::new(Shape::legacy(look, None, common))));
+                        }
+                        add(prints, picture);
+                    }
+                    _ => {}
                 }
             }
             if !more.is_empty() {
@@ -93,13 +121,26 @@ struct Tail {
     /// Whether the notes that always show are on paper too (`pageSetup@cellComments`,
     /// §18.18.5). Declared: a list of all notes at the end (`atEnd`) is not made.
     prints_notes: bool,
+    /// Where embedded objects and controls lie, by the numbers of their shapes (`oleObject`,
+    /// §18.3.1.59, and `control`, §18.3.1.19, with the `anchor` in their properties).
+    ///
+    /// Such a place is in EMU and goes before the one in the shape, which is in pixels: the two
+    /// differ where the screen that wrote them had others.
+    places: HashMap<u32, Place>,
 }
 
 impl Tail {
     fn read(xml: &[u8]) -> Self {
         let mut tail = Tail::default();
+        let (mut shape, mut begins) = (None, None);
         tags(xml, &mut |tag| match tag.name {
             b"legacyDrawing" => tail.drawing = tag.attr("id").unwrap_or_default().to_string(),
+            b"control" | b"oleObject" => shape = tag.attr("shapeId").and_then(|id| id.parse().ok()),
+            b"anchor" if !tag.ends => begins = Some(tag.at),
+            b"anchor" => {
+                let anchor = begins.take().and_then(|from| read_raw(&xml[from..tag.after]));
+                tail.places.extend(shape.zip(anchor.as_ref().and_then(|anchor| place_between(anchor, None))));
+            }
             b"pageSetup" => tail.prints_notes = tag.attr("cellComments") == Some("asDisplayed"),
             _ => {}
         });
@@ -180,6 +221,12 @@ impl<'a> Attached<'a> {
             _ => None,
         });
         Some(value.unwrap_or_default())
+    }
+
+    /// The number in its id, by which its sheet knows it.
+    fn number(&self) -> Option<u32> {
+        let id = raw_attr(self.shape, "spid").or_else(|| raw_attr(self.shape, "id"))?;
+        id.rsplit_once("_s")?.1.parse().ok()
     }
 
     /// The cell that it belongs to, as row and column from 1.

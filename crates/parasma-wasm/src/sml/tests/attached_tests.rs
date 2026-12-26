@@ -13,6 +13,7 @@ use crate::sml::{render, SmlRenderer};
 use super::note_tests::{at, file, notes_on, notes_part, opened, sheet, threads_part, Sheet, COMMENTS, THREADS};
 use super::object_tests::{grid_cmds, marks, Mark, COL, ROW};
 use super::shape_text_tests::fonts;
+use super::tab_tests::{rel, rels};
 
 const LEGACY: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing";
 const PARTS: &[(&str, &str)] = &[(COMMENTS, "xl/comments1.xml"), (LEGACY, "xl/drawings/vmlDrawing1.vml")];
@@ -54,7 +55,16 @@ fn noted(notes: &str, rest: &str, shapes: &str) -> SmlRenderer {
 /// What is painted on the grid but for the marks of the cells, and the words in it.
 fn on_grid(r: &mut SmlRenderer) -> (Vec<Mark>, Vec<String>) {
     let (cmds, corner) = grid_cmds(r, (0.0, 0.0), (1200.0, 900.0), &fonts());
-    let seen = marks(&cmds, corner).into_iter().filter(|(what, _)| !["fill #ff0000", "fill #7f4ab5"].contains(&&**what));
+    // The shape of a picture and the line around one are drawn as rectangles, and not as paths.
+    let mut paths = Vec::new();
+    for cmd in &cmds {
+        match *cmd {
+            DrawCmd::FillRect { x, y, w, h } if x > corner.0 && y > corner.1 => paths.extend([DrawCmd::BeginPath, DrawCmd::Rect { x, y, w, h }, DrawCmd::Fill]),
+            DrawCmd::StrokeRect { x, y, w, h } => paths.extend([DrawCmd::BeginPath, DrawCmd::Rect { x, y, w, h }, DrawCmd::Stroke]),
+            _ => paths.push(cmd.clone()),
+        }
+    }
+    let seen = marks(&paths, corner).into_iter().filter(|(what, _)| !["fill #ff0000", "fill #7f4ab5"].contains(&&**what));
     (seen.collect(), words(&cmds))
 }
 
@@ -92,6 +102,7 @@ fn its_text_has_its_fonts_and_stands_where_the_file_says() {
     let texts = |more: &str| -> Vec<(String, String, String, i64, i64)> {
         let shape = note_box("#ffffe1", (1, 1), (3, 4), &format!("<x:Visible/>{more}"));
         let mut r = noted(&notes, "", &shape);
+        assert!(r.font_families().iter().any(|name| name == "Own"), "it is asked for with the fonts of cells");
         let (cmds, corner) = grid_cmds(&mut r, (0.0, 0.0), (1200.0, 900.0), &fonts());
         let (mut font, mut color) = (String::new(), String::new());
         let mut found = Vec::new();
@@ -195,6 +206,94 @@ fn a_thread_has_no_box() {
     let mut r = opened(&[sheet], &[("xl/comments1.xml", &notes_on("B2")), ("xl/threadedComments/threadedComment1.xml", &threads), ("xl/drawings/vmlDrawing1.vml", &drawing)]);
     assert_eq!(on_grid(&mut r).0, []);
     assert!(at(&r, 0, (0.0, 0.0), "B2").is_some());
+}
+
+// ─── Embedded objects and ActiveX controls ───────────────────────────────────
+
+/// A shape that shows the picture `picture` of its drawing, from C3 on, two columns and rows large.
+fn preview(number: u32, picture: &str, style: &str, more: &str) -> String {
+    let data = format!(r#"ObjectType="Pict">{more}<x:Anchor>2, 0, 2, 0, 4, 0, 4, 0</x:Anchor>"#);
+    format!(
+        r##"<v:shape id="_x0000_s{number}" type="#_x0000_t75" style="{style}" filled="t" fillcolor="#eeeeee" stroked="f"><v:imagedata o:relid="{picture}"/><x:ClientData {data}</x:ClientData></v:shape>"##
+    )
+}
+
+/// A sheet with the legacy drawing `shapes`, whose `rId1` is a picture, `rest` after its cells.
+fn with_previews(rest: &str, shapes: &str) -> SmlRenderer {
+    let related = rels(&rel("rId1", "image", "../media/image1.emf"));
+    let parts = [
+        ("xl/comments1.xml", &*notes_on("")),
+        ("xl/drawings/vmlDrawing1.vml", &legacy(shapes)),
+        ("xl/drawings/_rels/vmlDrawing1.vml.rels", &related),
+        ("xl/media/image1.emf", "a picture"),
+    ];
+    opened(&[with_drawing(rest)], &parts)
+}
+
+/// The fill and the picture of a preview: `size` columns and rows from the column and row `at` on,
+/// `off` pixels further.
+fn shown_at(at: (i64, i64), size: (i64, i64), off: i64) -> [Mark; 2] {
+    let place = [at.0 * COL + off, at.1 * ROW + off, size.0 * COL, size.1 * ROW];
+    [("fill #eeeeee".into(), place), ("picture".into(), place)]
+}
+
+/// Where it lies in EMU goes before where it lies in pixels.
+#[test]
+fn a_preview_lies_where_the_sheet_says() {
+    let shapes = preview(1025, "rId1", "", "");
+    assert_eq!(on_grid(&mut with_previews("", &shapes)).0, shown_at((2, 2), (2, 2), 0));
+    let point = |name: &str, col: u32, row: u32| {
+        format!("<{name}><xdr:col>{col}</xdr:col><xdr:colOff>38100</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>38100</xdr:rowOff></{name}>")
+    };
+    let anchor = format!("<anchor moveWithCells=\"1\">{}{}</anchor>", point("from", 5, 6), point("to", 8, 7));
+    let namespaces = r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing""#;
+    for (list, name, props) in [("oleObjects", "oleObject", "objectPr"), ("controls", "control", "controlPr")] {
+        let listed = |number: u32| {
+            let own = format!(r#"<{name} shapeId="{number}" r:id="rId9"><{props} defaultSize="0">{anchor}</{props}></{name}>"#);
+            let old = format!(r#"<{name} shapeId="{number}" r:id="rId9"/>"#);
+            let choice = format!(r#"<mc:Choice Requires="x14">{own}</mc:Choice><mc:Fallback>{old}</mc:Fallback>"#);
+            format!("<{list} {namespaces}><mc:AlternateContent>{choice}</mc:AlternateContent></{list}>")
+        };
+        assert_eq!(on_grid(&mut with_previews(&listed(1025), &shapes)).0, shown_at((5, 6), (3, 1), 4), "{name}");
+        assert_eq!(on_grid(&mut with_previews(&listed(1026), &shapes)).0, shown_at((2, 2), (2, 2), 0), "{name} of another shape");
+    }
+}
+
+#[test]
+fn a_preview_that_hides_or_has_no_picture_does_not_show() {
+    let shapes = [
+        preview(1025, "rId1", "visibility:hidden", ""),
+        preview(1026, "rId7", "", ""),
+        preview(1027, "rId1", "", "").replace(r#"<v:imagedata o:relid="rId1"/>"#, ""),
+    ];
+    assert_eq!(on_grid(&mut with_previews("", &shapes.concat())).0, []);
+    let [ground, picture] = shown_at((2, 2), (2, 2), 0);
+    let bare = preview(1025, "rId1", "", "").replace(r#"filled="t""#, r#"filled="f""#);
+    assert_eq!(on_grid(&mut with_previews("", &bare)).0, [picture.clone()]);
+    let line = ("line #0000ff".to_string(), picture.1);
+    let framed = preview(1025, "rId1", "", "").replace(r#"stroked="f""#, r##"stroked="t" strokecolor="#0000ff""##);
+    assert_eq!(on_grid(&mut with_previews("", &framed)).0, [ground, picture, line], "one line, round the picture");
+}
+
+#[test]
+fn paper_has_a_preview_unless_it_says_no() {
+    let printed = |more: &str| {
+        let r = with_previews("", &preview(1025, "rId1", "", more));
+        let (fc, rec) = (fonts(), RecordingPainter::new());
+        render::paint_sheet_page(&rec, &r.paginate_all(&fc)[0], 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &HashMap::new(), None).expect("paper");
+        rec.take().iter().filter(|cmd| matches!(cmd, DrawCmd::DrawImage { .. })).count()
+    };
+    assert_eq!(printed(""), 1);
+    assert_eq!(printed("<x:PrintObject>False</x:PrintObject>"), 0);
+    assert_eq!(printed("<x:PrintObject/>"), 1);
+}
+
+/// `rId1` is another picture in each of the two drawings of a sheet.
+#[test]
+fn the_pictures_of_both_drawings_of_a_sheet_are_apart() {
+    let mut r = with_previews("", &(preview(1025, "rId1", "", "") + &preview(1026, "rId1", "", "")));
+    let images: Vec<_> = r.take_images().into_iter().map(|(key, image)| (key, image.data.to_vec())).collect();
+    assert_eq!(images, [("sml::0::vml/rId1".to_string(), b"a picture".to_vec())], "read once");
 }
 
 // ─── Files that are made to do harm ──────────────────────────────────────────
