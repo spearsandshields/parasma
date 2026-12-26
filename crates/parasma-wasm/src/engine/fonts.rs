@@ -71,7 +71,7 @@ pub(crate) struct ThemeFonts {
     /// The document's colour mapping (§17.15.1.20 `w:clrSchemeMapping`):
     /// mapped name (`tx1`, `bg1`, `accent1`, `hlink`, …) to scheme slot.
     /// Absent names map as Word's default does (see [`ThemeFonts::slot`]).
-    mapping: HashMap<String, String>,
+    pub(crate) mapping: HashMap<String, String>,
     /// The theme's lines, fills and effects (`a:fmtScheme`, §20.1.4.1.14),
     /// which a shape's style references; `None` when the theme has none or it
     /// does not parse.

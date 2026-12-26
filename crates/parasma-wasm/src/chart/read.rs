@@ -1,0 +1,961 @@
+//! A chart as its part has it (§21.2): its groups, its axes, its texts and what they look like,
+//! with the colours of the theme settled. A value that is missing costs only what it belongs to.
+
+use std::rc::Rc;
+
+use ooxml_dml::types::{self as dml, EGFillProperties, EGLineFillProperties, STSchemeColorVal};
+
+use crate::engine::border::{Edge, LineStyle};
+use crate::engine::color::{apply_color_transforms, DmlTransform};
+use crate::engine::geom::PathCmd;
+use crate::engine::numfmt::{text_of, NumberFormat, RawValue};
+use crate::engine::shape::{explicit_fill, line_dash, line_fill_css, line_width_px, ShapeFill};
+use crate::engine::text_body::{resolve_scheme_color, BodyTheme};
+use crate::engine::units::pt_to_px;
+
+use super::marks::Look;
+use super::scale::Scaling;
+use super::series::symbol_path;
+use super::text::{turn_of, Lettering, Role};
+
+// ─── Values (§21.2.2) ───────────────────────────────────────────────────────
+
+/// A chart `CT_Boolean`: present with no `val` means true (§21.2.2.1, the
+/// schema default), so `<c:delete/>` deletes and `<c:smooth/>` smooths.
+pub(super) fn chart_bool(b: Option<&dml::CTBoolean>) -> Option<bool> {
+    b.map(|b| b.value.as_deref().is_none_or(crate::on_off))
+}
+
+/// A chart percentage (`ST_GapAmount`, `ST_Overlap`, `ST_HoleSize`): a bare
+/// integer or the transitional `NN%` form, as a fraction (`150` → 1.5).
+pub(super) fn chart_pct(raw: Option<&str>) -> Option<f64> {
+    let s = raw?.trim();
+    s.strip_suffix('%').unwrap_or(s).trim().parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| v / 100.0)
+}
+
+// ─── The chart ──────────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum ChartType {
+    Bar,
+    Line,
+    Pie,
+    Scatter,
+    Area,
+    Doughnut,
+    Radar,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Grouping {
+    /// Side by side (bar `clustered`, line and area `standard`).
+    Clustered,
+    Stacked,
+    PercentStacked,
+}
+
+/// How a blank point is drawn (§21.2.2.42 `dispBlanksAs`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Blanks {
+    Gap,
+    Zero,
+    Span,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum LegendPos {
+    Right,
+    Bottom,
+    Top,
+    Left,
+    TopRight,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Symbol {
+    Circle,
+    Square,
+    Diamond,
+    Triangle,
+    X,
+    Plus,
+    Star,
+    Dash,
+    Dot,
+}
+
+/// What marks the points of a series.
+pub(super) struct Marker {
+    pub px: f64,
+    /// Its outline, round 0, 0.
+    pub path: Rc<[PathCmd]>,
+    pub look: Rc<Look>,
+}
+
+pub(super) struct Series {
+    pub name: String,
+    /// One value per category position; `None` is a blank cell.
+    pub values: Vec<Option<f64>>,
+    /// What bars, areas and slices look like, and the key of the series.
+    pub look: Rc<Look>,
+    /// The line of a line, a scatter or a radar series.
+    pub line: Rc<Look>,
+    pub marker: Option<Marker>,
+    pub is_smooth: bool,
+    /// What the points with a look of their own look like (§21.2.2.52 `dPt`), by their index.
+    pub points: Vec<(usize, Rc<Look>)>,
+    /// Negative bars draw inverted (§21.2.2.86 `invertIfNegative`).
+    pub inverts: bool,
+    /// How far pie slices are pulled out, as a fraction of the radius: the
+    /// series' explosion and each point's own (§21.2.2.61).
+    pub explosion: f64,
+    pub point_explosion: Vec<(usize, f64)>,
+}
+
+/// The series that are drawn in one way (§21.2.2.16 `c:barChart` and its like).
+pub(super) struct Group {
+    pub kind: ChartType,
+    pub is_horizontal: bool,
+    pub grouping: Grouping,
+    /// Gap between category groups, as a fraction of a bar's width.
+    pub gap_width: f64,
+    /// Overlap between bars of one category, -1..1.
+    pub overlap: f64,
+    pub categories: Vec<String>,
+    pub series: Vec<Series>,
+    /// Pie, doughnut (and a single series with varyColors): each point
+    /// is its own colour and the legend lists the categories.
+    pub varies: bool,
+    /// Where a pie's first slice starts, degrees clockwise from 12 o'clock
+    /// (§21.2.2.68 `firstSliceAng`).
+    pub first_slice_deg: f64,
+    /// A doughnut's hole, as a fraction of its radius (§21.2.2.82).
+    pub hole: f64,
+    /// The first series' value format code (its cache's `formatCode`), what
+    /// a source-linked axis shows.
+    pub value_format: Option<String>,
+}
+
+/// Where a part of the chart stands by `c:manualLayout` (§21.2.2.95), in fractions of the chart.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Place {
+    pub x: Option<At>,
+    pub y: Option<At>,
+    pub w: Option<At>,
+    pub h: Option<At>,
+    /// Whether the box of a plot is that of its axes alone (`layoutTarget`, §21.2.2.89).
+    pub is_inner: bool,
+}
+
+/// `edge` or `factor` (§21.2.3.21): from the corner of the chart, or from where the part would
+/// stand by itself. For a width, up to that place or as wide.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum At {
+    Edge(f64),
+    Factor(f64),
+}
+
+pub(super) enum Words {
+    Rich(Box<dml::TextBody>),
+    Plain(String),
+}
+
+/// The title of the chart or of an axis (§21.2.2.210 `c:title`).
+pub(super) struct Title {
+    pub words: Words,
+    pub letters: Lettering,
+    pub place: Option<Place>,
+    /// Whether the plot goes on under it.
+    pub is_over: bool,
+    pub look: Rc<Look>,
+}
+
+pub(super) struct Axis {
+    pub is_deleted: bool,
+    pub scaling: Scaling,
+    /// `tickLblPos none`: no labels.
+    pub has_labels: bool,
+    pub gridlines: Option<Rc<Look>>,
+    pub line: Rc<Look>,
+    pub letters: Lettering,
+    pub title: Option<Title>,
+    /// The labels' own format code (§21.2.2.121 `numFmt`), `None` when the
+    /// axis takes its data's format (`sourceLinked`) or names none.
+    pub num_fmt: Option<String>,
+    /// Display units (§21.2.2.46): the divisor, and the caption to show
+    /// when the chart asks for one (`dispUnitsLbl`).
+    pub unit: Option<(f64, Option<&'static str>)>,
+}
+
+pub(super) struct Legend {
+    pub pos: LegendPos,
+    pub is_over: bool,
+    /// Entries removed with `legendEntry/delete` (by entry index).
+    pub hidden: Vec<usize>,
+    pub letters: Lettering,
+    pub place: Option<Place>,
+    pub look: Rc<Look>,
+}
+
+pub(super) struct Chart {
+    pub group: Group,
+    pub val_axis: Axis,
+    pub cat_axis: Axis,
+    pub title: Option<Title>,
+    pub legend: Option<Legend>,
+    /// Whether its dates count from 1904 (§21.2.2.38).
+    pub date1904: bool,
+    pub blanks: Blanks,
+    pub plot_place: Option<Place>,
+    /// The chart area (chartSpace `spPr`) and the plot area.
+    pub ground: Rc<Look>,
+    pub plot_ground: Rc<Look>,
+}
+
+// ─── Looks ──────────────────────────────────────────────────────────────────
+
+/// Office's default series colours: accents 1-6, then the same accents darker.
+pub(super) const DEFAULT_COLORS: &[&str] = &[
+    "#4472c4", "#ed7d31", "#a5a5a5", "#ffc000", "#5b9bd5",
+    "#70ad47", "#264478", "#9e480e", "#636363", "#997300",
+];
+
+/// The colours of the document that a chart is in.
+#[derive(Clone, Copy)]
+pub(super) struct Colors<'a> {
+    pub theme: &'a BodyTheme,
+    /// Whether it is on a slide, where a chart has no ground and no frame by itself. Guessed.
+    pub on_slide: bool,
+}
+
+impl Colors<'_> {
+    fn scheme(&self, name: STSchemeColorVal) -> Option<String> {
+        resolve_scheme_color(&name, self.theme)
+    }
+
+    /// The automatic colour of the `idx`th series or point: Office's default
+    /// chart style cycles the six accents, then the accents darker (luminance
+    /// 60 %), then lighter (80 % plus 20 %), from the document's theme.
+    pub fn palette(&self, idx: usize) -> String {
+        use STSchemeColorVal::*;
+        let Some(accent) = self.scheme([Accent1, Accent2, Accent3, Accent4, Accent5, Accent6][idx % 6]) else {
+            return DEFAULT_COLORS[idx % DEFAULT_COLORS.len()].to_string();
+        };
+        let xs: &[DmlTransform] = match (idx / 6) % 3 {
+            0 => &[],
+            1 => &[DmlTransform::LumMod(0.6)],
+            _ => &[DmlTransform::LumMod(0.8), DmlTransform::LumOff(0.2)],
+        };
+        apply_color_transforms(&accent, xs).0
+    }
+
+    /// The line of axes, gridlines and frames without a look of their own: a tint of 75 % of
+    /// the colour of the texts, 0.75 points wide (§21.2.3.46). In two charts that Office drew
+    /// all three have it, where the standard has the axes in that colour itself.
+    fn automatic_line(&self) -> Edge {
+        let text = self.scheme(STSchemeColorVal::Tx1).unwrap_or_else(|| "#000000".to_owned());
+        solid(apply_color_transforms(&text, &[DmlTransform::Tint(0.75)]).0, 0.75)
+    }
+
+    /// The fill that `sp_pr` names, `Some(None)` for none at all. Declared: a picture and the
+    /// fill of a group are as if nothing were said.
+    fn fill(&self, sp_pr: Option<&dml::CTShapeProperties>) -> Option<Option<ShapeFill>> {
+        use EGFillProperties as F;
+        match sp_pr?.fill_properties.as_deref()? {
+            F::NoFill(_) => Some(None),
+            F::BlipFill(_) | F::GrpFill(_) => None,
+            fill => explicit_fill(fill, &|name| self.scheme(*name)).map(Some),
+        }
+    }
+
+    /// The line that `sp_pr` names (§20.1.2.2.24), with what it leaves out from `automatic`.
+    fn line(&self, sp_pr: Option<&dml::CTShapeProperties>, automatic: Option<Edge>) -> Option<Edge> {
+        let Some(own) = sp_pr.and_then(|sp_pr| sp_pr.line.as_deref()) else { return automatic };
+        let fill = own.line_fill_properties.as_deref();
+        if matches!(fill, Some(EGLineFillProperties::NoFill(_))) {
+            return None;
+        }
+        let (color, width) = automatic.map(|line| (line.color, line.width_px)).unzip();
+        Some(Edge {
+            color: line_fill_css(fill, &|name| self.scheme(*name)).or(color)?,
+            width_px: own.width.map(|own| line_width_px(Some(own))).or(width).unwrap_or(pt_to_px(0.75)),
+            dash: line_dash(own.line_dash_properties.as_deref()),
+            style: LineStyle::Single,
+        })
+    }
+
+    /// What `sp_pr` makes of a part that looks like `automatic` by itself.
+    fn look(&self, sp_pr: Option<&dml::CTShapeProperties>, automatic: Look) -> Rc<Look> {
+        Rc::new(Look { fill: self.fill(sp_pr).unwrap_or(automatic.fill), line: self.line(sp_pr, automatic.line) })
+    }
+
+    /// A line alone.
+    fn stroke(&self, sp_pr: Option<&dml::CTShapeProperties>, automatic: Edge) -> Rc<Look> {
+        Rc::new(Look { fill: None, line: self.line(sp_pr, Some(automatic)) })
+    }
+}
+
+fn solid(color: String, width_pt: f64) -> Edge {
+    Edge { color, width_px: pt_to_px(width_pt), dash: None, style: LineStyle::Single }
+}
+
+fn filled(color: String) -> Look {
+    Look { fill: Some(ShapeFill::Solid(color)), line: None }
+}
+
+/// The parts every series type shares, read once.
+struct RawSeries<'a> {
+    idx: u32,
+    order: u32,
+    tx: Option<&'a dml::SeriesText>,
+    sp_pr: Option<&'a dml::CTShapeProperties>,
+    cat: Option<&'a dml::AxisDataSource>,
+    val: Option<&'a dml::NumericDataSource>,
+    marker: Option<&'a dml::ChartMarker>,
+    smooth: Option<bool>,
+    d_pt: &'a [dml::DataPoint],
+    invert_if_negative: bool,
+    /// A pie series' explosion, % of the radius (§21.2.2.61).
+    explosion: Option<u32>,
+}
+
+/// The shared parts of each series of a chart group. `$cat` and `$val` name
+/// the category and value fields (scatter series use `x_val`/`y_val`);
+/// `marker` and `smooth` are read where the series type has them.
+macro_rules! raw_series {
+    (@one $s:ident, $cat:ident, $val:ident, $marker:expr, $smooth:expr, $invert:expr) => {
+        RawSeries {
+            idx: $s.idx.value,
+            order: $s.order.value,
+            tx: $s.tx.as_deref(),
+            sp_pr: $s.sp_pr.as_deref(),
+            cat: $s.$cat.as_deref(),
+            val: $s.$val.as_deref(),
+            marker: $marker,
+            smooth: $smooth,
+            d_pt: &$s.d_pt,
+            invert_if_negative: $invert,
+            explosion: None,
+        }
+    };
+    (@one $s:ident, $cat:ident, $val:ident, $marker:expr, $smooth:expr) => {
+        raw_series!(@one $s, $cat, $val, $marker, $smooth, false)
+    };
+    ($ser:expr, $cat:ident, $val:ident, explode) => {
+        $ser.iter()
+            .map(|s| RawSeries { explosion: s.explosion.as_ref().map(|e| e.value), ..raw_series!(@one s, $cat, $val, None, None) })
+            .collect::<Vec<_>>()
+    };
+    ($ser:expr, $cat:ident, $val:ident, invert) => {
+        $ser.iter()
+            .map(|s| raw_series!(@one s, $cat, $val, None, None, chart_bool(s.invert_if_negative.as_deref()).unwrap_or(false)))
+            .collect::<Vec<_>>()
+    };
+    ($ser:expr, $cat:ident, $val:ident) => {
+        $ser.iter().map(|s| raw_series!(@one s, $cat, $val, None, None)).collect::<Vec<_>>()
+    };
+    ($ser:expr, $cat:ident, $val:ident, marker) => {
+        $ser.iter().map(|s| raw_series!(@one s, $cat, $val, s.marker.as_deref(), None)).collect::<Vec<_>>()
+    };
+    ($ser:expr, $cat:ident, $val:ident, marker, smooth) => {
+        $ser.iter()
+            .map(|s| raw_series!(@one s, $cat, $val, s.marker.as_deref(), chart_bool(s.smooth.as_deref())))
+            .collect::<Vec<_>>()
+    };
+}
+
+/// What the kinds of groups say, each in its own element.
+struct RawGroup<'a> {
+    kind: ChartType,
+    series: Vec<RawSeries<'a>>,
+    is_horizontal: bool,
+    grouping: Grouping,
+    gap: Option<f64>,
+    overlap: Option<f64>,
+    vary: Option<bool>,
+    /// Whether its series have markers if they say nothing.
+    has_markers: bool,
+    first_slice: Option<&'a dml::FirstSliceAngle>,
+    hole: f64,
+}
+
+impl<'a> RawGroup<'a> {
+    fn new(kind: ChartType, series: Vec<RawSeries<'a>>, vary: Option<&dml::CTBoolean>) -> Self {
+        RawGroup {
+            kind,
+            series,
+            is_horizontal: false,
+            grouping: Grouping::Clustered,
+            gap: None,
+            overlap: None,
+            vary: chart_bool(vary),
+            has_markers: false,
+            first_slice: None,
+            hole: 0.0,
+        }
+    }
+}
+
+/// The groups of a plot.
+///
+/// Declared: the 3-D kinds are drawn as the flat ones, a pie of a pie (§21.2.2.126) as its main
+/// pie, a stock chart (§21.2.2.199) as lines, a bubble chart (§21.2.2.20) as points without
+/// their sizes, and a surface chart is not drawn.
+fn raw_groups(plot: &dml::PlotArea) -> Vec<RawGroup<'_>> {
+    use dml::{BarDirectionType, BarGroupingType, GroupingType};
+    use ChartType::*;
+    let bars = |g: Option<&dml::BarGrouping>| match g.and_then(|g| g.value.as_ref()) {
+        Some(BarGroupingType::Stacked) => Grouping::Stacked,
+        Some(BarGroupingType::PercentStacked) => Grouping::PercentStacked,
+        _ => Grouping::Clustered,
+    };
+    let grouping = |g: Option<&dml::ChartGrouping>| match g.and_then(|g| g.value.as_ref()) {
+        Some(GroupingType::Stacked) => Grouping::Stacked,
+        Some(GroupingType::PercentStacked) => Grouping::PercentStacked,
+        _ => Grouping::Clustered,
+    };
+    let mut all = Vec::new();
+    all.extend(plot.bar_chart.iter().map(|b| RawGroup {
+        is_horizontal: b.bar_dir.value == Some(BarDirectionType::Bar),
+        grouping: bars(b.grouping.as_deref()),
+        gap: chart_pct(b.gap_width.as_deref().and_then(|g| g.value.as_deref())),
+        overlap: chart_pct(b.overlap.as_deref().and_then(|o| o.value.as_deref())),
+        ..RawGroup::new(Bar, raw_series!(b.ser, cat, value, invert), b.vary_colors.as_deref())
+    }));
+    all.extend(plot.bar3_d_chart.iter().map(|b| RawGroup {
+        is_horizontal: b.bar_dir.value == Some(BarDirectionType::Bar),
+        grouping: bars(b.grouping.as_deref()),
+        gap: chart_pct(b.gap_width.as_deref().and_then(|g| g.value.as_deref())),
+        ..RawGroup::new(Bar, raw_series!(b.ser, cat, value, invert), b.vary_colors.as_deref())
+    }));
+    all.extend(plot.line_chart.iter().map(|l| RawGroup {
+        grouping: grouping(Some(&l.grouping)),
+        has_markers: chart_bool(l.marker.as_deref()).unwrap_or(true),
+        ..RawGroup::new(Line, raw_series!(l.ser, cat, value, marker, smooth), l.vary_colors.as_deref())
+    }));
+    all.extend(plot.line3_d_chart.iter().map(|l| RawGroup {
+        grouping: grouping(Some(&l.grouping)),
+        ..RawGroup::new(Line, raw_series!(l.ser, cat, value, marker, smooth), l.vary_colors.as_deref())
+    }));
+    all.extend(plot.pie_chart.iter().map(|pie| RawGroup {
+        first_slice: pie.first_slice_ang.as_deref(),
+        ..RawGroup::new(Pie, raw_series!(pie.ser, cat, value, explode), pie.vary_colors.as_deref())
+    }));
+    all.extend(plot.pie3_d_chart.iter().map(|pie| RawGroup::new(Pie, raw_series!(pie.ser, cat, value, explode), pie.vary_colors.as_deref())));
+    all.extend(plot.doughnut_chart.iter().map(|d| RawGroup {
+        first_slice: d.first_slice_ang.as_deref(),
+        // Office writes the hole size; absent, half the radius.
+        hole: d.hole_size.as_deref().map_or(0.5, |h| chart_pct(h.value.as_deref()).unwrap_or(0.1)).clamp(0.0, 0.9),
+        ..RawGroup::new(Doughnut, raw_series!(d.ser, cat, value, explode), d.vary_colors.as_deref())
+    }));
+    all.extend(plot.scatter_chart.iter().map(|s| RawGroup {
+        has_markers: true,
+        ..RawGroup::new(Scatter, raw_series!(s.ser, x_val, y_val, marker, smooth), s.vary_colors.as_deref())
+    }));
+    all.extend(plot.area_chart.iter().map(|a| RawGroup {
+        grouping: grouping(a.grouping.as_deref()),
+        ..RawGroup::new(Area, raw_series!(a.ser, cat, value), a.vary_colors.as_deref())
+    }));
+    all.extend(plot.area3_d_chart.iter().map(|a| RawGroup {
+        grouping: grouping(a.grouping.as_deref()),
+        ..RawGroup::new(Area, raw_series!(a.ser, cat, value), a.vary_colors.as_deref())
+    }));
+    all.extend(plot.radar_chart.iter().map(|r| RawGroup::new(Radar, raw_series!(r.ser, cat, value, marker), r.vary_colors.as_deref())));
+    all.extend(plot.of_pie_chart.iter().map(|o| RawGroup::new(Pie, raw_series!(o.ser, cat, value, explode), o.vary_colors.as_deref())));
+    all.extend(plot.stock_chart.iter().map(|st| RawGroup {
+        has_markers: true,
+        ..RawGroup::new(Line, raw_series!(st.ser, cat, value, marker, smooth), None)
+    }));
+    all.extend(plot.bubble_chart.iter().map(|b| RawGroup {
+        has_markers: true,
+        ..RawGroup::new(Scatter, raw_series!(b.ser, x_val, y_val), b.vary_colors.as_deref())
+    }));
+    all
+}
+
+pub(super) fn parse(xml: &[u8]) -> Option<dml::ChartSpace> {
+    ooxml_dml::parse_chart_space(xml).ok()
+}
+
+impl Chart {
+    /// `None` for a chart that has no series, or none that is drawn.
+    pub fn read(space: &dml::ChartSpace, colors: Colors) -> Option<Chart> {
+        let chart = &space.chart;
+        let plot = &chart.plot_area;
+        let date1904 = chart_bool(space.date1904.as_deref()).unwrap_or(false);
+        // One group in a chart, the first that there is.
+        let raw = raw_groups(plot).into_iter().next().filter(|raw| !raw.series.is_empty())?;
+        let group = Group::read(raw, date1904, colors);
+
+        let all = space.tx_pr.as_deref();
+        let (val_axis, cat_axis) = axes(plot, group.kind, all, colors);
+        let ground = match colors.on_slide {
+            true => Look::default(),
+            false => {
+                let white = || "#FFFFFF".to_owned();
+                let fill = colors.scheme(STSchemeColorVal::Bg1).unwrap_or_else(white);
+                Look { line: Some(colors.automatic_line()), ..filled(fill) }
+            }
+        };
+        Some(Chart {
+            title: chart_title(chart, all, colors),
+            group,
+            val_axis,
+            cat_axis,
+            legend: chart.legend.as_deref().map(|own| legend(own, all, colors)),
+            date1904,
+            blanks: match chart.disp_blanks_as.as_deref().and_then(|d| d.value.as_ref()) {
+                Some(dml::DisplayBlanksAsType::Span) => Blanks::Span,
+                Some(dml::DisplayBlanksAsType::Zero) => Blanks::Zero,
+                _ => Blanks::Gap,
+            },
+            plot_place: place(plot.layout.as_deref()),
+            ground: colors.look(space.sp_pr.as_deref(), ground),
+            plot_ground: colors.look(plot.sp_pr.as_deref(), Look::default()),
+        })
+    }
+}
+
+impl Group {
+    fn read(mut raw: RawGroup, date1904: bool, colors: Colors) -> Group {
+        let kind = raw.kind;
+        // §21.2.2.128 `order`: series plot and list in this order.
+        raw.series.sort_by_key(|s| s.order);
+
+        // Categories: the first series that names any; else 1..N.
+        let most = (MAX_VALUES / raw.series.len()).min(MAX_POINTS);
+        let n_points = raw.series.iter().map(|s| point_count(s.val).min(most)).max().unwrap_or(0);
+        let categories = raw.series
+            .iter()
+            .find_map(|s| category_labels(s.cat, most, date1904))
+            .unwrap_or_else(|| (1..=n_points.max(1)).map(|i| i.to_string()).collect());
+        let n_cats = categories.len().max(n_points);
+
+        let series = raw.series.iter().map(|s| Series::read(s, n_cats, most, &raw, colors)).collect();
+        let is_stacked = raw.grouping != Grouping::Clustered;
+        Group {
+            kind,
+            is_horizontal: raw.is_horizontal,
+            grouping: raw.grouping,
+            gap_width: raw.gap.unwrap_or(1.5),
+            // Stacked bars overlap fully whatever the file says.
+            overlap: if is_stacked && kind == ChartType::Bar { 1.0 } else { raw.overlap.unwrap_or(0.0).clamp(-1.0, 1.0) },
+            categories,
+            series,
+            // §21.2.2.227 varyColors: pies vary unless the chart says not;
+            // other charts only when they have one series.
+            varies: match kind {
+                ChartType::Pie | ChartType::Doughnut => raw.vary.unwrap_or(true),
+                _ => raw.vary.unwrap_or(false) && raw.series.len() == 1 && kind == ChartType::Bar,
+            },
+            first_slice_deg: raw.first_slice.and_then(|a| a.value).map_or(0.0, f64::from),
+            hole: raw.hole,
+            value_format: raw.series.iter().find_map(|s| value_format(s.val)),
+        }
+    }
+
+    pub fn is_stacked(&self) -> bool {
+        self.grouping != Grouping::Clustered && matches!(self.kind, ChartType::Bar | ChartType::Line | ChartType::Area)
+    }
+
+    pub fn is_percent(&self) -> bool {
+        self.grouping == Grouping::PercentStacked && self.is_stacked()
+    }
+
+    /// Each series' value as plotted at category `ci`: blank as the chart
+    /// says, stacked on the series before it, and as a share of the
+    /// category total in a 100 % stack. Returns (base, top) per series.
+    pub fn plotted(&self, ci: usize, blanks: Blanks) -> Vec<Option<(f64, f64)>> {
+        let raw = self.series.iter().map(|s| match s.values.get(ci).copied().flatten() {
+            Some(v) => Some(v),
+            None if blanks == Blanks::Zero => Some(0.0),
+            None => None,
+        });
+        if !self.is_stacked() {
+            return raw.map(|v| v.map(|v| (0.0, v))).collect();
+        }
+        let total: f64 = if self.is_percent() { raw.clone().flatten().map(f64::abs).sum() } else { 0.0 };
+        let mut pos = 0.0;
+        let mut neg = 0.0;
+        raw.map(|v| {
+            let v = v?;
+            let v = if total > 0.0 { v / total } else { v };
+            let base = if v >= 0.0 { pos } else { neg };
+            if v >= 0.0 { pos += v } else { neg += v }
+            Some((base, base + v))
+        })
+        .collect()
+    }
+
+    /// What point `pi` of series `si` looks like: as it says itself (`dPt`), else in the colour
+    /// of the point where the colours vary by point, else as its series.
+    pub fn point_look(&self, si: usize, pi: usize, colors: Colors) -> Rc<Look> {
+        let Some(series) = self.series.get(si) else { return Rc::new(filled(colors.palette(pi))) };
+        if let Ok(at) = series.points.binary_search_by_key(&pi, |(i, _)| *i) {
+            return series.points[at].1.clone();
+        }
+        if self.varies {
+            return Rc::new(Look { line: series.look.line.clone(), ..filled(colors.palette(pi)) });
+        }
+        series.look.clone()
+    }
+}
+
+impl Series {
+    fn read(raw: &RawSeries, n_cats: usize, most: usize, group: &RawGroup, colors: Colors) -> Series {
+        let mut values = numeric_values(raw.val, most);
+        values.resize(n_cats, None);
+        let idx = raw.idx as usize;
+        let own = colors.palette(idx);
+        let has_lines = matches!(group.kind, ChartType::Line | ChartType::Scatter | ChartType::Radar);
+        // A series that is a line has its colour there, and its `a:ln` is no line round it.
+        let look = match has_lines {
+            true => Rc::new(Look { line: None, ..Look::clone(&colors.look(raw.sp_pr, filled(own.clone()))) }),
+            false => colors.look(raw.sp_pr, filled(own.clone())),
+        };
+        let line = match &look.fill {
+            Some(ShapeFill::Solid(color)) => color.clone(),
+            _ => own.clone(),
+        };
+        // §21.2.2.52: a point that says nothing of its fill has that of its series, or its own
+        // where the colours vary.
+        let varies = group.vary.unwrap_or(matches!(group.kind, ChartType::Pie | ChartType::Doughnut));
+        let mut points: Vec<(usize, Rc<Look>)> = raw.d_pt.iter()
+            .filter(|d| d.sp_pr.is_some())
+            .map(|d| {
+                let at = d.idx.value as usize;
+                let automatic = match varies {
+                    true => Look { line: look.line.clone(), ..filled(colors.palette(at)) },
+                    false => Look::clone(&look),
+                };
+                (at, colors.look(d.sp_pr.as_deref(), automatic))
+            })
+            .collect();
+        points.sort_by_key(|(at, _)| *at);
+        Series {
+            name: series_name(raw.tx).unwrap_or_else(|| format!("Series{}", raw.idx + 1)),
+            values,
+            line: if has_lines { colors.stroke(raw.sp_pr, solid(line, 2.25)) } else { Rc::default() },
+            marker: marker(raw.marker, group.has_markers, look.fill.clone(), colors),
+            look,
+            is_smooth: raw.smooth.unwrap_or(false),
+            points,
+            inverts: raw.invert_if_negative,
+            explosion: raw.explosion.map_or(0.0, |e| f64::from(e) / 100.0),
+            point_explosion: raw.d_pt.iter()
+                .filter_map(|d| d.explosion.as_ref().map(|e| (d.idx.value as usize, f64::from(e.value) / 100.0)))
+                .collect(),
+        }
+    }
+}
+
+// ─── Titles, legend, places ─────────────────────────────────────────────────
+
+/// The title of a chart. One without words has the name of the only series, and so has a chart
+/// that says neither that it has a title nor that it has none (§21.2.2.7 `autoTitleDeleted`).
+///
+/// Guessed: a title without words over several series is "Chart Title", and a series without a
+/// name gives its chart no title.
+fn chart_title(chart: &dml::Chart, all: Option<&dml::TextBody>, colors: Colors) -> Option<Title> {
+    let only = || {
+        let groups = raw_groups(&chart.plot_area);
+        let mut series = groups.iter().flat_map(|group| &group.series);
+        let first = series.next()?;
+        if series.next().is_some() { None } else { series_name(first.tx) }
+    };
+    match chart.title.as_deref() {
+        Some(own) => title(own, Role::Title, all, colors, &|| only().unwrap_or_else(|| "Chart Title".to_owned())),
+        None if chart_bool(chart.auto_title_deleted.as_deref()).unwrap_or(false) => None,
+        None => title(&dml::ChartTitle::default(), Role::Title, all, colors, &|| only().unwrap_or_default()),
+    }
+}
+
+/// `None` for a title without a letter.
+fn title(own: &dml::ChartTitle, role: Role, all: Option<&dml::TextBody>, colors: Colors, automatic: &dyn Fn() -> String) -> Option<Title> {
+    let mut letters = Lettering::of(own.tx_pr.as_deref(), role, all);
+    let words = match own.tx.as_deref() {
+        Some(dml::ChartText { rich: Some(rich), .. }) => {
+            letters.turn = turn_of(rich).or(letters.turn);
+            Words::Rich(rich.clone())
+        }
+        Some(dml::ChartText { str_ref: Some(cell), .. }) => Words::Plain(cached_text(cell)?),
+        _ => Words::Plain(automatic()),
+    };
+    let is_blank = match &words {
+        Words::Rich(rich) => rich.p.iter().all(|p| p.text_run.is_empty()),
+        Words::Plain(text) => text.trim().is_empty(),
+    };
+    (!is_blank).then(|| Title {
+        words,
+        letters,
+        place: place(own.layout.as_deref()),
+        is_over: chart_bool(own.overlay.as_deref()).unwrap_or(false),
+        look: colors.look(own.sp_pr.as_deref(), Look::default()),
+    })
+}
+
+/// The legend (§21.2.2.93).
+fn legend(l: &dml::Legend, all: Option<&dml::TextBody>, colors: Colors) -> Legend {
+    use dml::LegendPositionType as P;
+    Legend {
+        // ST_LegendPos defaults to "r".
+        pos: match l.legend_pos.as_deref().and_then(|p| p.value.as_ref()) {
+            Some(P::B) => LegendPos::Bottom,
+            Some(P::T) => LegendPos::Top,
+            Some(P::L) => LegendPos::Left,
+            Some(P::Tr) => LegendPos::TopRight,
+            _ => LegendPos::Right,
+        },
+        is_over: chart_bool(l.overlay.as_deref()).unwrap_or(false),
+        hidden: l.legend_entry.iter()
+            .filter(|e| chart_bool(e.delete.as_deref()).unwrap_or(false))
+            .map(|e| e.idx.value as usize)
+            .collect(),
+        letters: Lettering::of(l.tx_pr.as_deref(), Role::Label, all),
+        place: place(l.layout.as_deref()),
+        look: colors.look(l.sp_pr.as_deref(), Look::default()),
+    }
+}
+
+/// `None` for a part that stands where it does by itself.
+fn place(layout: Option<&dml::ChartLayout>) -> Option<Place> {
+    let own = layout?.manual_layout.as_deref()?;
+    let at = |mode: &Option<Box<dml::LayoutMode>>, value: &Option<Box<dml::CTDouble>>| {
+        let value = value.as_ref().map(|v| v.value).filter(|v| v.is_finite())?.clamp(-4.0, 4.0);
+        // Without a mode it is `factor` (§21.2.3.21).
+        let is_edge = mode.as_ref().and_then(|mode| mode.value.as_ref()) == Some(&dml::LayoutModeType::Edge);
+        Some(if is_edge { At::Edge(value) } else { At::Factor(value) })
+    };
+    let is_inner = own.layout_target.as_ref().and_then(|target| target.value.as_ref()) == Some(&dml::LayoutTargetType::Inner);
+    Some(Place {
+        x: at(&own.x_mode, &own.x),
+        y: at(&own.y_mode, &own.y),
+        w: at(&own.w_mode, &own.width),
+        h: at(&own.h_mode, &own.height),
+        is_inner,
+    })
+}
+
+// ─── Axes ───────────────────────────────────────────────────────────────────
+
+/// What the kinds of axes have in common.
+macro_rules! axis {
+    ($a:expr, $all:expr, $colors:expr) => {{
+        let (a, all, colors): (_, _, Colors) = ($a, $all, $colors);
+        let line = || colors.automatic_line();
+        let scaling = &a.scaling;
+        let limit = |own: &Option<Box<dml::CTDouble>>| own.as_ref().map(|v| v.value).filter(|v| v.is_finite());
+        Axis {
+            is_deleted: chart_bool(a.delete.as_deref()).unwrap_or(false),
+            scaling: Scaling {
+                min: limit(&scaling.min),
+                max: limit(&scaling.max),
+                major: None,
+                log_base: scaling.log_base.as_ref().map(|l| l.value).filter(|b| b.is_finite() && *b > 1.0),
+                is_reversed: scaling.orientation.as_ref().and_then(|o| o.value.as_ref()) == Some(&dml::AxisOrientationType::MaxMin),
+            },
+            has_labels: a.tick_lbl_pos.as_ref().and_then(|t| t.value.as_ref()) != Some(&dml::TickLabelPositionType::None),
+            gridlines: a.major_gridlines.as_ref().map(|own| colors.stroke(own.sp_pr.as_deref(), line())),
+            line: colors.stroke(a.sp_pr.as_deref(), line()),
+            letters: Lettering::of(a.tx_pr.as_deref(), Role::Label, all),
+            title: a.title.as_deref().and_then(|own| title(own, Role::AxisTitle, all, colors, &|| "Axis Title".to_owned())),
+            num_fmt: a.num_fmt.as_ref().filter(|f| !f.source_linked.unwrap_or(false)).map(|f| f.format_code.clone()),
+            unit: None,
+        }
+    }};
+}
+
+/// The first value axis and the first axis of categories. A scatter chart has a value axis for
+/// that, the one that runs across.
+fn axes(plot: &dml::PlotArea, kind: ChartType, all: Option<&dml::TextBody>, colors: Colors) -> (Axis, Axis) {
+    let none = |gridlines| Axis {
+        is_deleted: false,
+        scaling: Scaling::default(),
+        has_labels: true,
+        gridlines,
+        line: Rc::new(Look { fill: None, line: Some(colors.automatic_line()) }),
+        letters: Lettering::of(None, Role::Label, all),
+        title: None,
+        num_fmt: None,
+        unit: None,
+    };
+    let values = |v: &dml::ValueAxis| {
+        let mut axis = axis!(v, all, colors);
+        axis.scaling.major = v.major_unit.as_ref().map(|u| u.value).filter(|u| u.is_finite() && *u > 0.0);
+        axis.unit = display_units(v.disp_units.as_deref());
+        axis
+    };
+    let is_across = |v: &&dml::ValueAxis| matches!(v.ax_pos.value, dml::AxisPositionType::B | dml::AxisPositionType::T);
+    let (val, cat) = if kind == ChartType::Scatter {
+        (plot.val_ax.iter().find(|v| !is_across(v)).or(plot.val_ax.first()), plot.val_ax.iter().find(is_across).map(values))
+    } else {
+        let dates = || plot.date_ax.first().map(|d| axis!(d, all, colors));
+        (plot.val_ax.first(), plot.cat_ax.first().map(|c| axis!(c, all, colors)).or_else(dates))
+    };
+    let val = val.map(values);
+    (
+        val.unwrap_or_else(|| none(Some(Rc::new(Look { fill: None, line: Some(colors.automatic_line()) })))),
+        cat.unwrap_or_else(|| none(None)),
+    )
+}
+
+/// Display units (§21.2.2.46): a built-in unit or a custom divisor, with the
+/// caption Office shows when `dispUnitsLbl` is present. Declared: a caption
+/// with its own text (`dispUnitsLbl/tx`) shows the built-in name.
+fn display_units(d: Option<&dml::DisplayUnits>) -> Option<(f64, Option<&'static str>)> {
+    use dml::BuiltInUnitType as U;
+    let d = d?;
+    let (div, name) = match d.built_in_unit.as_deref().and_then(|b| b.value.as_ref()) {
+        Some(U::Hundreds) => (1e2, "Hundreds"),
+        Some(U::Thousands) => (1e3, "Thousands"),
+        Some(U::TenThousands) => (1e4, "Ten Thousands"),
+        Some(U::HundredThousands) => (1e5, "Hundred Thousands"),
+        Some(U::Millions) => (1e6, "Millions"),
+        Some(U::TenMillions) => (1e7, "Ten Millions"),
+        Some(U::HundredMillions) => (1e8, "Hundred Millions"),
+        Some(U::Billions) => (1e9, "Billions"),
+        Some(U::Trillions) => (1e12, "Trillions"),
+        None => (d.cust_unit.as_ref().map(|c| c.value).filter(|v| v.is_finite() && *v > 0.0)?, ""),
+    };
+    Some((div, d.disp_units_lbl.as_ref().map(|_| name).filter(|n| !n.is_empty())))
+}
+
+impl Axis {
+    /// The label of the value `v`: in display units, in the format of the axis or in `source`,
+    /// that of its data. A share is a percentage.
+    pub fn value_label(&self, v: f64, source: Option<&str>, is_percent: bool, date1904: bool) -> String {
+        let v = v / self.unit.map_or(1.0, |u| u.0);
+        let code = if is_percent { Some("0%") } else { self.num_fmt.as_deref().or(source) };
+        number_label(v, code.unwrap_or("General"), date1904)
+    }
+}
+
+// ─── Data ───────────────────────────────────────────────────────────────────
+
+/// `v` in the number format `code`, in a chart whose dates count from 1904 if
+/// `date1904`.
+pub(super) fn number_label(v: f64, code: &str, date1904: bool) -> String {
+    text_of(&RawValue::Number(v), &NumberFormat::parse(code).with_1904(date1904))
+}
+
+/// A series' name (§21.2.2.215 `tx`): its cached string or its literal `v`.
+fn series_name(tx: Option<&dml::SeriesText>) -> Option<String> {
+    let tx = tx?;
+    tx.str_ref.as_deref().and_then(cached_text).or_else(|| tx.v.as_ref().map(|v| v.to_string()))
+}
+
+/// The text that a reference had when the file was saved. Guessed: that of several cells has a
+/// space between them.
+fn cached_text(of: &dml::StringReference) -> Option<String> {
+    let cache = of.str_cache.as_deref()?;
+    let texts: Vec<&str> = cache.pt.iter().take(16).map(|pt| pt.v.as_str()).collect();
+    (!texts.is_empty()).then(|| texts.join(" "))
+}
+
+/// The markers of a series (§21.2.2.106): their symbol and size (points), a circle
+/// if the series says nothing and those of its group have some.
+fn marker(own: Option<&dml::ChartMarker>, has_markers: bool, fill: Option<ShapeFill>, colors: Colors) -> Option<Marker> {
+    use dml::MarkerStyleType as M;
+    let symbol = match own.and_then(|m| m.symbol.as_deref()).map(|s| &s.value) {
+        Some(M::None) => return None,
+        Some(M::Square) => Symbol::Square,
+        Some(M::Diamond) => Symbol::Diamond,
+        Some(M::Triangle) => Symbol::Triangle,
+        Some(M::X) => Symbol::X,
+        Some(M::Plus) => Symbol::Plus,
+        Some(M::Star) => Symbol::Star,
+        Some(M::Dash) => Symbol::Dash,
+        Some(M::Dot) => Symbol::Dot,
+        Some(M::Circle | M::Picture | M::Auto) => Symbol::Circle,
+        None if has_markers => Symbol::Circle,
+        None => return None,
+    };
+    // A symbol of strokes has its colour in them.
+    let is_strokes = matches!(symbol, Symbol::X | Symbol::Plus | Symbol::Star);
+    let line = match (&fill, is_strokes) {
+        (Some(ShapeFill::Solid(color)), true) => Some(solid(color.clone(), 0.75)),
+        _ => None,
+    };
+    let size = own.and_then(|m| m.size.as_deref()).and_then(|s| s.value).map_or(5.0, f64::from);
+    let px = pt_to_px(size);
+    Some(Marker { path: symbol_path(symbol, px), px, look: colors.look(own.and_then(|m| m.sp_pr.as_deref()), Look { fill, line }) })
+}
+
+/// A value source's format code, unless it is General.
+fn value_format(val: Option<&dml::NumericDataSource>) -> Option<String> {
+    let data = val?.num_ref.as_ref().and_then(|r| r.num_cache.as_deref()).or(val?.num_lit.as_deref())?;
+    data.format_code.as_ref().map(|c| c.to_string()).filter(|c| !c.eq_ignore_ascii_case("general"))
+}
+
+/// The most points a series has here: one for each row of a sheet. The file
+/// claims how many there are (`ptCount`), and an empty one can claim billions.
+/// Declared: any further points are left out.
+pub(super) const MAX_POINTS: usize = 1_048_576;
+
+/// The most values of all the series of a chart, shared out evenly.
+const MAX_VALUES: usize = 4 * MAX_POINTS;
+
+/// How many points a value source holds: its `ptCount`, else one past the
+/// highest point index.
+fn point_count(val: Option<&dml::NumericDataSource>) -> usize {
+    let Some(data) = val.and_then(|v| v.num_ref.as_ref().and_then(|r| r.num_cache.as_deref()).or(v.num_lit.as_deref())) else {
+        return 0;
+    };
+    data.pt_count.as_ref().map(|c| c.value as usize)
+        .unwrap_or_else(|| data.pt.iter().map(|p| p.idx as usize + 1).max().unwrap_or(0))
+}
+
+/// A series' values by point index (§21.2.2.150 `pt@idx`): a cache omits
+/// blank cells, so each point goes to its own index and gaps stay `None`.
+/// There are at most `most`.
+fn numeric_values(val: Option<&dml::NumericDataSource>, most: usize) -> Vec<Option<f64>> {
+    let Some(data) = val.and_then(|v| v.num_ref.as_ref().and_then(|r| r.num_cache.as_deref()).or(v.num_lit.as_deref())) else {
+        return Vec::new();
+    };
+    let mut out = vec![None; point_count(val).min(most)];
+    for pt in data.pt.iter().filter(|pt| (pt.idx as usize) < most) {
+        let i = pt.idx as usize;
+        if i >= out.len() {
+            out.resize(i + 1, None);
+        }
+        out[i] = pt.v.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+    }
+    out
+}
+
+/// Category labels by point index: strings, numbers (as written), string or
+/// number literals, or the first level of a multi-level reference. `None`
+/// when the series names no categories. There are at most `most`.
+fn category_labels(cat: Option<&dml::AxisDataSource>, most: usize, date1904: bool) -> Option<Vec<String>> {
+    let cat = cat?;
+    let place = |pts: Vec<(u32, String)>, count: Option<u32>| {
+        let n = count.map(|c| c as usize).unwrap_or_else(|| pts.iter().map(|p| p.0 as usize + 1).max().unwrap_or(0));
+        let mut out = vec![String::new(); n.min(most)];
+        for (i, v) in pts.into_iter().filter(|(i, _)| (*i as usize) < most) {
+            let i = i as usize;
+            if i >= out.len() {
+                out.resize(i + 1, String::new());
+            }
+            out[i] = v;
+        }
+        out
+    };
+    if let Some(sd) = cat.str_ref.as_ref().and_then(|r| r.str_cache.as_deref()).or(cat.str_lit.as_deref()) {
+        return Some(place(sd.pt.iter().map(|p| (p.idx, p.v.to_string())).collect(), sd.pt_count.as_ref().map(|c| c.value)));
+    }
+    if let Some(nd) = cat.num_ref.as_ref().and_then(|r| r.num_cache.as_deref()).or(cat.num_lit.as_deref()) {
+        // Numbers and dates show in their format (a point's own, else the
+        // cache's), as the sheet does.
+        let shown = |p: &dml::NumericValue| {
+            let code = p.format_code.as_deref().or(nd.format_code.as_deref()).filter(|c| !c.eq_ignore_ascii_case("general"));
+            match (code, p.v.trim().parse::<f64>()) {
+                (Some(code), Ok(v)) => number_label(v, code, date1904),
+                _ => p.v.to_string(),
+            }
+        };
+        return Some(place(nd.pt.iter().map(|p| (p.idx, shown(p))).collect(), nd.pt_count.as_ref().map(|c| c.value)));
+    }
+    let ml = cat.multi_lvl_str_ref.as_ref()?.multi_lvl_str_cache.as_deref()?;
+    let level = ml.lvl.first()?;
+    Some(place(level.pt.iter().map(|p| (p.idx, p.v.to_string())).collect(), ml.pt_count.as_ref().map(|c| c.value)))
+}

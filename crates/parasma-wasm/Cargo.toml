@@ -33,18 +33,17 @@ debug-probe = []
 # The renderer finds the parts of a workbook itself (ooxml-opc) and reads each
 # through the fork's GENERATED parsers (`ooxml_sml::parsers`, with the quick-xml
 # dependency below), not through the fork's `Workbook`, which would read all strings a
-# second time. The text in the shapes on a sheet needs dml-text, as slides do.
-sml = ["ooxml-sml/sml-styling", "ooxml-sml/sml-structure", "ooxml-sml/sml-layout", "ooxml-dml/dml-text"]
+# second time.
+sml = ["ooxml-sml/sml-styling", "ooxml-sml/sml-structure", "ooxml-sml/sml-layout"]
 # PowerPoint (PresentationML) renderer. Gates the parserInfo link
 # probe AND the pml/ renderer module, which reads the parts of a deck itself and object by
 # object (`pml/tree.rs`), so that one that does not parse is left out alone. What the
 # objects hold (shapes, text bodies, tables) is DrawingML (ECMA-376 §20/§21), and of the
-# types of ooxml-pml only the text styles of a master are used. The text of a run and its
-# `rPr` are behind ooxml-dml/dml-text and the tables behind dml-tables, so the feature MUST
-# arm both on the already-present ooxml-dml dep. `dep:ooxml-pml` so the
-# crate only links when armed — docx-only (--no-default-features) stays
+# types of ooxml-pml only the text styles of a master are used. The tables are behind
+# ooxml-dml/dml-tables, so the feature MUST arm it on the already-present ooxml-dml dep.
+# `dep:ooxml-pml` so the crate only links when armed — docx-only (--no-default-features) stays
 # byte-identical (verified by check-wasm-identity.sh).
-pml = ["dep:ooxml-pml", "ooxml-dml/dml-text", "ooxml-dml/dml-tables"]
+pml = ["dep:ooxml-pml", "ooxml-dml/dml-tables"]
 # Metafile vector renderer for `image/x-emf` (MS-EMF) and `image/x-wmf` (MS-WMF)
 # picture parts. OFF by default and HAND-ROLLED (no new deps — the DIB decode is
 # a byte loop and the RGBA handoff reuses the existing ImageBitmap pipeline), so
@@ -100,10 +99,12 @@ ooxml-xml = { version = "0.1.1-alpha.2", default-features = false }
 # theme's styles they name (`CTStyleMatrix`, dml-themes) and its outer shadow
 # (`effectLst`, dml-effects), so all four are armed here rather than only by
 # `pml`; that grew the docx-only build's DrawingML feature set (re-record
-# `check-wasm-identity.sh`'s baseline across it). The dml-lines and dml-effects
+# `check-wasm-identity.sh`'s baseline across it). So is the text of drawings
+# (dml-text, with the extension lists and the attributes that its types carry), as
+# every build draws charts and their texts. The dml-lines and dml-effects
 # parsers are tolerant (`.parse().ok()`). An element that lacks what it cannot be
 # without, such as a colour without its value, is left out alone.
-ooxml-dml = { version = "0.1.1-alpha.2", default-features = false, features = ["dml-charts", "dml-fills", "dml-colors", "dml-lines", "dml-shapes", "dml-themes", "dml-effects"] }
+ooxml-dml = { version = "0.1.1-alpha.2", default-features = false, features = ["dml-charts", "dml-text", "dml-extensions", "extra-attrs", "dml-fills", "dml-colors", "dml-lines", "dml-shapes", "dml-themes", "dml-effects"] }
 # OMML (Office Math) typed tree — consumed directly by wml/math.rs.
 # ooxml-wml re-exports only `MathZone`; the per-construct enum + structs live
 # here. Resolves via [patch.crates-io] to the same fork rev. Zero size cost when

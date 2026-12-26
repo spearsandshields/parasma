@@ -5298,8 +5298,7 @@ fn bar_tab_paints_vertical_rule_spanning_line_box() {
     };
     let p = RecordingPainter::new();
     let bitmaps = std::collections::HashMap::new();
-    let charts = std::collections::HashMap::new();
-    super::wml::render::render_line(&p, &line, &bitmaps, &charts, false).expect("render_line");
+    super::wml::render::render_line(&p, &line, &bitmaps, &Default::default(), false).expect("render_line");
     let cmds = p.cmds();
     // bdr_top = baseline - lh + 0.15*lh = 120 - 20 + 3 = 103; bottom = 123.
     let has_move = cmds.iter().any(|c| matches!(c, DrawCmd::MoveTo { x, y } if (*x - 240.0).abs() < 1e-9 && (*y - 103.0).abs() < 1e-9));

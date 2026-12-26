@@ -638,7 +638,7 @@ fn dispatch_records_one_image_op_for_active_emf_rel() {
     super::set_active(&HashMap::from([("rIdE".to_string(), named("rIdE"))]));
 
     let rec = RecordingPainter::default();
-    crate::wml::render::render_line(&rec, &image_line("rIdE"), &HashMap::new(), &HashMap::new(), false)
+    crate::wml::render::render_line(&rec, &image_line("rIdE"), &HashMap::new(), &Default::default(), false)
         .unwrap();
     let ops = rec.ops();
 
@@ -668,7 +668,7 @@ fn dispatch_records_one_image_op_for_active_emf_rel() {
     // Fallback chain intact: a rel NOT in the active registry records a plain
     // DrawImage with the bare rel.
     let rec2 = RecordingPainter::default();
-    crate::wml::render::render_line(&rec2, &image_line("rIdX"), &HashMap::new(), &HashMap::new(), false)
+    crate::wml::render::render_line(&rec2, &image_line("rIdX"), &HashMap::new(), &Default::default(), false)
         .unwrap();
     let ops2 = rec2.ops();
     assert!(
@@ -688,7 +688,7 @@ fn anchored_image_dispatches_active_emf_rel() {
     super::set_active(&HashMap::from([("rIdA".to_string(), named("rIdA"))]));
 
     let rec = RecordingPainter::default();
-    crate::wml::render::paint_picture(&rec, "rIdA", (10.0, 20.0, 80.0, 40.0), None, &HashMap::new()).unwrap();
+    crate::wml::render::paint_picture(&rec, "rIdA", (10.0, 20.0, 80.0, 40.0), None, &Default::default()).unwrap();
     let ops = rec.ops();
     assert!(
         ops.iter().any(|o| matches!(o, Op::DrawImage(k, x, y, w, h)
@@ -714,7 +714,7 @@ fn a_cropped_emf_picture_asks_for_its_whole_footprint() {
     };
 
     let rec = RecordingPainter::default();
-    crate::wml::render::paint_picture(&rec, "rIdC", (10.0, 20.0, 80.0, 40.0), Some(&style), &HashMap::new()).unwrap();
+    crate::wml::render::paint_picture(&rec, "rIdC", (10.0, 20.0, 80.0, 40.0), Some(&style), &Default::default()).unwrap();
     let draws: Vec<Op> = rec.ops().into_iter().filter(|o| matches!(o, Op::DrawImage(..) | Op::DrawImageCrop(..))).collect();
     assert_eq!(draws, [Op::DrawImageCrop("emf-pic:rIdC".into(), [0.25, 0.0, 0.5, 0.5], [10.0, 20.0, 80.0, 40.0])]);
     assert_eq!(super::take_requests(), vec![("emf-pic:rIdC".to_string(), 160.0, 80.0)]);

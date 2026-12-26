@@ -1,7 +1,6 @@
 //! Numbers in cells that are too narrow for them (§18.8.30, §18.8.31), on the
 //! grid and on paper.
 
-use std::collections::HashMap;
 
 use crate::engine::displaylist::{DrawCmd, RecordingPainter};
 use crate::engine::fonts::{FaceCache, FontCache};
@@ -198,7 +197,7 @@ fn zoom_does_not_change_a_number() {
     let (r, fc) = (sheet(55.0, &[MONEY], &cells, ""), fonts());
     for zoom in [0.25, 0.9, 1.0, 1.37, 8.0] {
         let rec = RecordingPainter::new();
-        r.paint_grid_into(&rec, 0, 0.0, 0.0, 1200.0, 600.0, zoom, &fc, &HashMap::new(), None, None, None).expect("grid");
+        r.paint_grid_into(&rec, 0, 0.0, 0.0, 1200.0, 600.0, zoom, &fc, &Default::default(), None, None, None).expect("grid");
         let texts: Vec<_> = rec.take().into_iter().filter_map(|c| if let DrawCmd::FillText { text, .. } = c { Some(text) } else { None }).collect();
         assert!(texts.contains(&"0.33333".to_string()) && texts.contains(&"#######".to_string()), "{texts:?}");
     }

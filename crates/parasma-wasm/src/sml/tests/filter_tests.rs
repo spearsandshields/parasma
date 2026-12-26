@@ -42,7 +42,7 @@ fn drawn(cmds: &[DrawCmd], corner: (f64, f64)) -> Vec<Button> {
 
 fn grid_of(r: &SmlRenderer, scroll: (f64, f64)) -> Vec<DrawCmd> {
     let rec = RecordingPainter::new();
-    r.paint_grid_into(&rec, 0, scroll.0, scroll.1, 1200.0, 600.0, 1.0, &calibri_font_cache(), &HashMap::new(), None, None, None).expect("grid");
+    r.paint_grid_into(&rec, 0, scroll.0, scroll.1, 1200.0, 600.0, 1.0, &calibri_font_cache(), &Default::default(), None, None, None).expect("grid");
     rec.take()
 }
 
@@ -137,7 +137,7 @@ fn buttons_are_on_the_grid_alone_and_over_the_text() {
     let paper = |r: &SmlRenderer| {
         let rec = RecordingPainter::new();
         let page = &r.paginate_all(&fc)[0];
-        render::paint_sheet_page(&rec, page, 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &HashMap::new(), None).expect("paper");
+        render::paint_sheet_page(&rec, page, 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &Default::default(), None).expect("paper");
         rec.take()
     };
     assert_eq!(paper(&with), paper(&without));

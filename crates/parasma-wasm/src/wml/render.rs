@@ -22,11 +22,11 @@ use web_sys::ImageBitmap;
 use ooxml_wml::ext::StyleContext;
 use ooxml_wml::types::CTTxbxContent;
 
-use crate::chart;
+use crate::chart::ChartPaint;
 use crate::engine::border::{stroke_styled, wave_span, EdgeSide};
 use crate::engine::fonts::{resolve_font_with_fallbacks, FaceCache, FontCache, ShapedRun, ThemeFonts, DEFAULT_FONT_FAMILY};
 use crate::engine::geom::Insets;
-use crate::engine::images::{draw_picture, PartBytes, PictureStyle};
+use crate::engine::images::{draw_picture, PictureStyle};
 use crate::engine::shape::Painted;
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::paint::{
@@ -222,16 +222,11 @@ pub(crate) fn paint_picture(
     key: &str,
     frame: Xywh,
     style: Option<&PictureStyle>,
-    charts: &HashMap<String, PartBytes>,
+    charts: &ChartPaint,
 ) -> Result<(), JsValue> {
     // A chart is not a `pic:pic`: it draws itself, and its style holds only
     // how the groups that hold it turn it.
-    let (x, y, w, h) = frame;
-    let drawn = match charts.get(key) {
-        Some(xml) => Transform::of_style(style).paint(p, frame, || Ok(chart::render_chart(xml, p, x, y, w, h)))?,
-        None => false,
-    };
-    if drawn {
+    if Transform::of_style(style).paint(p, frame, || Ok(charts.paint(p, key, frame)))? {
         return Ok(());
     }
     draw_picture(p, key, frame, style)
@@ -574,7 +569,7 @@ pub(crate) fn render_text_box(
     p: &dyn Painter,
     tb: &PositionedTextBox,
     bitmaps: &HashMap<String, ImageBitmap>,
-    charts: &HashMap<String, PartBytes>,
+    charts: &ChartPaint,
     ul_trail_space: bool,
 ) -> Result<(), JsValue> {
     let frame = (tb.x, tb.y, tb.width_px, tb.height_px);
@@ -638,7 +633,7 @@ fn paint_box_floats(
     tb: &PositionedTextBox,
     behind: bool,
     bitmaps: &HashMap<String, ImageBitmap>,
-    charts: &HashMap<String, PartBytes>,
+    charts: &ChartPaint,
     ul_trail_space: bool,
 ) -> Result<(), JsValue> {
     for ai in tb.floats.images.iter().filter(|ai| ai.behind_text == behind) {
@@ -651,7 +646,7 @@ fn paint_box_floats(
 }
 
 /// Paint a picture `tb` holds, box-local, moved onto the page with the box.
-fn paint_held_picture(p: &dyn Painter, tb: &PositionedTextBox, ai: &AnchoredImageLayout, charts: &HashMap<String, PartBytes>) -> Result<(), JsValue> {
+fn paint_held_picture(p: &dyn Painter, tb: &PositionedTextBox, ai: &AnchoredImageLayout, charts: &ChartPaint) -> Result<(), JsValue> {
     let (x, y, w, h) = ai.frame();
     paint_picture(p, &ai.rel_id, (tb.x + x, tb.y + y, w, h), ai.style.as_deref(), charts)
 }
@@ -662,7 +657,7 @@ fn paint_held_box(
     tb: &PositionedTextBox,
     inner: &PositionedTextBox,
     bitmaps: &HashMap<String, ImageBitmap>,
-    charts: &HashMap<String, PartBytes>,
+    charts: &ChartPaint,
     ul_trail_space: bool,
 ) -> Result<(), JsValue> {
     let moved = PositionedTextBox { x: tb.x + inner.x, y: tb.y + inner.y, ..inner.clone() };
@@ -746,7 +741,7 @@ pub(crate) fn render_table_row(
     p: &dyn Painter,
     row: &PagedTableRow,
     bitmaps: &HashMap<String, ImageBitmap>,
-    charts: &HashMap<String, PartBytes>,
+    charts: &ChartPaint,
     ul_trail_space: bool,
 ) -> Result<(), JsValue> {
     let hosts = || row.cells.iter().filter(|c| !c.nested.is_empty());
@@ -771,7 +766,7 @@ pub(crate) fn render_line(
     p: &dyn Painter,
     line: &PagedLine,
     bitmaps: &HashMap<String, ImageBitmap>,
-    charts: &HashMap<String, PartBytes>,
+    charts: &ChartPaint,
     ul_trail_space: bool,
 ) -> Result<(), JsValue> {
     shade_line(p, line);
@@ -791,7 +786,7 @@ pub(crate) fn draw_line(
     p: &dyn Painter,
     line: &PagedLine,
     bitmaps: &HashMap<String, ImageBitmap>,
-    charts: &HashMap<String, PartBytes>,
+    charts: &ChartPaint,
     ul_trail_space: bool,
 ) -> Result<(), JsValue> {
     let bdr_top = line.top();
@@ -1366,7 +1361,7 @@ mod tests {
         let effects = ooxml_dml::types::EGEffectProperties::EffectLst(Box::new(list));
         tb.frame.paint.effects = crate::engine::effect::Effects::of(&effects, &|_| None, Default::default());
         let rec = RecordingPainter::new();
-        render_text_box(&rec, &tb, &HashMap::new(), &HashMap::new(), false).expect("the box paints");
+        render_text_box(&rec, &tb, &HashMap::new(), &Default::default(), false).expect("the box paints");
         let cmds = rec.take();
         let is_outline = |cmd: &&DrawCmd| matches!(cmd, DrawCmd::StrokeRect { .. });
         assert_eq!(objects_with_effects(&cmds)[0].1.iter().filter(is_outline).count(), 1);
@@ -1390,13 +1385,13 @@ mod tests {
         ] {
             let rec = RecordingPainter::new();
             let tb = text_box(fill, border, Some(shadow.clone()));
-            render_text_box(&rec, &tb, &HashMap::new(), &HashMap::new(), false).expect("the box paints");
+            render_text_box(&rec, &tb, &HashMap::new(), &Default::default(), false).expect("the box paints");
             let cmds = rec.take();
             assert_eq!(shadowed_draws(&cmds), [(cast.clone(), &want)], "{what}: {cmds:?}");
         }
         // A box with neither casts nothing: there is no body to cast it.
         let rec = RecordingPainter::new();
-        render_text_box(&rec, &text_box(None, None, Some(shadow)), &HashMap::new(), &HashMap::new(), false).expect("the box paints");
+        render_text_box(&rec, &text_box(None, None, Some(shadow)), &HashMap::new(), &Default::default(), false).expect("the box paints");
         let cmds = rec.take();
         assert_eq!(shadowed_draws(&cmds), [], "nothing drawn casts it: {cmds:?}");
     }

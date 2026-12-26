@@ -353,7 +353,7 @@ fn a_merged_region_slants_as_one_cell() {
     let on_grid = Shown { cmds: paint_ops(&r, &fc, 0.0, 700.0, 1200.0, 600.0, None), corner: (corner.0, corner.1 - 700.0) };
     let on_paper = |number: usize| {
         let rec = RecordingPainter::new();
-        render::paint_sheet_page(&rec, &pages[number], 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &HashMap::new(), None).expect("paper");
+        render::paint_sheet_page(&rec, &pages[number], 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &Default::default(), None).expect("paper");
         Shown { cmds: rec.take(), corner }
     };
     for (view, foot, name) in [(on_grid, 1200.0, "the grid"), (on_paper(0), 800.0, "the first page"), (on_paper(1), 400.0, "the second page")] {

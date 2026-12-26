@@ -59,7 +59,7 @@ fn page(r: &SmlRenderer, number: usize) -> Drawn {
     let fc = calibri_font_cache();
     let page = &r.paginate_all(&fc)[number];
     let paper = RecordingPainter::new();
-    render::paint_sheet_page(&paper, page, 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &HashMap::new(), None)
+    render::paint_sheet_page(&paper, page, 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &Default::default(), None)
         .expect("paper");
     drawn(paper.take(), grid::gutter_dims(page))
 }
@@ -68,7 +68,7 @@ fn page(r: &SmlRenderer, number: usize) -> Drawn {
 fn grid_from(r: &SmlRenderer, row: u32, rows: u32) -> Drawn {
     let rec = RecordingPainter::new();
     let y = f64::from(row) * CELL.1;
-    r.paint_grid_into(&rec, 0, 0.0, y, 1200.0, 600.0, 1.0, &calibri_font_cache(), &HashMap::new(), None, None, None)
+    r.paint_grid_into(&rec, 0, 0.0, y, 1200.0, 600.0, 1.0, &calibri_font_cache(), &Default::default(), None, None, None)
         .expect("grid");
     drawn(rec.take(), (grid::row_gutter_width_for_max_row(rows), grid::COL_GUTTER_H))
 }
@@ -208,7 +208,7 @@ fn a_long_text_ends_at_a_merged_region_in_each_of_its_rows() {
     ));
     let fc = calibri_font_cache();
     let rec = RecordingPainter::new();
-    r.paint_grid_into(&rec, 0, 0.0, 0.0, 1200.0, 600.0, 1.0, &fc, &HashMap::new(), None, None, None).expect("grid");
+    r.paint_grid_into(&rec, 0, 0.0, 0.0, 1200.0, 600.0, 1.0, &fc, &Default::default(), None, None, None).expect("grid");
     let cuts: Vec<f64> = rec
         .take()
         .into_iter()

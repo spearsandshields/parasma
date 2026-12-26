@@ -28,7 +28,7 @@ mod text_tests;
 use std::io::{Cursor, Write};
 
 use super::{shape, PmlRenderer};
-use crate::engine::images::PartBytes;
+use crate::chart::Charts;
 use crate::engine::shape::{ShapeFill, Spread};
 use crate::engine::text_body;
 use crate::engine::units::emu_to_px;
@@ -698,7 +698,7 @@ fn fills_colors_shape_outline_resolves() {
 fn fills_colors_title_is_center_aligned() {
     // The title paragraph has pPr@algn="ctr".
     use crate::engine::fonts::FontCache;
-    use crate::pml::text_body::ParaAlign;
+    use crate::engine::text_body::ParaAlign;
     let renderer = PmlRenderer::from_pptx(fills_colors_pptx()).expect("fills-colors pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let title_para = pages[0]
@@ -715,7 +715,7 @@ fn fills_colors_body_bullets_and_alignment() {
     // Body line one: char bullet, left-aligned. Line two: char bullet, right-
     // aligned, red run colour.
     use crate::engine::fonts::FontCache;
-    use crate::pml::text_body::ParaAlign;
+    use crate::engine::text_body::ParaAlign;
     let renderer = PmlRenderer::from_pptx(fills_colors_pptx()).expect("fills-colors pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let body = pages[0]
@@ -825,13 +825,12 @@ fn slide_cmds(deck: Vec<u8>) -> Vec<crate::engine::displaylist::DrawCmd> {
     use crate::engine::displaylist::RecordingPainter;
     use crate::engine::fonts::FontCache;
     use std::cell::RefCell;
-    use std::collections::HashMap;
     let renderer = PmlRenderer::from_pptx(deck).expect("pptx loads");
     let fc = FontCache::new();
     let pages = RefCell::new(renderer.build_pages_for_test(&fc));
     let rec = RecordingPainter::new();
     renderer
-        .render_page_clipped(0, &pages, &fc, &RefCell::new(HashMap::new()), &rec, None, None, None, None)
+        .render_page_clipped(0, &pages, &fc, &Default::default(), &rec, None, None, None, None)
         .expect("the slide paints");
     rec.take()
 }
@@ -1124,14 +1123,13 @@ fn slide_rects(
     use crate::engine::displaylist::{corners_of_each_rect, DrawCmd, RecordingPainter};
     use crate::engine::fonts::FontCache;
     use std::cell::RefCell;
-    use std::collections::HashMap;
     let renderer = PmlRenderer::from_pptx(deck).expect("pptx loads");
     let fc = FontCache::new();
     let pages = RefCell::new(renderer.build_pages_for_test(&fc));
     let rec = RecordingPainter::new();
     let object = (0, "pml::0::rId2".to_owned());
     renderer
-        .render_page_clipped(0, &pages, &fc, &RefCell::new(HashMap::new()), &rec, clip, None, None, selected.then_some(&object))
+        .render_page_clipped(0, &pages, &fc, &Default::default(), &rec, clip, None, None, selected.then_some(&object))
         .expect("the slide paints");
     let cmds = rec.take();
     corners_of_each_rect(&cmds)
@@ -1531,7 +1529,6 @@ fn a_window_over_a_turned_shape_draws_it() {
     use crate::engine::displaylist::{DrawCmd, RecordingPainter};
     use crate::engine::fonts::FontCache;
     use std::cell::RefCell;
-    use std::collections::HashMap;
     let (x, y, w, _) = shape_frame();
     let window = crate::cull::Rect { x0: x + w / 2.0 - 5.0, y0: y - 60.0, x1: x + w / 2.0 + 5.0, y1: y - 50.0 };
     let drawn = |xfrm: &str| {
@@ -1540,7 +1537,7 @@ fn a_window_over_a_turned_shape_draws_it() {
         let pages = RefCell::new(renderer.build_pages_for_test(&fc));
         let rec = RecordingPainter::new();
         renderer
-            .render_page_clipped(0, &pages, &fc, &RefCell::new(HashMap::new()), &rec, Some(&window), None, None, None)
+            .render_page_clipped(0, &pages, &fc, &Default::default(), &rec, Some(&window), None, None, None)
             .expect("the slide paints");
         rec.take().iter().any(|c| matches!(c, DrawCmd::Fill))
     };
@@ -1591,7 +1588,6 @@ fn a_selection_in_a_turned_shape_is_highlighted_turned() {
     use crate::engine::fonts::FontCache;
     use crate::pml::select::{selection_rects, PmlSelection, PmlTarget};
     use std::cell::RefCell;
-    use std::collections::HashMap;
     let fc = FontCache::new();
     let sel = PmlSelection { slide: 0, target: PmlTarget::Shape(0), start_para: 0, start_byte: 1, end_para: 0, end_byte: 5 };
     let render = |xfrm: &str| {
@@ -1599,7 +1595,7 @@ fn a_selection_in_a_turned_shape_is_highlighted_turned() {
         let pages = RefCell::new(renderer.build_pages_for_test(&fc));
         let rec = RecordingPainter::new();
         renderer
-            .render_page_clipped(0, &pages, &fc, &RefCell::new(HashMap::new()), &rec, None, None, Some(&sel), None)
+            .render_page_clipped(0, &pages, &fc, &Default::default(), &rec, None, None, Some(&sel), None)
             .expect("the slide paints");
         let reported = selection_rects(&pages.borrow()[0], &sel, &fc);
         (rec.take(), reported)
@@ -1923,7 +1919,6 @@ fn a_selection_in_a_turned_group_is_highlighted_where_its_text_lands() {
     use crate::engine::fonts::FontCache;
     use crate::pml::select::{selection_rects, PmlSelection, PmlTarget};
     use std::cell::RefCell;
-    use std::collections::HashMap;
     let fc = FontCache::new();
     let sel = PmlSelection { slide: 0, target: PmlTarget::Shape(0), start_para: 0, start_byte: 1, end_para: 0, end_byte: 5 };
     let render = |attrs: &str| {
@@ -1931,7 +1926,7 @@ fn a_selection_in_a_turned_group_is_highlighted_where_its_text_lands() {
         let pages = RefCell::new(renderer.build_pages_for_test(&fc));
         let rec = RecordingPainter::new();
         renderer
-            .render_page_clipped(0, &pages, &fc, &RefCell::new(HashMap::new()), &rec, None, None, Some(&sel), None)
+            .render_page_clipped(0, &pages, &fc, &Default::default(), &rec, None, None, Some(&sel), None)
             .expect("the slide paints");
         let reported = selection_rects(&pages.borrow()[0], &sel, &fc);
         (rec.take(), reported)
@@ -1959,7 +1954,6 @@ fn a_window_over_where_a_turned_group_puts_its_shape_draws_it() {
     use crate::engine::displaylist::{DrawCmd, RecordingPainter};
     use crate::engine::fonts::FontCache;
     use std::cell::RefCell;
-    use std::collections::HashMap;
     // Turned a quarter about (300, 200), CHILD stands on x 290..350, y 20..180.
     let window = crate::cull::Rect { x0: 300.0, y0: 30.0, x1: 340.0, y1: 60.0 };
     let drawn = |attrs: &str| {
@@ -1968,7 +1962,7 @@ fn a_window_over_where_a_turned_group_puts_its_shape_draws_it() {
         let pages = RefCell::new(renderer.build_pages_for_test(&fc));
         let rec = RecordingPainter::new();
         renderer
-            .render_page_clipped(0, &pages, &fc, &RefCell::new(HashMap::new()), &rec, Some(&window), None, None, None)
+            .render_page_clipped(0, &pages, &fc, &Default::default(), &rec, Some(&window), None, None, None)
             .expect("the slide paints");
         rec.take().iter().any(|c| matches!(c, DrawCmd::Fill))
     };
@@ -1987,7 +1981,6 @@ fn an_unturned_group_draws_its_children_as_if_placed_on_the_slide() {
     use crate::engine::fonts::FontCache;
     use crate::pml::select::{hit_test, selection_rects, PmlSelection, PmlTarget};
     use std::cell::RefCell;
-    use std::collections::HashMap;
     let sp = |id: u32, prst: &str, (x, y, w, h): (i64, i64, i64, i64), text: &str| {
         format!(
             r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="S{id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></a:xfrm><a:prstGeom prst="{prst}"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="00AA00"/></a:solidFill><a:ln w="12700"><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:ln></p:spPr><p:txBody><a:bodyPr anchor="ctr"/><a:p><a:r><a:rPr lang="en-US" sz="1200"/><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>"#
@@ -2012,7 +2005,7 @@ fn an_unturned_group_draws_its_children_as_if_placed_on_the_slide() {
         let paint = |sel: Option<&PmlSelection>| {
             let rec = RecordingPainter::new();
             renderer
-                .render_page_clipped(0, &pages, &fc, &RefCell::new(HashMap::new()), &rec, None, None, sel, None)
+                .render_page_clipped(0, &pages, &fc, &Default::default(), &rec, None, None, sel, None)
                 .expect("the slide paints");
             rec.take()
         };
@@ -3026,7 +3019,7 @@ fn autonum_bullets_number_restart_and_start_at() {
 
 // A minimal `c:chartSpace` bar chart part (§21.2): one series ("Sales") over
 // three categories with three numeric values. Same schema WML/SML render, so the
-// shared `crate::chart::render_chart` parses it AS-IS.
+// shared `crate::chart` parses it AS-IS.
 const CHART_PART: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <c:chart>
@@ -4115,14 +4108,13 @@ fn render_page_clipped_records_style_opcodes_for_worker_replay() {
     use crate::engine::displaylist::{DrawCmd, RecordingPainter};
     use crate::engine::fonts::FontCache;
     use std::cell::RefCell;
-    use std::collections::HashMap;
     let renderer = PmlRenderer::from_pptx(connectors_pptx()).expect("connector pptx must load");
     let fc = FontCache::new();
     let pml_pages = RefCell::new(renderer.build_pages_for_test(&fc));
-    let chart_xml: RefCell<HashMap<String, PartBytes>> = RefCell::new(HashMap::new());
+    let charts = RefCell::<Charts>::default();
     let rec = RecordingPainter::new();
     renderer
-        .render_page_clipped(0, &pml_pages, &fc, &chart_xml, &rec, None, None, None, None)
+        .render_page_clipped(0, &pml_pages, &fc, &charts, &rec, None, None, None, None)
         .expect("PML slide records through the RecordingPainter");
     let list = rec.take();
     assert!(!list.is_empty(), "the slide must record draw commands off-thread");
@@ -4311,7 +4303,7 @@ fn anchor_pptx() -> Vec<u8> {
 #[test]
 fn shape_text_honors_bodypr_vertical_anchor() {
     use crate::engine::fonts::FontCache;
-    use crate::pml::text_body::VAnchor;
+    use crate::engine::text_body::VAnchor;
     let renderer = PmlRenderer::from_pptx(anchor_pptx()).expect("anchor pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let find = |t: &str| {
@@ -4637,14 +4629,13 @@ fn slide_paint_stream_golden_shaped_text() {
     use crate::engine::displaylist::{DrawCmd, RecordingPainter};
     use crate::ops_golden::assert_ops_golden;
     use std::cell::RefCell;
-    use std::collections::HashMap;
     let renderer = PmlRenderer::from_pptx(ops_text_pptx()).expect("ops-text pptx must load");
     let fc = calibri_font_cache();
     let pml_pages = RefCell::new(renderer.build_pages_for_test(&fc));
-    let chart_xml: RefCell<HashMap<String, PartBytes>> = RefCell::new(HashMap::new());
+    let charts = RefCell::<Charts>::default();
     let rec = RecordingPainter::new();
     renderer
-        .render_page_clipped(0, &pml_pages, &fc, &chart_xml, &rec, None, None, None, None)
+        .render_page_clipped(0, &pml_pages, &fc, &charts, &rec, None, None, None, None)
         .expect("PML slide records through the RecordingPainter");
     let list = rec.take();
     // Guard the guard: a golden over an EMPTY stream is the vacuous-pin shape

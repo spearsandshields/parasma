@@ -47,17 +47,18 @@ pub(crate) mod tests;
 
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use wasm_bindgen::JsValue;
 
+use crate::chart::{ChartPaint, Charts};
 use crate::engine::effect;
 use crate::engine::fonts::FontCache;
 use crate::engine::geom::{outside, trace_path};
 use crate::engine::images::{draw_picture, ImageBytes, PartBytes, PictureStyle};
 use crate::engine::paint::Painter;
 use crate::engine::shape::{set_shape_fill_style, stroke_dashed, stroke_edge, ShapeFill, ShapePaint, AT_SHAPE};
-use crate::engine::text_body;
+use crate::engine::text_body::BodyTheme;
 use crate::engine::text_lines::{count_places, lay, paint_text, BodyHighlight};
 use crate::engine::transform::{grown, Xywh};
 use crate::engine::units::emu_to_px;
@@ -115,8 +116,7 @@ impl PmlRenderer {
 
     /// The raw chart part XML collected at load, by the keys of the charts
     /// ([`shape::chart_key`]). The Viewer drains these into its
-    /// shared `chart_xml` map so `render_page_clipped` can feed the bytes to the shared
-    /// `crate::chart::render_chart`. Returns owned pairs (the renderer keeps none).
+    /// shared [`Charts`], which paint them. Returns owned pairs (the renderer keeps none).
     pub(crate) fn take_charts(&mut self) -> Vec<(String, PartBytes)> {
         std::mem::take(&mut self.chart_xml)
     }
@@ -220,14 +220,9 @@ impl PmlRenderer {
         Ok(count)
     }
 
-    /// The theme of `slide` as a chart scheme lookup (`chart::with_scheme`),
-    /// text and background names through its colour mapping.
-    pub(crate) fn chart_scheme(&self, slide: usize) -> impl Fn(&str) -> Option<String> + '_ {
-        let theme = self.slides.get(slide).map(|slide| &*slide.theme);
-        move |name| {
-            let v = name.parse::<ooxml_dml::types::STSchemeColorVal>().ok()?;
-            text_body::resolve_scheme_color(&v, theme?)
-        }
+    /// The theme of the slide `slide`, as its charts use it.
+    pub(crate) fn theme_of(&self, slide: usize) -> Option<&BodyTheme> {
+        self.slides.get(slide).map(|slide| &*slide.theme)
     }
 
     /// Paint slide page `idx`: its background, what its template draws on it, then its objects
@@ -240,7 +235,7 @@ impl PmlRenderer {
         idx: usize,
         pml_pages: &RefCell<Vec<SlidePage>>,
         font_cache: &FontCache,
-        chart_xml: &RefCell<HashMap<String, PartBytes>>,
+        charts: &RefCell<Charts>,
         p: &dyn Painter,
         clip: Option<&crate::cull::Rect>,
         search: Option<&BodyHighlight>,
@@ -287,7 +282,7 @@ impl PmlRenderer {
 
         // Each object over those before it. A search numbers its matches in the same order
         // (`search_pml_slide`), those of what lies outside the window among them.
-        let paint = ObjectPaint { p, clip, fonts: font_cache, charts: &chart_xml.borrow(), search, slide: idx, is_artwork: false };
+        let paint = ObjectPaint { p, clip, fonts: font_cache, charts: &charts.borrow(), search, slide: idx, is_artwork: false };
         self.paint_artwork(&ObjectPaint { search: None, is_artwork: true, ..paint })?;
         let mut matched_so_far = 0;
         for object in &page.objects {
@@ -394,11 +389,11 @@ impl PmlRenderer {
             // The part of a chart is the same in all formats (§21.2). One that cannot be
             // read, or has no series, draws nothing.
             SlideObject::Chart(chart) => {
-                let part = charts.get(&chart.chart_key).filter(|_| shows(chart.transform.bounds(chart.frame())));
-                if let Some(part) = part {
+                let theme = self.theme_of(slide);
+                if let Some(theme) = theme.filter(|_| shows(chart.transform.bounds(chart.frame()))) {
+                    let with = ChartPaint { charts, fonts, theme, on_slide: true };
                     let _ = chart.transform.paint(p, || {
-                        let (x, y, w, h) = chart.frame();
-                        crate::chart::with_scheme(self.chart_scheme(slide), || crate::chart::render_chart(part, p, x, y, w, h));
+                        with.paint(p, &chart.chart_key, chart.frame());
                         Ok(())
                     });
                 }
@@ -414,7 +409,7 @@ struct ObjectPaint<'a> {
     p: &'a dyn Painter,
     clip: Option<&'a crate::cull::Rect>,
     fonts: &'a FontCache,
-    charts: &'a HashMap<String, PartBytes>,
+    charts: &'a Charts,
     search: Option<&'a BodyHighlight<'a>>,
     slide: usize,
     /// Whether the objects are those of the template.

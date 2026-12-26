@@ -8,7 +8,6 @@
 //! and paper share them all. [`super::shape_text`] has the text of the shapes.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use ooxml_dml::types::{STSchemeColorVal, ShapeStyle};
@@ -19,10 +18,11 @@ use wasm_bindgen::JsValue;
 use super::controls::Control;
 use super::model::{MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
 use super::render::SearchHighlight;
-use super::shape_text::{text_theme, Holder, LaidText, ShapeText};
+use super::shape_text::{Holder, LaidText, ShapeText};
+use crate::chart::ChartPaint;
 use crate::cull::Rect;
 use crate::engine::fonts::{parse_theme_fonts, FontCache, ThemeFonts};
-use crate::engine::images::{draw_picture, PartBytes, PictureStyle};
+use crate::engine::images::{draw_picture, PictureStyle};
 use crate::engine::paint::Painter;
 use crate::engine::raw_shape::{child_space, emu_pair, group_fill, key_picture, member_click, member_is_hidden, pic_style, scheme_hex, shape_props, xfrm_of};
 use crate::engine::raw_xml::{child, elements, raw_attr, understood, xml_local_name};
@@ -168,15 +168,15 @@ impl SheetObject {
 pub(crate) struct Common {
     theme: ThemeFonts,
     /// The same theme as a text uses it.
-    text_theme: BodyTheme,
+    text_theme: Rc<BodyTheme>,
     /// Those whose text is laid out, and how many letters they have.
     laid: RefCell<(Vec<Weak<PlacedShape>>, usize)>,
 }
 
 impl Common {
-    /// For a workbook with the theme part `theme`.
-    pub(crate) fn new(theme: &str) -> Rc<Self> {
-        Rc::new(Common { theme: parse_theme_fonts(theme, None), text_theme: text_theme(theme), laid: RefCell::default() })
+    /// For a workbook with the theme part `theme`, which `text_theme` is as well.
+    pub(crate) fn new(theme: &str, text_theme: &Rc<BodyTheme>) -> Rc<Self> {
+        Rc::new(Common { theme: parse_theme_fonts(theme, None), text_theme: text_theme.clone(), laid: RefCell::default() })
     }
 
     /// Count the `letters` of `shape`, whose text is laid out now. If they are too many
@@ -701,9 +701,8 @@ pub(crate) fn link_at(objects: &[PageObject], (x, y): (f64, f64), fonts: &FontCa
 }
 
 impl Shown<'_> {
-    /// Draw it on a sheet whose content begins at `origin`. `charts` has the parts of the
-    /// charts by their keys.
-    pub(crate) fn paint(&self, p: &dyn Painter, origin: (f64, f64), charts: &HashMap<String, PartBytes>) -> Result<(), JsValue> {
+    /// Draw it on a sheet whose content begins at `origin`.
+    pub(crate) fn paint(&self, p: &dyn Painter, origin: (f64, f64), charts: &ChartPaint) -> Result<(), JsValue> {
         let (x, y, w, h) = self.object.frame;
         let at = (origin.0 + x, origin.1 + y, w, h);
         match &self.object.what {
@@ -711,9 +710,7 @@ impl Shown<'_> {
             // It paints its own ground, white if it says nothing else, so that the grid
             // does not show through.
             Placed::Chart(key) => {
-                if let Some(xml) = charts.get(key) {
-                    crate::chart::render_chart(xml, p, at.0, at.1, w, h);
-                }
+                charts.paint(p, key, at);
                 Ok(())
             }
             Placed::Shape(shape) => {

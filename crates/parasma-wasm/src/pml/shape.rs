@@ -80,10 +80,10 @@ of_kind!(shapes: Shape SlideShape  pictures: Picture SlidePicture  connectors: L
 
 /// One positioned chart on a slide: the frame box (px) plus the slide-namespaced
 /// chart-XML key ([`chart_key`]) the renderer stored the raw
-/// chart part bytes under. The paint looks the bytes up and calls
-/// `crate::chart::render_chart` at this box (the chart part is the standard DML
+/// chart part bytes under. The paint draws the chart of that key in this
+/// box (the chart part is the standard DML
 /// `c:chartSpace`, format-agnostic — §21.2). A chart whose frame omits a box
-/// draws at (0,0)-origin sized 0 → render_chart no-ops on a zero rect.
+/// has one without a size at (0,0), in which nothing shows.
 #[derive(Debug, Clone)]
 pub(crate) struct SlideChart {
     pub x: f64,

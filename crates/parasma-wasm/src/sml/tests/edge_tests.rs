@@ -218,7 +218,7 @@ fn grid_of(r: &SmlRenderer) -> Vec<DrawCmd> {
 
 fn grid_at(r: &SmlRenderer, zoom: f64) -> Vec<DrawCmd> {
     let list = RecordingPainter::new();
-    r.paint_grid_into(&list, 0, 0.0, 0.0, 1200.0, 600.0, zoom, &calibri_font_cache(), &HashMap::new(), None, None, None).expect("grid");
+    r.paint_grid_into(&list, 0, 0.0, 0.0, 1200.0, 600.0, zoom, &calibri_font_cache(), &Default::default(), None, None, None).expect("grid");
     list.take()
 }
 
@@ -301,7 +301,7 @@ fn diagonals_go_from_corner_to_corner_of_a_cell_or_a_region() {
     let corner = (grid::row_gutter_width_for_max_row(6), grid::COL_GUTTER_H);
     let paper = RecordingPainter::new();
     let fc = calibri_font_cache();
-    render::paint_sheet_page(&paper, &r.paginate_all(&fc)[0], 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &HashMap::new(), None).expect("paper");
+    render::paint_sheet_page(&paper, &r.paginate_all(&fc)[0], 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &Default::default(), None).expect("paper");
     for cmds in [grid_of(&r), paper.take()] {
         let round = |v: f64| (v * 10.0).round() / 10.0;
         let shown: Vec<_> = slants(&cmds).iter().map(|(a, b)| [a.0 - corner.0, a.1 - corner.1, b.0 - corner.0, b.1 - corner.1].map(round)).collect();
@@ -332,7 +332,7 @@ fn paper_has_the_lines_of_the_grid() {
     let r = sheet(&borders, &(cells(&[(1, 1, 1), (1, 2, 2), (2, 1, 3), (2, 2, 4), (4, 1, 2), (4, 2, 2)]) + r#"<mergeCells><mergeCell ref="A4:B5"/></mergeCells>"#));
     let fc = calibri_font_cache();
     let paper = RecordingPainter::new();
-    render::paint_sheet_page(&paper, &r.paginate_all(&fc)[0], 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &HashMap::new(), None).expect("paper");
+    render::paint_sheet_page(&paper, &r.paginate_all(&fc)[0], 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &Default::default(), None).expect("paper");
     let (on_grid, on_paper) = (filled(grid_of(&r), 1.0), filled(paper.take(), 1.0));
     let corner = (grid::row_gutter_width_for_max_row(5) + 1.0, grid::COL_GUTTER_H + 1.0);
     for at in (0..120).flat_map(|dx| (0..94).map(move |dy| (corner.0 + f64::from(dx), corner.1 + f64::from(dy)))) {

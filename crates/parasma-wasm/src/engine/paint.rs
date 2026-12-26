@@ -376,6 +376,9 @@ pub(crate) trait Painter {
     fn line_to(&self, x: f64, y: f64);
     fn rect(&self, x: f64, y: f64, w: f64, h: f64);
     fn arc(&self, x: f64, y: f64, radius: f64, start_angle: f64, end_angle: f64) -> Result<(), JsValue>;
+    // Curve/transform ops: a complete Painter vocabulary, not all of it called on the
+    // live render path (kept for display-list / off-thread parity).
+    #[allow(dead_code)]
     fn arc_with_anticlockwise(
         &self,
         x: f64,
@@ -385,9 +388,7 @@ pub(crate) trait Painter {
         end_angle: f64,
         anticlockwise: bool,
     ) -> Result<(), JsValue>;
-    // Curve/transform ops: a complete Painter vocabulary; not yet called on the
-    // live render path (kept for display-list / off-thread parity).
-    #[allow(clippy::too_many_arguments, dead_code)]
+    #[allow(clippy::too_many_arguments)]
     fn ellipse_with_anticlockwise(
         &self,
         x: f64,

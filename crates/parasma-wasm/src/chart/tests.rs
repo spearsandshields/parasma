@@ -1,8 +1,12 @@
 //! Chart model tests: each builds chart XML inline and checks the model or
 //! the recorded paint.
 
+use super::read::{chart_bool, chart_pct, ChartType, LegendPos, DEFAULT_COLORS, MAX_POINTS};
+use super::scale::Scale;
 use super::*;
-use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+use crate::engine::displaylist::{landed, transform_at_each_cmd, DrawCmd, RecordingPainter};
+use crate::engine::images::MediaParts;
+use crate::engine::shape::ShapeFill;
 
 /// A chart part around `plot` (the chart group(s) and axes) and `chart_tail`
 /// (legend, dispBlanksAs) inside c:chart.
@@ -25,8 +29,30 @@ fn str_cats(names: &[&str]) -> String {
     format!(r#"<c:cat><c:strRef><c:f>S!A1</c:f><c:strCache><c:ptCount val="{}"/>{pts}</c:strCache></c:strRef></c:cat>"#, names.len())
 }
 
-fn model(xml: &[u8]) -> ChartModel {
-    ChartModel::from_chart_space(&parse_chart_space(xml).expect("parses")).expect("a chart")
+fn model(xml: &[u8]) -> Chart {
+    themed(xml, &BodyTheme::default())
+}
+
+fn themed(xml: &[u8], theme: &BodyTheme) -> Chart {
+    Chart::read(&read::parse(xml).expect("parses"), Colors { theme, on_slide: false }).expect("a chart")
+}
+
+/// The colour that fills what looks like `look`.
+fn color(look: &marks::Look) -> &str {
+    match &look.fill {
+        Some(ShapeFill::Solid(color)) => color,
+        _ => "none",
+    }
+}
+
+/// The scale of the values in a chart with room for all of its steps.
+fn scale(chart: &Chart) -> Scale {
+    chart.scale(marks::Rect { x: 0.0, y: 0.0, w: 1e4, h: 1e4 }, false, 10.0, &|_| 0.0).0
+}
+
+/// The label that the values' axis of a chart has at `v`.
+fn value_label(chart: &Chart, v: f64) -> String {
+    chart.val_axis.value_label(v, chart.group.value_format.as_deref(), false, chart.date1904)
 }
 
 const AXES: &str = r#"<c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines/><c:crossAx val="1"/></c:valAx>"#;
@@ -49,8 +75,8 @@ fn value_reading_rules() {
 fn sparse_caches_keep_each_point_at_its_index() {
     let s = ser(0, 0, "", &str_cats(&["Q1", "Q2", "Q3"]), &[(0, "1"), (2, "3")], 3);
     let m = model(&chart_xml(&bar("col", "clustered", &s, ""), ""));
-    assert_eq!(m.series[0].values, vec![Some(1.0), None, Some(3.0)]);
-    assert_eq!(m.categories, vec!["Q1", "Q2", "Q3"]);
+    assert_eq!(m.group.series[0].values, vec![Some(1.0), None, Some(3.0)]);
+    assert_eq!(m.group.categories, vec!["Q1", "Q2", "Q3"]);
 }
 
 /// A point count is a claim, and a series is no longer than a sheet.
@@ -58,8 +84,8 @@ fn sparse_caches_keep_each_point_at_its_index() {
 fn a_claimed_point_count_has_a_limit() {
     let s = ser(0, 0, "", &str_cats(&["Q1"]), &[(0, "1"), (1_400_000, "2")], 1_500_000);
     let m = model(&chart_xml(&bar("col", "clustered", &s, ""), ""));
-    assert_eq!(m.series[0].values.len(), MAX_POINTS);
-    assert_eq!(m.series[0].values.iter().flatten().count(), 1, "a point past the limit is left out");
+    assert_eq!(m.group.series[0].values.len(), MAX_POINTS);
+    assert_eq!(m.group.series[0].values.iter().flatten().count(), 1, "a point past the limit is left out");
 }
 
 /// Names from a literal or "SeriesN", colours by c:idx, plotted by c:order.
@@ -69,9 +95,9 @@ fn series_identity() {
     let a = ser(3, 1, lit, "", &[(0, "1")], 1);
     let b = ser(5, 0, "", "", &[(0, "2")], 1);
     let m = model(&chart_xml(&bar("col", "clustered", &format!("{a}{b}"), ""), ""));
-    assert_eq!(m.series[0].name, "Series6", "order 0 first; no tx is SeriesN from idx");
-    assert_eq!(m.series[1].name, "Literal");
-    assert_eq!(m.series[1].color, DEFAULT_COLORS[3], "colour by idx, not position");
+    assert_eq!(m.group.series[0].name, "Series6", "order 0 first; no tx is SeriesN from idx");
+    assert_eq!(m.group.series[1].name, "Literal");
+    assert_eq!(color(&m.group.series[1].look), DEFAULT_COLORS[3], "colour by idx, not position");
 }
 
 /// Categories given as numbers keep their labels; none at all number 1..N.
@@ -79,9 +105,9 @@ fn series_identity() {
 fn categories_from_numbers_or_none() {
     let years = r#"<c:cat><c:numRef><c:f>S!A1</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="2"/><c:pt idx="0"><c:v>2023</c:v></c:pt><c:pt idx="1"><c:v>2024</c:v></c:pt></c:numCache></c:numRef></c:cat>"#;
     let m = model(&chart_xml(&bar("col", "clustered", &ser(0, 0, "", years, &[(0, "1"), (1, "2")], 2), ""), ""));
-    assert_eq!(m.categories, vec!["2023", "2024"]);
+    assert_eq!(m.group.categories, vec!["2023", "2024"]);
     let m = model(&chart_xml(&bar("col", "clustered", &ser(0, 0, "", "", &[(0, "1"), (1, "2"), (2, "3")], 3), ""), ""));
-    assert_eq!(m.categories, vec!["1", "2", "3"]);
+    assert_eq!(m.group.categories, vec!["1", "2", "3"]);
 }
 
 /// §21.2.2.93: no c:legend, no legend; legendPos and deleted entries.
@@ -93,7 +119,7 @@ fn legend_presence_position_and_deleted_entries() {
     let lg = r#"<c:legend><c:legendPos val="b"/><c:legendEntry><c:idx val="1"/><c:delete val="1"/></c:legendEntry><c:overlay val="0"/></c:legend>"#;
     let m = model(&chart_xml(&bar("col", "clustered", &two, ""), lg));
     assert_eq!(m.legend.as_ref().map(|l| l.pos), Some(LegendPos::Bottom));
-    assert_eq!(m.legend_entries().len(), 1, "the deleted entry is gone");
+    assert_eq!(m.legend_entries().count(), 1, "the deleted entry is gone");
 }
 
 /// gapWidth and overlap are read; a stacked chart overlaps fully.
@@ -101,9 +127,9 @@ fn legend_presence_position_and_deleted_entries() {
 fn bar_gap_and_overlap() {
     let s = ser(0, 0, "", "", &[(0, "1")], 1);
     let m = model(&chart_xml(&bar("col", "clustered", &s, r#"<c:gapWidth val="219"/><c:overlap val="-27"/>"#), ""));
-    assert!((m.gap_width - 2.19).abs() < 1e-9 && (m.overlap + 0.27).abs() < 1e-9);
+    assert!((m.group.gap_width - 2.19).abs() < 1e-9 && (m.group.overlap + 0.27).abs() < 1e-9);
     let m = model(&chart_xml(&bar("col", "stacked", &s, r#"<c:overlap val="0"/>"#), ""));
-    assert_eq!(m.overlap, 1.0);
+    assert_eq!(m.group.overlap, 1.0);
 }
 
 /// Stacked series sit on the ones before; a 100 % stack sums to 1.
@@ -111,16 +137,70 @@ fn bar_gap_and_overlap() {
 fn stacking() {
     let two = format!("{}{}", ser(0, 0, "", "", &[(0, "1")], 1), ser(1, 1, "", "", &[(0, "3")], 1));
     let m = model(&chart_xml(&bar("col", "stacked", &two, ""), ""));
-    assert_eq!(m.plotted(0), vec![Some((0.0, 1.0)), Some((1.0, 4.0))]);
+    assert_eq!(m.group.plotted(0, m.blanks), vec![Some((0.0, 1.0)), Some((1.0, 4.0))]);
     let m = model(&chart_xml(&bar("col", "percentStacked", &two, ""), ""));
-    assert_eq!(m.plotted(0), vec![Some((0.0, 0.25)), Some((0.25, 1.0))]);
+    assert_eq!(m.group.plotted(0, m.blanks), vec![Some((0.0, 0.25)), Some((0.25, 1.0))]);
 }
 
+/// What a chart 400 by 300 px large draws in the font Carlito.
 fn painted(xml: &[u8]) -> Vec<DrawCmd> {
+    painted_with(xml, &BodyTheme::default(), false)
+}
+
+fn painted_with(xml: &[u8], theme: &BodyTheme, on_slide: bool) -> Vec<DrawCmd> {
+    let mut charts = Charts::default();
+    charts.insert("a".to_owned(), part(xml));
     let rec = RecordingPainter::new();
-    assert!(render_chart(xml, &rec, 0.0, 0.0, 400.0, 300.0));
-    let cmds: Vec<DrawCmd> = rec.cmds().to_vec();
-    cmds
+    assert!(ChartPaint { charts: &charts, fonts: &fonts(), theme, on_slide }.paint(&rec, "a", (0.0, 0.0, 400.0, 300.0)));
+    rec.take()
+}
+
+/// `xml` as a part of a package.
+fn part(xml: &[u8]) -> PartBytes {
+    MediaParts::default().part("chart1.xml", "a", &mut || Some(xml.to_vec())).expect("a part")
+}
+
+/// The texts of a chart as they are painted: the words, where the first letter stands on its
+/// baseline, their font and the angle that they turn by, degrees.
+struct Shown {
+    text: String,
+    x: f64,
+    y: f64,
+    font: String,
+    turn: f64,
+}
+
+fn texts(cmds: &[DrawCmd]) -> Vec<Shown> {
+    let mut font = String::new();
+    let mut all: Vec<Shown> = Vec::new();
+    for (cmd, m) in transform_at_each_cmd(cmds) {
+        match cmd {
+            DrawCmd::SetFont(own) => font = own.clone(),
+            // The words of a line are painted one after the other.
+            DrawCmd::FillText { text, .. } if all.last().is_some_and(|before| before.text.ends_with(' ')) => {
+                all.last_mut().expect("there is one").text += text;
+            }
+            DrawCmd::FillText { text, x, y } => {
+                let at = landed(&m, (*x, *y));
+                all.push(Shown { text: text.clone(), x: at.0, y: at.1, font: font.clone(), turn: m[1].atan2(m[0]).to_degrees().round() });
+            }
+            _ => {}
+        }
+    }
+    all
+}
+
+/// The text `text` among those of a chart.
+fn shown<'a>(texts: &'a [Shown], text: &str) -> &'a Shown {
+    let all = || texts.iter().map(|own| own.text.as_str()).collect::<Vec<_>>();
+    texts.iter().find(|own| own.text == text).unwrap_or_else(|| panic!("no {text} in {:?}", all()))
+}
+
+fn fonts() -> FontCache {
+    let mut fonts = FontCache::new();
+    let carlito = include_bytes!("../../test-fonts/Carlito-Regular.ttf");
+    fonts.insert("Calibri", carlito.to_vec(), 400, false).expect("the test font parses");
+    fonts
 }
 
 /// barDir="bar" draws horizontal bars: their widths carry the values.
@@ -145,7 +225,7 @@ fn axis_scaling_and_visibility() {
         r#"<c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling>"#,
         r#"<c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/><c:max val="100"/><c:min val="80"/></c:scaling>"#,
     );
-    let sc = model(&chart_xml(&pinned, "")).scale();
+    let sc = scale(&model(&chart_xml(&pinned, "")));
     assert_eq!((sc.min, sc.max), (80.0, 100.0));
 
     let deleted = bar("col", "clustered", &s, "").replace(r#"<c:delete val="0"/>"#, r#"<c:delete/>"#);
@@ -156,7 +236,7 @@ fn axis_scaling_and_visibility() {
         r#"<c:valAx><c:axId val="2"/><c:scaling>"#,
         r#"<c:valAx><c:axId val="2"/><c:scaling><c:logBase val="10"/>"#,
     );
-    assert_eq!(model(&chart_xml(&log, "")).scale().ticks(), vec![10.0, 100.0, 1000.0]);
+    assert_eq!(scale(&model(&chart_xml(&log, ""))).ticks(), vec![10.0, 100.0, 1000.0]);
 }
 
 fn line(series: &str, extra: &str) -> String {
@@ -169,7 +249,7 @@ fn line_markers_and_smoothing() {
     let pts = [(0, "1"), (1, "3"), (2, "2")];
     let plain = ser(0, 0, "", "", &pts, 3).replace("</c:ser>", r#"<c:marker><c:symbol val="none"/></c:marker></c:ser>"#);
     let cmds = painted(&chart_xml(&line(&plain, ""), ""));
-    assert!(!cmds.iter().any(|c| matches!(c, DrawCmd::Arc { .. })), "no markers");
+    assert!(!cmds.iter().any(|c| matches!(c, DrawCmd::Ellipse { .. })), "no markers");
     let smooth = ser(0, 0, "", "", &pts, 3).replace("</c:ser>", r#"<c:marker><c:symbol val="none"/></c:marker><c:smooth val="1"/></c:ser>"#);
     assert!(painted(&chart_xml(&line(&smooth, ""), "")).iter().any(|c| matches!(c, DrawCmd::BezierCurveTo { .. })));
     // A blank point breaks the line (dispBlanksAs gap, the default).
@@ -184,45 +264,54 @@ fn line_markers_and_smoothing() {
 fn three_d_bars_draw_flat() {
     let s = ser(0, 0, "", "", &[(0, "1")], 1);
     let xml = chart_xml(&format!(r#"<c:bar3DChart><c:barDir val="col"/><c:grouping val="clustered"/>{s}<c:axId val="1"/><c:axId val="2"/></c:bar3DChart>{AXES}"#), "");
-    assert_eq!(model(&xml).kind, ChartType::Bar);
+    assert_eq!(model(&xml).group.kind, ChartType::Bar);
 }
 
 /// Theme colours come from the host's theme; automatic colours cycle its
 /// accents; a dPt colours one bar; the chart area is white unless set.
 #[test]
 fn theme_point_and_ground_colours() {
-    let scheme = |n: &str| match n {
-        "accent1" => Some("#112233".to_owned()),
-        "accent2" => Some("#445566".to_owned()),
-        _ => None,
-    };
-    let themed = ser(0, 0, "", "", &[(0, "1"), (1, "2")], 2).replace(
+    let theme = theme();
+    let themed_series = ser(0, 0, "", "", &[(0, "1"), (1, "2")], 2).replace(
         "<c:val>",
         r#"<c:spPr><a:solidFill><a:schemeClr val="accent2"/></a:solidFill></c:spPr><c:dPt><c:idx val="1"/><c:spPr><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></c:spPr></c:dPt><c:val>"#,
     );
-    let xml = chart_xml(&bar("col", "clustered", &themed, ""), "");
-    let m = with_scheme(scheme, || model(&xml));
-    assert_eq!(m.series[0].color, "#445566");
-    assert_eq!(m.point_color(0, 1), "#ff0000", "the dPt colours its bar");
-    assert_eq!(m.point_color(0, 0), "#445566");
-    assert_eq!(with_scheme(scheme, || palette(0)), "#112233", "automatic colours from the theme");
-    assert_eq!(m.chart_ground.fill.as_deref(), Some("#FFFFFF"));
+    let xml = chart_xml(&bar("col", "clustered", &themed_series, ""), "");
+    let m = themed(&xml, &theme);
+    let colors = Colors { theme: &theme, on_slide: false };
+    assert_eq!(color(&m.group.series[0].look), "#445566");
+    assert_eq!(color(&m.group.point_look(0, 1, colors)), "#ff0000", "the dPt colours its bar");
+    assert_eq!(color(&m.group.point_look(0, 0, colors)), "#445566");
+    assert_eq!(colors.palette(0), "#112233", "automatic colours from the theme");
+    assert_eq!(color(&m.ground), "#ffffff");
+    assert!(m.ground.line.is_some(), "a frame round it");
 
-    let no_fill = String::from_utf8(chart_xml(&bar("col", "clustered", &ser(0, 0, "", "", &[(0, "1")], 1), ""), "")).unwrap()
-        .replace("</c:chart>", r#"</c:chart><c:spPr><a:noFill/></c:spPr>"#);
-    assert_eq!(model(no_fill.as_bytes()).chart_ground.fill, None, "noFill: no ground");
+    let bare = String::from_utf8(chart_xml(&bar("col", "clustered", &ser(0, 0, "", "", &[(0, "1")], 1), ""), "")).unwrap();
+    let no_fill = bare.replace("</c:chart>", r#"</c:chart><c:spPr><a:noFill/></c:spPr>"#);
+    assert_eq!(color(&model(no_fill.as_bytes()).ground), "none", "noFill: no ground");
+    let grounds = |on_slide| {
+        let cmds = painted_with(bare.as_bytes(), &theme, on_slide);
+        cmds.iter().filter(|cmd| matches!(cmd, DrawCmd::FillRect { w: 400.0, h: 300.0, .. })).count()
+    };
+    assert_eq!((grounds(false), grounds(true)), (1, 0), "a slide shows through a chart without a ground of its own");
+}
+
+/// A theme with the first two accents and the fonts Calibri and Cambria.
+fn theme() -> BodyTheme {
+    BodyTheme::read(r#"<a:theme xmlns:a="x"><a:themeElements><a:clrScheme name="t"><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:accent1><a:srgbClr val="112233"/></a:accent1><a:accent2><a:srgbClr val="445566"/></a:accent2></a:clrScheme><a:fontScheme name="t"><a:majorFont><a:latin typeface="Cambria"/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"#)
 }
 
 /// varyColors=0 on a pie draws every slice in the series colour.
 #[test]
 fn a_pie_without_varied_colours_is_one_colour() {
     let s = ser(0, 0, "", &str_cats(&["a", "b"]), &[(0, "1"), (1, "1")], 2);
+    let plain = Colors { theme: &BodyTheme::default(), on_slide: false };
     let xml = chart_xml(&format!(r#"<c:pieChart><c:varyColors val="0"/>{s}</c:pieChart>"#), "");
     let m = model(&xml);
-    assert_eq!(m.point_color(0, 0), m.point_color(0, 1));
+    assert_eq!(color(&m.group.point_look(0, 0, plain)), color(&m.group.point_look(0, 1, plain)));
     let xml = chart_xml(&format!(r#"<c:pieChart><c:varyColors val="1"/>{s}</c:pieChart>"#), "");
     let m = model(&xml);
-    assert_ne!(m.point_color(0, 0), m.point_color(0, 1));
+    assert_ne!(color(&m.group.point_look(0, 0, plain)), color(&m.group.point_look(0, 1, plain)));
 }
 
 /// §21.2.2.121 numFmt: axis labels use the axis format, or the data's when
@@ -235,26 +324,26 @@ fn axis_and_category_label_formats() {
         &format!(r#"<c:majorGridlines/><c:numFmt formatCode="{fmt}" sourceLinked="0"/>"#),
     );
     let m = model(&chart_xml(&with_fmt("0%"), ""));
-    assert_eq!(m.value_label(0.5, false), "50%");
+    assert_eq!(value_label(&m, 0.5), "50%");
     let m = model(&chart_xml(&with_fmt("&quot;$&quot;#,##0_);(&quot;$&quot;#,##0)"), ""));
-    assert_eq!(m.value_label(-1500.0, false), "($1,500)");
+    assert_eq!(value_label(&m, -1500.0), "($1,500)");
 
     let money = ser(0, 0, "", "", &[(0, "1500000")], 1).replace("<c:formatCode>General</c:formatCode>", r##"<c:formatCode>&quot;$&quot;#,##0</c:formatCode>"##);
     let m = model(&chart_xml(&bar("col", "clustered", &money, ""), ""));
-    assert_eq!(m.value_label(1_500_000.0, false), "$1,500,000", "no axis format: the data's");
+    assert_eq!(value_label(&m, 1_500_000.0), "$1,500,000", "no axis format: the data's");
 
     let millions = bar("col", "clustered", &money, "").replace(
         r#"<c:majorGridlines/>"#,
         r#"<c:majorGridlines/><c:numFmt formatCode="0.0" sourceLinked="0"/><c:dispUnits><c:builtInUnit val="millions"/><c:dispUnitsLbl/></c:dispUnits>"#,
     );
     let m = model(&chart_xml(&millions, ""));
-    assert_eq!(m.value_label(1_500_000.0, false), "1.5");
+    assert_eq!(value_label(&m, 1_500_000.0), "1.5");
     assert_eq!(m.val_axis.unit, Some((1e6, Some("Millions"))));
 
     // Date serials as categories, in the cache's date format.
     let dates = r#"<c:cat><c:numRef><c:f>S!A1</c:f><c:numCache><c:formatCode>mmm-yy</c:formatCode><c:ptCount val="1"/><c:pt idx="0"><c:v>45292</c:v></c:pt></c:numCache></c:numRef></c:cat>"#;
     let m = model(&chart_xml(&bar("col", "clustered", &ser(0, 0, "", dates, &[(0, "1")], 1), ""), ""));
-    assert_eq!(m.categories, vec!["Jan-24"]);
+    assert_eq!(m.group.categories, vec!["Jan-24"]);
 }
 
 /// §21.2.2.38: a chart says itself where the dates of its cache count from, and an
@@ -272,7 +361,7 @@ fn dates_of_a_chart_count_from_1904_if_it_says_so() {
         ("", "Dec-19", "2019"),
     ] {
         let m = model(xml.replace("<c:chart>", &format!("{element}<c:chart>")).as_bytes());
-        assert_eq!((&*m.categories[0], &*m.value_label(43830.0, false)), (category, value), "{element}");
+        assert_eq!((&*m.group.categories[0], &*value_label(&m, 43830.0)), (category, value), "{element}");
     }
 }
 
@@ -281,13 +370,13 @@ fn dates_of_a_chart_count_from_1904_if_it_says_so() {
 fn pie_and_doughnut_geometry() {
     let s = ser(0, 0, "", &str_cats(&["a", "b"]), &[(0, "1"), (1, "1")], 2);
     let m = model(&chart_xml(&format!(r#"<c:doughnutChart><c:varyColors val="1"/>{s}<c:firstSliceAng val="90"/><c:holeSize val="75"/></c:doughnutChart>"#), ""));
-    assert_eq!((m.first_slice_deg, m.hole), (90.0, 0.75));
+    assert_eq!((m.group.first_slice_deg, m.group.hole), (90.0, 0.75));
 
     // The first slice starts at 3 o'clock after a 90° turn: its outer arc
     // begins at angle 0.
     let arcs: Vec<(f64, f64)> = painted(&chart_xml(&format!(r#"<c:pieChart><c:varyColors val="1"/>{s}<c:firstSliceAng val="90"/></c:pieChart>"#), ""))
         .into_iter()
-        .filter_map(|c| match c { DrawCmd::Arc { start, end, .. } => Some((start, end)), _ => None })
+        .filter_map(|c| match c { DrawCmd::Ellipse { start, end, .. } => Some((start, end)), _ => None })
         .collect();
     assert!(arcs[0].0.abs() < 1e-9, "starts at 3 o'clock: {arcs:?}");
 
@@ -295,7 +384,7 @@ fn pie_and_doughnut_geometry() {
     let exploded = s.replace("<c:val>", r#"<c:dPt><c:idx val="0"/><c:explosion val="25"/></c:dPt><c:val>"#);
     let centres: Vec<(f64, f64)> = painted(&chart_xml(&format!(r#"<c:pieChart><c:varyColors val="1"/>{exploded}</c:pieChart>"#), ""))
         .into_iter()
-        .filter_map(|c| match c { DrawCmd::Arc { x, y, .. } => Some((x, y)), _ => None })
+        .filter_map(|c| match c { DrawCmd::Ellipse { x, y, .. } => Some((x, y)), _ => None })
         .collect();
     assert!((centres[0].0 - centres[1].0).abs() > 1.0, "the first slice's centre moved: {centres:?}");
 }
@@ -305,10 +394,184 @@ fn pie_and_doughnut_geometry() {
 fn more_chart_types_draw_as_their_nearest() {
     let s = ser(0, 0, "", &str_cats(&["a", "b"]), &[(0, "1"), (1, "2")], 2);
     let of_pie = chart_xml(&format!(r#"<c:ofPieChart><c:ofPieType val="pie"/><c:varyColors val="1"/>{s}</c:ofPieChart>"#), "");
-    assert_eq!(model(&of_pie).kind, ChartType::Pie);
+    assert_eq!(model(&of_pie).group.kind, ChartType::Pie);
     let stock = chart_xml(&format!(r#"<c:stockChart>{s}<c:axId val="1"/><c:axId val="2"/></c:stockChart>{AXES}"#), "");
-    assert_eq!(model(&stock).kind, ChartType::Line);
+    assert_eq!(model(&stock).group.kind, ChartType::Line);
     let bubble_ser = r#"<c:ser><c:idx val="0"/><c:order val="0"/><c:yVal><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>3</c:v></c:pt></c:numLit></c:yVal></c:ser>"#;
     let bubble = chart_xml(&format!(r#"<c:bubbleChart>{bubble_ser}<c:axId val="1"/><c:axId val="2"/></c:bubbleChart>{AXES}"#), "");
-    assert_eq!(model(&bubble).kind, ChartType::Scatter);
+    assert_eq!(model(&bubble).group.kind, ChartType::Scatter);
+}
+
+// ─── Titles, letters, places ────────────────────────────────────────────────
+
+fn named(name: &str, series: &str) -> String {
+    series.replace("<c:val>", &format!("<c:tx><c:v>{name}</c:v></c:tx><c:val>"))
+}
+
+fn rich(text: &str) -> String {
+    format!("<c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>{text}</a:t></a:r></a:p></c:rich></c:tx>")
+}
+
+/// §21.2.2.210: the title of the chart stands over the plot, the title of the axis at the
+/// bottom under its labels, and that of the axis at the side turned beside its labels.
+#[test]
+fn titles_stand_round_the_plot() {
+    let s = ser(0, 0, "", &str_cats(&["North", "South"]), &[(0, "1"), (1, "2")], 2);
+    let plot = bar("col", "clustered", &s, "")
+        .replace(r#"<c:axPos val="b"/>"#, &format!(r#"<c:axPos val="b"/><c:title>{}</c:title>"#, rich("Region")))
+        .replace("<c:majorGridlines/>", &format!("<c:majorGridlines/><c:title>{}</c:title>", rich("Tons")));
+    let xml = String::from_utf8(chart_xml(&plot, "")).unwrap().replace("<c:plotArea>", &format!("<c:title>{}</c:title><c:plotArea>", rich("Harvest")));
+    let all = texts(&painted(xml.as_bytes()));
+    let (title, region, tons, north) = (shown(&all, "Harvest"), shown(&all, "Region"), shown(&all, "Tons"), shown(&all, "North"));
+    let most = shown(&all, "2.5");
+    assert!(title.y < most.y && north.y < region.y && region.y < 300.0, "{} {} {} {}", title.y, most.y, north.y, region.y);
+    assert!((title.x + 30.0 - 200.0).abs() < 12.0, "in the middle of the chart: {}", title.x);
+    assert_eq!((title.turn, region.turn, tons.turn), (0.0, 0.0, -90.0));
+    assert!(tons.x < most.x, "beside the labels: {} {}", tons.x, most.x);
+    assert!(title.font.contains("bold") && title.font.contains("18pt"), "{}", title.font);
+    assert!(region.font.contains("bold") && north.font.contains("10pt"), "{} {}", region.font, north.font);
+}
+
+/// §21.2.2.7: a chart of one series that says nothing of a title has the name of the series.
+#[test]
+fn the_only_series_gives_a_chart_its_title() {
+    let one = named("Rain", &ser(0, 0, "", "", &[(0, "1")], 1));
+    let two = format!("{one}{}", named("Snow", &ser(1, 1, "", "", &[(0, "2")], 1)));
+    let title = |series: &str, head: &str| {
+        let xml = String::from_utf8(chart_xml(&bar("col", "clustered", series, ""), "")).unwrap().replace("<c:plotArea>", &format!("{head}<c:plotArea>"));
+        texts(&painted(xml.as_bytes())).into_iter().find(|text| text.font.contains("bold")).map(|text| text.text)
+    };
+    assert_eq!(title(&one, "").as_deref(), Some("Rain"));
+    assert_eq!(title(&one, "<c:title/>").as_deref(), Some("Rain"));
+    assert_eq!(title(&one, r#"<c:autoTitleDeleted val="1"/>"#), None);
+    assert_eq!(title(&two, ""), None, "of two series neither");
+    assert_eq!(title(&two, "<c:title/>").as_deref(), Some("Chart Title"));
+    let cell = r#"<c:title><c:tx><c:strRef><c:f>S!A1</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>Of a cell</c:v></c:pt></c:strCache></c:strRef></c:tx></c:title>"#;
+    assert_eq!(title(&two, cell).as_deref(), Some("Of a cell"));
+}
+
+/// §21.2.2.216: the letters of a part look as it says, else as the chart says. The first
+/// paragraph of a title has its look in `a:defRPr`.
+#[test]
+fn letters_look_as_the_file_has_them() {
+    let s = ser(0, 0, "", &str_cats(&["North"]), &[(0, "1")], 1);
+    let props = |size: u32, more: &str| format!(r#"<c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="{size}">{more}</a:defRPr></a:pPr></a:p></c:txPr>"#);
+    let red = r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#;
+    let plot = bar("col", "clustered", &s, "").replace(r#"<c:axPos val="b"/>"#, &format!(r#"<c:axPos val="b"/>{}"#, props(1500, red)));
+    let title = r#"<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1200" b="0"/></a:pPr><a:r><a:t>Small</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea>"#;
+    let xml = String::from_utf8(chart_xml(&plot, "")).unwrap().replace("<c:plotArea>", title).replace("</c:chart>", &format!("</c:chart>{}", props(1200, "")));
+    let cmds = painted(xml.as_bytes());
+    let all = texts(&cmds);
+    let font = |text: &str| shown(&all, text).font.clone();
+    assert!(font("North").contains("15pt"), "{}", font("North"));
+    assert!(font("0").contains("12pt"), "{}", font("0"));
+    assert!(font("Small").contains("12pt") && !font("Small").contains("bold"), "{}", font("Small"));
+    assert!(cmds.iter().any(|cmd| matches!(cmd, DrawCmd::SetFillStyle(color) if color.eq_ignore_ascii_case("#ff0000"))));
+}
+
+/// §21.2.2.95: a part stands where the file has it.
+#[test]
+fn a_manual_layout_places_the_plot_the_title_and_the_legend() {
+    let at = |inner: &str, x: f64, y: f64, w: f64, h: f64| format!(
+        r#"<c:layout><c:manualLayout>{inner}<c:xMode val="edge"/><c:yMode val="edge"/><c:x val="{x}"/><c:y val="{y}"/><c:w val="{w}"/><c:h val="{h}"/></c:manualLayout></c:layout>"#
+    );
+    let s = named("Rain", &ser(0, 0, "", "", &[(0, "1")], 1));
+    let ground = r#"<c:spPr><a:solidFill><a:srgbClr val="ABCDEF"/></a:solidFill></c:spPr>"#;
+    let plot = format!("{}{}{ground}", at(r#"<c:layoutTarget val="inner"/>"#, 0.25, 0.5, 0.5, 0.25), bar("col", "clustered", &s, ""));
+    let legend = format!(r#"<c:legend><c:legendPos val="r"/>{}</c:legend>"#, at("", 0.75, 0.1, 0.2, 0.1));
+    let title = format!("<c:title>{}{}</c:title><c:plotArea>", rich("Here"), at("", 0.1, 0.2, 0.0, 0.0));
+    let xml = String::from_utf8(chart_xml(&plot, &legend)).unwrap().replace("<c:plotArea>", &title);
+    let cmds = painted(xml.as_bytes());
+    assert!(
+        cmds.iter().any(|cmd| matches!(cmd, DrawCmd::FillRect { x, y, w, h } if [x - 100.0, y - 150.0, w - 200.0, h - 75.0].iter().all(|d| d.abs() < 1e-6))),
+        "the plot has the box of the file"
+    );
+    let all = texts(&cmds);
+    let (title, rain) = (shown(&all, "Here"), shown(&all, "Rain"));
+    assert!((title.x - 40.0).abs() < 2.0 && (60.0..90.0).contains(&title.y), "{} {}", title.x, title.y);
+    assert!((300.0..380.0).contains(&rain.x) && (30.0..60.0).contains(&rain.y), "{} {}", rain.x, rain.y);
+}
+
+/// Names of categories that have no room side by side turn, and none is lost in the next one.
+#[test]
+fn long_names_of_categories_turn() {
+    let names = ["Mississippi", "Massachusetts", "Pennsylvania", "Connecticut", "Washington", "Minnesota", "Louisiana", "California"];
+    let pts: Vec<(u32, &str)> = (0..8).map(|i| (i, "1")).collect();
+    let turned = |names: &[&str]| {
+        let s = ser(0, 0, "", &str_cats(names), &pts, 8);
+        let all = texts(&painted(&chart_xml(&bar("col", "clustered", &s, ""), "")));
+        names.iter().map(|name| shown(&all, name).turn).collect::<Vec<_>>()
+    };
+    assert_eq!(turned(&names), [-45.0; 8]);
+    assert_eq!(turned(&["a", "b", "c", "d", "e", "f", "g", "h"]), [0.0; 8]);
+}
+
+/// The fonts that a document asks for have those of its charts among them.
+#[test]
+fn the_fonts_of_charts_are_asked_for() {
+    let s = ser(0, 0, "", &str_cats(&["Nord"]), &[(0, "1")], 1);
+    let title = r#"<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:rPr><a:latin typeface="Georgia"/><a:ea typeface="Batang"/></a:rPr><a:t>One</a:t></a:r><a:r><a:rPr><a:latin typeface="+mj-lt"/></a:rPr><a:t>two</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea>"#;
+    let xml = String::from_utf8(chart_xml(&bar("col", "clustered", &s, ""), "")).unwrap().replace("<c:plotArea>", title);
+    let families = |xml: &str| {
+        let mut charts = Charts::default();
+        charts.insert("a".to_owned(), part(xml.as_bytes()));
+        charts.font_families(&theme())
+    };
+    assert_eq!(families(&xml), ["Georgia", "Cambria", "Calibri"]);
+    assert!(families(&xml.replace("Nord", "北")).contains(&"Batang".to_owned()));
+}
+
+/// A chart that is painted again is not laid out again, unless its frame or the fonts changed.
+#[test]
+fn a_chart_is_laid_out_once_for_its_size() {
+    let mut charts = Charts::default();
+    charts.insert("a".to_owned(), part(&chart_xml(&bar("col", "clustered", &ser(0, 0, "", "", &[(0, "1")], 1), ""), "")));
+    let (fonts, theme) = (fonts(), BodyTheme::default());
+    let with = ChartPaint { charts: &charts, fonts: &fonts, theme: &theme, on_slide: false };
+    let laid = |size| with.drawn("a", size).expect("a chart");
+    let first = laid((400.0, 300.0));
+    assert!(Rc::ptr_eq(&first, &laid((400.0, 300.0))));
+    assert!(!Rc::ptr_eq(&first, &laid((200.0, 300.0))));
+    let first = laid((400.0, 300.0));
+    charts.forget_layouts();
+    assert!(!Rc::ptr_eq(&first, &laid((400.0, 300.0))));
+}
+
+// ─── Charts of any size ─────────────────────────────────────────────────────
+
+/// How many marks a chart draws.
+fn marks_of(plot: &str, head: &str) -> usize {
+    let xml = String::from_utf8(chart_xml(plot, "<c:legend/>")).unwrap().replace("<c:plotArea>", &format!("{head}<c:plotArea>"));
+    let (fonts, theme) = (fonts(), BodyTheme::default());
+    let with = ChartPaint { charts: &Charts::default(), fonts: &fonts, theme: &theme, on_slide: false };
+    draw(xml.as_bytes(), (400.0, 300.0), &with).map_or(0, |drawn| drawn.marks.len())
+}
+
+/// However many points, series and letters a chart has, it draws no more than can be seen.
+#[test]
+fn a_chart_of_any_size_is_drawn_in_bounds() {
+    let many: Vec<(u32, String)> = (0..100_000).map(|i| (i, (i % 977).to_string())).collect();
+    let many: Vec<(u32, &str)> = many.iter().map(|(i, v)| (*i, v.as_str())).collect();
+    let long = ser(0, 0, "", "", &many, 100_000);
+    assert!(marks_of(&bar("col", "clustered", &long, ""), "") < 2_000);
+    assert!(marks_of(&line(&long, ""), "") < 10_000);
+    let crowd: String = (0..5_000).map(|i| ser(i, i, "", "", &[(0, "1"), (1, "2")], 2)).collect();
+    assert!(marks_of(&bar("col", "clustered", &crowd, ""), "") <= marks::MAX_MARKS);
+    let title = format!("<c:title>{}</c:title>", rich(&"word ".repeat(200_000)));
+    assert!(marks_of(&bar("col", "clustered", &ser(0, 0, "", "", &[(0, "1")], 1), ""), &title) > 0);
+}
+
+/// Limits, units and values that no axis can have leave a chart that can be drawn.
+#[test]
+fn an_axis_of_any_numbers_is_drawn() {
+    for value in ["1e-300", "1e300", "NaN", "INF", "-1e308", "0"] {
+        for own in ["", r#"<c:max val="1e-300"/>"#, r#"<c:max val="-5"/><c:min val="5"/>"#, r#"<c:logBase val="10"/>"#, r#"<c:logBase val="1.0000001"/>"#, r#"<c:min val="NaN"/>"#] {
+            for unit in ["", r#"<c:majorUnit val="1e-300"/>"#, r#"<c:majorUnit val="0"/>"#] {
+                let s = ser(0, 0, "", "", &[(0, value), (1, "1")], 2);
+                let plot = bar("col", "clustered", &s, "").replace(r#"<c:valAx><c:axId val="2"/><c:scaling>"#, &format!(r#"<c:valAx><c:axId val="2"/><c:scaling>{own}"#)).replace(r#"<c:crossAx val="1"/></c:valAx>"#, &format!(r#"<c:crossAx val="1"/>{unit}</c:valAx>"#));
+                let marks = marks_of(&plot, "");
+                assert!((1..5_000).contains(&marks), "{value} {own} {unit}: {marks}");
+            }
+        }
+    }
 }

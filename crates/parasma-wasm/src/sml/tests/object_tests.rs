@@ -120,15 +120,17 @@ const PICTURE: &str = r#"<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="3" name="P"/><xdr:
 pub(super) const CHART: &str = r#"<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="4" name="C"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId2"/></a:graphicData></a:graphic></xdr:graphicFrame>"#;
 
 /// What is drawn on a sheet and the upright box that it covers: `fill` or `line` and a
-/// colour, `picture`, or `chart` for the white ground of a chart.
+/// colour, `picture`, or `chart` for the frame of a chart.
 pub(super) type Mark = (String, [i64; 4]);
+
+/// The colour of the frame that a chart has by itself.
+const CHART_FRAME: &str = "#898989";
 
 fn mark(what: &str, at: [i64; 4]) -> Mark {
     (what.to_string(), at)
 }
 
-/// Every mark in `cmds`, the lowest first, from the corner of the content. The ground of
-/// the sheet itself is white too, and begins before that corner.
+/// Every mark in `cmds`, the lowest first, from the corner of the content.
 pub(super) fn marks(cmds: &[DrawCmd], corner: (f64, f64)) -> Vec<Mark> {
     let (mut fill, mut line, mut saved) = (String::new(), String::new(), Vec::new());
     let mut path: Vec<(f64, f64)> = Vec::new();
@@ -151,7 +153,7 @@ pub(super) fn marks(cmds: &[DrawCmd], corner: (f64, f64)) -> Vec<Mark> {
             DrawCmd::Rect { x, y, w, h } => path.extend(ends(&m, *x, *y, *w, *h)),
             DrawCmd::Fill => out.push((format!("fill {fill}"), boxed(&path))),
             DrawCmd::Stroke => out.push((format!("line {line}"), boxed(&path))),
-            DrawCmd::FillRect { x, y, w, h } if fill == "#FFFFFF" && *x >= corner.0 && *y >= corner.1 => {
+            DrawCmd::StrokeRect { x, y, w, h } if line == CHART_FRAME => {
                 out.push(("chart".to_string(), boxed(&ends(&m, *x, *y, *w, *h))));
             }
             DrawCmd::DrawImage { dx, dy, dw, dh, .. } => out.push(("picture".to_string(), boxed(&ends(&m, *dx, *dy, *dw, *dh)))),
@@ -164,7 +166,7 @@ pub(super) fn marks(cmds: &[DrawCmd], corner: (f64, f64)) -> Vec<Mark> {
 /// How the part of the grid is drawn that begins at `scroll` and is `size` large, and
 /// where the corner of its content is.
 pub(super) fn grid_cmds(r: &mut SmlRenderer, scroll: (f64, f64), size: (f64, f64), fc: &FontCache) -> (Vec<DrawCmd>, (f64, f64)) {
-    let charts: HashMap<_, _> = r.take_charts().into_iter().collect();
+    let charts = r.take_charts().into_iter().collect();
     let gutters = r.ensure_geom(0, fc).expect("geometry").geom.gutters();
     let rec = RecordingPainter::new();
     let (w, h) = (gutters.0 + size.0, gutters.1 + size.1);
@@ -186,10 +188,10 @@ fn on_grid(data: &str, anchors: &str) -> Vec<Mark> {
 /// How each page is drawn, and where the corner of its content is.
 pub(super) fn paper_cmds(data: &str, anchors: &str, fc: &FontCache) -> Vec<(Vec<DrawCmd>, (f64, f64))> {
     let mut r = drawn(data, anchors);
-    let charts: HashMap<_, _> = r.take_charts().into_iter().collect();
+    let charts = r.take_charts().into_iter().collect();
     let paint = |page: &SheetPage| {
         let rec = RecordingPainter::new();
-        render::paint_sheet_page(&rec, page, 0.0, 0.0, 816.0, 1056.0, fc, &HashMap::new(), &charts, None).expect("paint");
+        render::paint_sheet_page(&rec, page, 0.0, 0.0, 816.0, 1056.0, fc, &HashMap::new(), &r.chart_paint(&charts, fc), None).expect("paint");
         (rec.take(), gutter_dims(page))
     };
     r.paginate_all(fc).iter().map(paint).collect()

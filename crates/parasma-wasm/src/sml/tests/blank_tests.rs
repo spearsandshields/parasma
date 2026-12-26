@@ -38,7 +38,7 @@ fn look(view: &Drawn, column: u32, row: u32) -> &str {
 
 fn grid_at(r: &SmlRenderer, scroll: (f64, f64)) -> Vec<DrawCmd> {
     let rec = RecordingPainter::new();
-    r.paint_grid_into(&rec, 0, scroll.0, scroll.1, 1200.0, 600.0, 1.0, &calibri_font_cache(), &HashMap::new(), None, None, None)
+    r.paint_grid_into(&rec, 0, scroll.0, scroll.1, 1200.0, 600.0, 1.0, &calibri_font_cache(), &Default::default(), None, None, None)
         .expect("grid");
     rec.take()
 }
@@ -174,9 +174,9 @@ fn a_view_draws_formats_as_large_rectangles() {
     let r = sheet(&format!(r#"<cols>{whole}</cols><sheetData><row r="1"/><row r="50"><c r="E50"/></row></sheetData>"#));
     let rec = RecordingPainter::new();
     let window = Rect { x0: 100.0, y0: 400.0, x1: 300.0, y1: 500.0 };
-    let (page, none) = (&r.paginate_all(&calibri_font_cache())[0], (HashMap::new(), HashMap::new()));
+    let (page, none) = (&r.paginate_all(&calibri_font_cache())[0], HashMap::new());
     render::paint_sheet_page_clipped(
-        &rec, page, 0.0, 0.0, 816.0, 1056.0, &calibri_font_cache(), &none.0, &none.1, Some(&window), None,
+        &rec, page, 0.0, 0.0, 816.0, 1056.0, &calibri_font_cache(), &none, &Default::default(), Some(&window), None,
     )
     .expect("paper");
     let tallest = rec.take().iter().fold(0.0, |tallest, cmd| match cmd {

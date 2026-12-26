@@ -14,8 +14,9 @@ use std::rc::Rc;
 use ooxml_wml::ext::{BodyExt, SectionPropertiesExt};
 use ooxml_wml::types::{BlockContent, FootnoteEndnote, HeaderFooterRef, RunContent, STNumberFormat};
 
+use crate::chart::Charts;
 use crate::engine::fonts::ThemeFonts;
-use crate::engine::images::{ImageBytes, MediaParts, PartBytes};
+use crate::engine::images::{ImageBytes, MediaParts};
 use crate::engine::raw_xml::xml_local_name;
 use crate::engine::vml::names_imagedata_rel;
 use crate::field;
@@ -694,7 +695,7 @@ pub(crate) fn external_link(rel_type: &str, external: bool, target: &str) -> Opt
 /// and the charts by the ids drawings use, and the URLs of links.
 pub(crate) struct RelTargets<'a> {
     pub(crate) images: &'a mut HashMap<String, ImageBytes>,
-    pub(crate) charts: &'a mut HashMap<String, PartBytes>,
+    pub(crate) charts: &'a mut Charts,
     pub(crate) links: &'a mut HashMap<String, Rc<str>>,
     /// What was read for them so far.
     pub(crate) media: &'a mut MediaParts,
@@ -905,7 +906,7 @@ mod inherit_tests {
     fn section_omitting_refs_inherits_previous_hdr_ftr() {
         let mut doc =
             ooxml_wml::Document::from_reader(Cursor::new(two_section_omitted_ref_docx())).expect("parse");
-        let mut targets = RelTargets { images: &mut HashMap::new(), charts: &mut HashMap::new(), links: &mut HashMap::new(), media: &mut MediaParts::default() };
+        let mut targets = RelTargets { images: &mut HashMap::new(), charts: &mut Charts::default(), links: &mut HashMap::new(), media: &mut MediaParts::default() };
         let sections = build_sections(&mut doc, &crate::engine::fonts::ThemeFonts::empty(), &mut targets);
         assert_eq!(sections.len(), 2, "two sections expected");
 

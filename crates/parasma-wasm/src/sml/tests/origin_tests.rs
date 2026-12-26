@@ -1,7 +1,6 @@
 //! The grid and the printed pages begin at A1, however far on the first cell of a
 //! sheet is, and go as far as its cells do, merged ones too.
 
-use std::collections::HashMap;
 
 use crate::engine::displaylist::{DrawCmd, RecordingPainter};
 use crate::sml::select::{CellRange, CellSelection};
@@ -27,7 +26,7 @@ fn sheet(before: &str) -> SmlRenderer {
 
 fn grid_at(r: &SmlRenderer, scroll: (f64, f64)) -> Vec<DrawCmd> {
     let rec = RecordingPainter::new();
-    r.paint_grid_into(&rec, 0, scroll.0, scroll.1, 1200.0, 600.0, 1.0, &calibri_font_cache(), &HashMap::new(), None, None, None)
+    r.paint_grid_into(&rec, 0, scroll.0, scroll.1, 1200.0, 600.0, 1.0, &calibri_font_cache(), &Default::default(), None, None, None)
         .expect("grid");
     rec.take()
 }

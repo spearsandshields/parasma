@@ -500,7 +500,7 @@ fn a_pivot_table_that_begins_out_of_view_has_no_gridline_there() {
     let fc = calibri_font_cache();
     let scrolled = |r: &SmlRenderer, (x, y): (f64, f64)| {
         let rec = RecordingPainter::new();
-        r.paint_grid_into(&rec, 0, x, y, 1200.0, 600.0, 1.0, &fc, &HashMap::new(), None, None, None).expect("grid");
+        r.paint_grid_into(&rec, 0, x, y, 1200.0, 600.0, 1.0, &fc, &Default::default(), None, None, None).expect("grid");
         drawn(rec.take(), r.ensure_geom(0, &fc).expect("a grid").geom.gutters())
     };
     // D5 is the first cell in view, and lies under the edges of the headings.
@@ -522,7 +522,7 @@ fn a_page_that_begins_inside_a_pivot_table_has_no_gridline_there() {
     let pages = r.paginate_all(&fc);
     let page = pages.iter().find(|page| (page.first_col, page.row_numbers[0]) == (4, 5)).expect("a page from D5 on");
     let rec = RecordingPainter::new();
-    render::paint_sheet_page(&rec, page, 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &HashMap::new(), None).expect("paper");
+    render::paint_sheet_page(&rec, page, 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &Default::default(), None).expect("paper");
     let view = drawn(rec.take(), grid::gutter_dims(page));
     // The columns D to F of the table, G to I beside it, and the end of the sheet.
     assert_eq!(gridlines(&view, (1, 3)), ["...+++|.", "...+++|.", "++++++|."]);

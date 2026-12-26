@@ -79,10 +79,12 @@ use std::rc::Rc;
 use ooxml_sml::types::SheetState;
 use wasm_bindgen::JsValue;
 
+use crate::chart::{ChartPaint, Charts};
 use crate::engine::fonts::FontCache;
 use crate::engine::images::{ImageBytes, PartBytes};
 use crate::engine::markup_compat::resolve_part;
 use crate::engine::opc;
+use crate::engine::text_body::BodyTheme;
 use crate::repair::strict::downgrade_strict_package;
 
 use chart_sheet::ChartPage;
@@ -130,6 +132,8 @@ pub(crate) struct SmlRenderer {
     /// Workbook-level colour resolution context: theme palette (self-parsed
     /// from `xl/theme/theme1.xml`) + effective indexed palette (§18.8.27).
     color_ctx: model::ColorCtx,
+    /// The theme as the texts of shapes and charts use it.
+    text_theme: Rc<BodyTheme>,
     /// What is drawn on each sheet, per SHEET NAME (§18.3.1.36 + §20.5), OPC-parsed
     /// at load through the shared package handle (no bytes are retained
     /// afterwards). Keyed by name (not index) because a
@@ -335,6 +339,7 @@ impl SmlRenderer {
         // Workbook colour context — theme palette via the
         // self-parse of the theme part, indexed palette from the stylesheet.
         let theme = read_theme(pkg, &book.path).unwrap_or_default();
+        let text_theme = Rc::new(BodyTheme::read(&theme));
         let color_ctx = model::ColorCtx::build(theme_colors(&theme), &styles);
         let formats = Rc::new(CellFormats::read(&styles, &normal_font, &color_ctx, &theme, book.date1904));
 
@@ -356,7 +361,7 @@ impl SmlRenderer {
 
         // Pictures, charts and shapes (sheet rels → drawing part → xdr anchors → media / chart-part bytes),
         // in the colours, styles and fonts of the workbook theme.
-        let common = objects::Common::new(&theme);
+        let common = objects::Common::new(&theme, &text_theme);
         let wd = drawings::parse_workbook_drawings(pkg, &book, &common, MAX_REPEATED_BYTES);
         let mut renderer = SmlRenderer {
             indexes,
@@ -369,6 +374,7 @@ impl SmlRenderer {
             formats,
             font_families: Vec::new(),
             color_ctx,
+            text_theme,
             warnings,
             page_box: PageBox::default(),
             geoms: RefCell::new(HashMap::new()),
@@ -641,7 +647,7 @@ impl SmlRenderer {
         zoom: f64,
         font_cache: &FontCache,
         bitmaps: &RefCell<std::collections::HashMap<String, web_sys::ImageBitmap>>,
-        charts: &RefCell<std::collections::HashMap<String, PartBytes>>,
+        charts: &RefCell<Charts>,
         selected_object: Option<&str>,
         search: Option<&render::SearchHighlight>,
         cell_sel: Option<select::CellSelection>,
@@ -693,7 +699,7 @@ impl SmlRenderer {
         view_h: f64,
         zoom: f64,
         font_cache: &FontCache,
-        charts: &HashMap<String, PartBytes>,
+        charts: &Charts,
         selected_object: Option<&str>,
         search: Option<&render::SearchHighlight>,
         cell_sel: Option<select::CellSelection>,
@@ -710,9 +716,7 @@ impl SmlRenderer {
         let (view_cw, view_ch) = (view_w / zoom, view_h / zoom);
         if self.with_cells(sheet_idx).is_none() {
             let (page, view) = ((geom.content_w, geom.content_h), (scroll_x, scroll_y, view_cw, view_ch));
-            crate::chart::with_scheme(self.chart_scheme(), || {
-                render::paint_chart_sheet(p, &geom.objects, page, view, font_cache, charts, selected_object, search)
-            });
+            render::paint_chart_sheet(p, &geom.objects, page, view, font_cache, &self.chart_paint(charts, font_cache), selected_object, search);
             return Ok(());
         }
         // Cell selection — build the content-space selection paint geometry
@@ -734,7 +738,7 @@ impl SmlRenderer {
         let pane_ctx = pane_parts
             .as_ref()
             .map(|(bands, band_page)| render::PaneCtx { bands: *bands, band_page: band_page.as_ref() });
-        crate::chart::with_scheme(self.chart_scheme(), || render::paint_grid_viewport(
+        render::paint_grid_viewport(
             p,
             &page,
             geom.gutters(),
@@ -745,12 +749,12 @@ impl SmlRenderer {
             &self.normal_font,
             font_cache,
             &HashMap::new(),
-            charts,
+            &self.chart_paint(charts, font_cache),
             selected_object,
             search,
             csp.as_ref(),
             pane_ctx.as_ref(),
-        ))
+        )
     }
 
     /// The frozen-pane PAINT inputs for one viewport frame: the band geometry +
@@ -1628,9 +1632,13 @@ impl SmlRenderer {
         None
     }
 
-    /// The workbook theme as a chart scheme lookup (`chart::with_scheme`).
-    pub(crate) fn chart_scheme(&self) -> impl Fn(&str) -> Option<String> + '_ {
-        move |name| self.color_ctx.scheme_color(name)
+    /// The theme of the workbook, as its charts and the texts of its shapes use it.
+    pub(crate) fn text_theme(&self) -> &BodyTheme {
+        &self.text_theme
+    }
+
+    fn chart_paint<'a>(&'a self, charts: &'a Charts, fonts: &'a FontCache) -> ChartPaint<'a> {
+        ChartPaint { charts, fonts, theme: &self.text_theme, on_slide: false }
     }
 
     /// Workbook colour-resolution context (theme + indexed palettes) — exposed
@@ -1684,7 +1692,7 @@ impl SmlRenderer {
         origin: (f64, f64),
         page_size: (f64, f64),
         font_cache: &FontCache,
-        charts: &HashMap<String, PartBytes>,
+        charts: &Charts,
         clip: Option<&crate::cull::Rect>,
         search: Option<&render::SearchHighlight>,
     ) -> Result<(), JsValue> {
@@ -1693,11 +1701,8 @@ impl SmlRenderer {
         let page = pages.get(idx).ok_or_else(|| JsValue::from_str("page index out of range"))?;
         let own = page.view.chart.map(|page| ((page.room.0, page.room.1), page.paper));
         let ((origin_x, origin_y), (page_w, page_h)) = own.unwrap_or((origin, page_size));
-        crate::chart::with_scheme(self.chart_scheme(), || {
-            render::paint_sheet_page_clipped(
-                p, page, origin_x, origin_y, page_w, page_h, font_cache, &HashMap::new(), charts, clip, search,
-            )
-        })
+        let charts = self.chart_paint(charts, font_cache);
+        render::paint_sheet_page_clipped(p, page, origin_x, origin_y, page_w, page_h, font_cache, &HashMap::new(), &charts, clip, search)
     }
 }
 

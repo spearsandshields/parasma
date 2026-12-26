@@ -66,7 +66,7 @@ fn a_page_records_what_a_canvas_draws() {
             size.height_px,
             &viewer.font_cache,
             &HashMap::new(),
-            &viewer.chart_xml.borrow(),
+            &viewer.chart_paint(&viewer.chart_xml.borrow(), "").expect("a workbook"),
             Some(&highlight),
         )
         .expect("the page paints");

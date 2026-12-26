@@ -355,7 +355,7 @@ fn grid_paint_ops(r: &SmlRenderer, fc: &FontCache) -> Vec<DrawCmd> {
         r.normal_font(),
         fc,
         &HashMap::new(),
-        &HashMap::new(),
+        &Default::default(),
         None,
         None,
         None,
@@ -452,7 +452,7 @@ fn print_page_paint_skips_labels_and_marks_hidden_ranges_too() {
         1056.0,
         &fc,
         &HashMap::new(),
-        &HashMap::new(),
+        &Default::default(),
         None,
     )
     .expect("paint");

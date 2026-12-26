@@ -2707,11 +2707,11 @@ mod drawing_tests {
         let fc = calibri_font_cache();
         let r = super::SmlRenderer::from_xlsx(xlsx_with_drawing(drawing)).expect("from_xlsx");
         let grid = RecordingPainter::new();
-        r.paint_grid_into(&grid, 0, 0.0, 0.0, 640.0, 480.0, 1.0, &fc, &HashMap::new(), None, None, None)
+        r.paint_grid_into(&grid, 0, 0.0, 0.0, 640.0, 480.0, 1.0, &fc, &Default::default(), None, None, None)
             .expect("the grid paints");
         let pages = r.paginate_all(&fc);
         let print = RecordingPainter::new();
-        render::paint_sheet_page(&print, &pages[0], 24.0, 24.0, 816.0, 1056.0, &fc, &HashMap::new(), &HashMap::new(), None)
+        render::paint_sheet_page(&print, &pages[0], 24.0, 24.0, 816.0, 1056.0, &fc, &HashMap::new(), &Default::default(), None)
             .expect("the print page paints");
         [grid.take(), print.take()]
     }
@@ -2997,7 +2997,7 @@ mod drawing_tests {
         let draws_at = |drawing: &str, scroll_y: f64| {
             let r = super::SmlRenderer::from_xlsx(xlsx_with_drawing(drawing)).expect("from_xlsx");
             let rec = RecordingPainter::new();
-            r.paint_grid_into(&rec, 0, 0.0, scroll_y, 640.0, 480.0, 1.0, &fc, &HashMap::new(), None, None, None)
+            r.paint_grid_into(&rec, 0, 0.0, scroll_y, 640.0, 480.0, 1.0, &fc, &Default::default(), None, None, None)
                 .expect("the grid paints");
             rec.take().iter().any(|c| matches!(c, DrawCmd::DrawImage { .. }))
         };
@@ -3141,7 +3141,7 @@ mod chart_tests {
     }
 
     /// The chart-XML map the Viewer holds after the loadXlsx drain.
-    fn chart_map(r: &mut super::SmlRenderer) -> HashMap<String, crate::engine::images::PartBytes> {
+    fn chart_map(r: &mut super::SmlRenderer) -> crate::chart::Charts {
         r.take_charts().into_iter().collect()
     }
 
@@ -3161,9 +3161,8 @@ mod chart_tests {
         // loadXlsx → chart_xml contract), NOT into the image map.
         assert!(r.take_images().is_empty(), "a chart is not an image");
         let charts = chart_map(&mut r);
-        assert_eq!(charts.len(), 1);
         assert_eq!(
-            **charts["chart::sml::0::rId1"], *CHART_PART.as_bytes(),
+            &***charts.get("chart::sml::0::rId1").expect("a chart"), CHART_PART.as_bytes(),
             "the exact chart part bytes under chart::sml::{{sheetIdx}}::{{relId}}"
         );
         assert!(r.take_charts().is_empty(), "charts drained after take");
@@ -3206,7 +3205,7 @@ mod chart_tests {
     fn paint_ops(
         r: &super::SmlRenderer,
         fc: &crate::engine::fonts::FontCache,
-        charts: &HashMap<String, crate::engine::images::PartBytes>,
+        charts: &crate::chart::Charts,
         selected: Option<&str>,
         scroll_x: f64,
         scroll_y: f64,
@@ -3233,7 +3232,7 @@ mod chart_tests {
             r.normal_font(),
             fc,
             &HashMap::new(),
-            charts,
+            &r.chart_paint(charts, fc),
             selected,
             None,
             None,
@@ -3279,7 +3278,7 @@ mod chart_tests {
         });
         assert!(moved, "chart scrolls with the grid content");
         // An EMPTY chart map (key unresolvable) paints no chart marks at all.
-        assert_eq!(chart_marker_count(&paint_ops(&r, &fc, &HashMap::new(), None, 0.0, 0.0)), 0);
+        assert_eq!(chart_marker_count(&paint_ops(&r, &fc, &Default::default(), None, 0.0, 0.0)), 0);
     }
 
     #[test]
@@ -3294,7 +3293,7 @@ mod chart_tests {
         let fc = calibri_font_cache();
         let r = renderer("");
         let rec = RecordingPainter::new();
-        r.paint_grid_into(&rec, 0, 0.0, 0.0, 640.0, 480.0, 1.0, &fc, &HashMap::new(), None, None, None)
+        r.paint_grid_into(&rec, 0, 0.0, 0.0, 640.0, 480.0, 1.0, &fc, &Default::default(), None, None, None)
             .expect("grid viewport records through the RecordingPainter");
         let cmds = rec.take();
         assert!(!cmds.is_empty(), "the grid viewport must record draw commands off-thread");
@@ -3318,7 +3317,7 @@ mod chart_tests {
         let r = renderer("");
 
         let base = RecordingPainter::new();
-        r.paint_grid_into(&base, 0, 0.0, 0.0, 640.0, 480.0, 1.0, &fc, &HashMap::new(), None, None, None)
+        r.paint_grid_into(&base, 0, 0.0, 0.0, 640.0, 480.0, 1.0, &fc, &Default::default(), None, None, None)
             .expect("base grid records");
         let base_cmds = base.take();
         assert!(
@@ -3335,7 +3334,7 @@ mod chart_tests {
             anchor_col: 1,
         };
         let sel_rec = RecordingPainter::new();
-        r.paint_grid_into(&sel_rec, 0, 0.0, 0.0, 640.0, 480.0, 1.0, &fc, &HashMap::new(), None, None, Some(sel))
+        r.paint_grid_into(&sel_rec, 0, 0.0, 0.0, 640.0, 480.0, 1.0, &fc, &Default::default(), None, None, Some(sel))
             .expect("selection grid records");
         let sel_cmds = sel_rec.take();
         assert!(
@@ -3446,7 +3445,7 @@ mod chart_tests {
         let mut r = super::SmlRenderer::from_xlsx(bytes).expect("from_xlsx");
         let charts = chart_map(&mut r);
         assert!(charts.contains_key("chart::sml::0::rId1"), "part bytes captured");
-        let data = crate::chart::copy_data(&charts["chart::sml::0::rId1"]).expect("copy data");
+        let data = crate::chart::copy_data(charts.get("chart::sml::0::rId1").expect("a chart")).expect("copy data");
         assert_eq!(data.series.len(), 2);
         assert_eq!(data.series[0].0, "Sales");
         assert_eq!(data.categories, vec!["Q1", "Q2", "Q3", "Q4"]);
@@ -3474,7 +3473,7 @@ mod chart_tests {
         let rec = RecordingPainter::new();
         render::paint_sheet_page(
             &rec, &pages[0], 0.0, 0.0, 816.0, 1056.0, &fc,
-            &HashMap::new(), &charts, None,
+            &HashMap::new(), &r.chart_paint(&charts, &fc), None,
         )
         .expect("paint");
         assert!(chart_marker_count(&rec.take()) >= 1, "print view draws the chart");

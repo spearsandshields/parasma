@@ -1,7 +1,6 @@
 //! What a view of a sheet leaves out (§18.3.1.87): the zeros, and the headings of
 //! its rows and columns.
 
-use std::collections::HashMap;
 
 use crate::engine::displaylist::RecordingPainter;
 use crate::sml::select::{CellRange, CellSelection, GridZone};
@@ -59,7 +58,7 @@ fn a_blank_zero_is_still_there_to_read_and_to_find() {
 /// What the grid draws, headings too, in a view of 300 by 200.
 fn frame(r: &SmlRenderer, selected: Option<CellSelection>) -> Drawn {
     let rec = RecordingPainter::new();
-    r.paint_grid_into(&rec, 0, 0.0, 0.0, 300.0, 200.0, 1.0, &calibri_font_cache(), &HashMap::new(), None, None, selected)
+    r.paint_grid_into(&rec, 0, 0.0, 0.0, 300.0, 200.0, 1.0, &calibri_font_cache(), &Default::default(), None, None, selected)
         .expect("grid");
     drawn(rec.take(), (0.0, 0.0))
 }
@@ -121,7 +120,7 @@ fn a_frozen_pane_without_headings_holds_its_rows_at_the_top() {
     let without = xml(r#"showRowColHeaders="0""#);
     let rec = RecordingPainter::new();
     without
-        .paint_grid_into(&rec, 0, 0.0, 200.0, 300.0, 200.0, 1.0, &fc, &HashMap::new(), None, None, None)
+        .paint_grid_into(&rec, 0, 0.0, 200.0, 300.0, 200.0, 1.0, &fc, &Default::default(), None, None, None)
         .expect("grid");
     let view = drawn(rec.take(), (0.0, 0.0));
     let line = |text: &str| view.texts.iter().find(|t| t.text == text).map(|t| t.y);

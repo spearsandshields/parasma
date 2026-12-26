@@ -176,7 +176,7 @@ fn drawn(cmds: &[DrawCmd], corner: (f64, f64)) -> Vec<(&str, f64, f64, f64)> {
 
 fn on_grid(r: &SmlRenderer, scroll: (f64, f64)) -> Vec<DrawCmd> {
     let rec = RecordingPainter::new();
-    r.paint_grid_into(&rec, 0, scroll.0, scroll.1, 600.0, 400.0, 1.0, &calibri_font_cache(), &HashMap::new(), None, None, None).expect("grid");
+    r.paint_grid_into(&rec, 0, scroll.0, scroll.1, 600.0, 400.0, 1.0, &calibri_font_cache(), &Default::default(), None, None, None).expect("grid");
     rec.take()
 }
 
@@ -261,7 +261,7 @@ fn paper_has_no_marks() {
     let fonts = calibri_font_cache();
     let pages = r.paginate_all(&fonts);
     let rec = RecordingPainter::new();
-    render::paint_sheet_page(&rec, &pages[0], 0.0, 0.0, 816.0, 1056.0, &fonts, &HashMap::new(), &HashMap::new(), None).expect("paper");
+    render::paint_sheet_page(&rec, &pages[0], 0.0, 0.0, 816.0, 1056.0, &fonts, &HashMap::new(), &Default::default(), None).expect("paper");
     assert!(drawn(&rec.take(), (0.0, 0.0)).is_empty());
 }
 

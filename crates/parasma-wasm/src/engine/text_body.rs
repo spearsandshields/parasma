@@ -50,6 +50,19 @@ pub(crate) struct BodyTheme {
 }
 
 impl BodyTheme {
+    /// The theme part `xml` as the texts of a document or a workbook use it. Neither has a
+    /// `p:clrMap`: the names of text and background are the first four slots, and the settings
+    /// of a document can map each name anew
+    /// ([`ThemeFonts::mapping`](crate::engine::fonts::ThemeFonts::mapping)).
+    pub(crate) fn read(xml: &str) -> Self {
+        let mapped = [("tx1", "dk1"), ("bg1", "lt1"), ("tx2", "dk2"), ("bg2", "lt2")];
+        BodyTheme {
+            scheme: fonts::theme_colors(xml),
+            clrmap: mapped.map(|(name, slot)| (name.to_string(), slot.to_string())).into(),
+            fonts: ThemeFontScheme::read(xml),
+        }
+    }
+
     /// Resolve a scheme slot name (`dk1`/`accent1`/…) to its `#rrggbb` hex.
     pub(crate) fn slot_hex(&self, slot: &str) -> Option<String> {
         self.scheme.get(slot).map(|h| format!("#{}", h.to_lowercase()))
@@ -577,6 +590,11 @@ impl BodyRun {
             None if self.capitals != Capitals::None => shown.extend(c.to_uppercase()),
             None => shown.push(c),
         }
+    }
+
+    /// Letters that look like these, with the text `text`.
+    pub(crate) fn writing(&self, text: String, fonts: &FontCache) -> BodyRun {
+        BodyRun { stand_ins: stand_ins(&text, &self.family_complex, fonts), text, ..self.clone() }
     }
 
     /// All of it as it is drawn.

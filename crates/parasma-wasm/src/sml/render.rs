@@ -23,10 +23,10 @@ use ooxml_sml::types::HorizontalAlignment;
 use wasm_bindgen::JsValue;
 use web_sys::ImageBitmap;
 
+use crate::chart::ChartPaint;
 use crate::cull::Rect;
 use crate::engine::border::{stroke_styled, Edge, EdgeSide};
 use crate::engine::fonts::{self, FaceCache, FontCache};
-use crate::engine::images::PartBytes;
 use crate::engine::paint::Painter;
 use crate::engine::transform::{Mat, Xywh};
 use crate::engine::units::pt_to_px;
@@ -144,7 +144,7 @@ pub(crate) fn paint_sheet_page(
     page_h: f64,
     font_cache: &FontCache,
     bitmaps: &HashMap<String, ImageBitmap>,
-    charts: &HashMap<String, PartBytes>,
+    charts: &ChartPaint,
     search: Option<&SearchHighlight>,
 ) -> Result<(), JsValue> {
     paint_sheet_page_clipped(
@@ -177,7 +177,7 @@ pub(crate) fn paint_sheet_page_clipped(
     page_h: f64,
     font_cache: &FontCache,
     _bitmaps: &HashMap<String, ImageBitmap>,
-    charts: &HashMap<String, PartBytes>,
+    charts: &ChartPaint,
     clip: Option<&Rect>,
     search: Option<&SearchHighlight>,
 ) -> Result<(), JsValue> {
@@ -252,7 +252,7 @@ pub(crate) fn paint_sheet_page_clipped(
 /// Paint `objects`, the lowest first, on a sheet whose content begins at `origin`. One
 /// that fails is not whole, and the others are: a picture that cannot be drawn is no
 /// reason to lose the page.
-fn paint_objects(p: &dyn Painter, objects: &[Shown], origin: (f64, f64), charts: &HashMap<String, PartBytes>) {
+fn paint_objects(p: &dyn Painter, objects: &[Shown], origin: (f64, f64), charts: &ChartPaint) {
     for object in objects {
         let _ = object.paint(p, origin, charts);
     }
@@ -1309,7 +1309,7 @@ pub(crate) fn paint_grid_viewport(
     normal_font: &SheetFont,
     font_cache: &FontCache,
     _bitmaps: &HashMap<String, ImageBitmap>,
-    charts: &HashMap<String, PartBytes>,
+    charts: &ChartPaint,
     selected_object: Option<&str>,
     search: Option<&SearchHighlight>,
     cell_sel: Option<&super::select::CellSelPaint>,
@@ -1512,7 +1512,7 @@ fn paint_grid_region(
     gut_w: f64,
     gut_h: f64,
     font_cache: &FontCache,
-    charts: &HashMap<String, PartBytes>,
+    charts: &ChartPaint,
     selected_object: Option<&str>,
     search: Option<&SearchHighlight>,
     cell_sel: Option<&super::select::CellSelPaint>,
@@ -1588,7 +1588,7 @@ pub(crate) fn paint_chart_sheet(
     page: (f64, f64),
     (left, top, view_w, view_h): Xywh,
     font_cache: &FontCache,
-    charts: &HashMap<String, PartBytes>,
+    charts: &ChartPaint,
     selected_object: Option<&str>,
     search: Option<&SearchHighlight>,
 ) {

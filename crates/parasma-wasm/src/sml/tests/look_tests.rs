@@ -111,8 +111,8 @@ pub(super) fn painted(r: &SmlRenderer, fc: &FontCache) -> ([Vec<DrawCmd>; 2], (f
     let page = &r.paginate_all(fc)[0];
     let corner = grid::gutter_dims(page);
     let (on_grid, on_paper) = (RecordingPainter::new(), RecordingPainter::new());
-    r.paint_grid_into(&on_grid, 0, 0.0, 0.0, 1200.0, 600.0, 1.0, fc, &HashMap::new(), None, None, None).expect("grid");
-    render::paint_sheet_page(&on_paper, page, 0.0, 0.0, 816.0, 1056.0, fc, &HashMap::new(), &HashMap::new(), None)
+    r.paint_grid_into(&on_grid, 0, 0.0, 0.0, 1200.0, 600.0, 1.0, fc, &Default::default(), None, None, None).expect("grid");
+    render::paint_sheet_page(&on_paper, page, 0.0, 0.0, 816.0, 1056.0, fc, &HashMap::new(), &Default::default(), None)
         .expect("paper");
     ([on_grid.take(), on_paper.take()], corner)
 }

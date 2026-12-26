@@ -1,7 +1,6 @@
 //! The boxes and lines of a sheet stand on whole device pixels, at any zoom and
 //! wherever the sheet is scrolled to: where one ends the next begins.
 
-use std::collections::HashMap;
 
 use crate::engine::displaylist::{DrawCmd, RecordingPainter};
 use crate::engine::paint::{dashes_on_pixels, on_pixels};
@@ -36,7 +35,7 @@ fn sheet(xml: &str) -> SmlRenderer {
 /// device pixels, the last on top.
 pub(super) fn painted(r: &SmlRenderer, scale: f64, scroll: (f64, f64)) -> Vec<(String, [f64; 4])> {
     let rec = RecordingPainter::new();
-    r.paint_grid_into(&rec, 0, scroll.0, scroll.1, 1200.0, 600.0, 1.0, &calibri_font_cache(), &HashMap::new(), None, None, None).expect("grid");
+    r.paint_grid_into(&rec, 0, scroll.0, scroll.1, 1200.0, 600.0, 1.0, &calibri_font_cache(), &Default::default(), None, None, None).expect("grid");
     filled(rec.take(), scale)
 }
 

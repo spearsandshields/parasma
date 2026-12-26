@@ -1,7 +1,6 @@
 //! What cells are filled with (§18.8.20): colours, patterns and gradients.
 
 use std::cell::Cell;
-use std::collections::HashMap;
 
 use ooxml_sml::types::{Fill, PatternFill, PatternType};
 
@@ -31,7 +30,7 @@ fn read(fill: &str) -> Option<CellFill> {
 
 fn grid(r: &SmlRenderer, (x, y): (f64, f64)) -> Vec<DrawCmd> {
     let rec = RecordingPainter::new();
-    r.paint_grid_into(&rec, 0, x, y, 1200.0, 600.0, 1.0, &calibri_font_cache(), &HashMap::new(), None, None, None).expect("grid");
+    r.paint_grid_into(&rec, 0, x, y, 1200.0, 600.0, 1.0, &calibri_font_cache(), &Default::default(), None, None, None).expect("grid");
     rec.take()
 }
 

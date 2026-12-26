@@ -107,13 +107,15 @@ static ALLOC_CENSUS: alloc_census::Counting = alloc_census::Counting;
 #[cfg(test)]
 mod ground_truth;
 
+use chart::{ChartPaint, Charts};
 use engine::color::highlight_color_to_css;
 use engine::fonts::{
     parse_theme_fonts, resolve_font_with_fallbacks, script_face, theme_font_bidi_language,
     text_has_complex, text_has_east_asia, DEFAULT_COMPLEX_FAMILY, DEFAULT_EAST_ASIA_FAMILY,
     DEFAULT_FONT_FAMILY, DEFAULT_FONT_PT, FontCache, ThemeFonts,
 };
-use engine::images::{ImageBytes, MediaParts, PartBytes, PictureStyle};
+use engine::images::{ImageBytes, MediaParts, PictureStyle};
+use engine::text_body::BodyTheme;
 use engine::transform::grown;
 use engine::units::{pt_to_px, twips_to_px};
 use wml::balance::{self, PageTop};
@@ -805,6 +807,8 @@ pub(crate) struct WmlRenderer {
     default_ppr: Option<ooxml_wml::types::CTPPrGeneral>,
     /// Theme font mappings (major/minor → actual font family name).
     theme_fonts: ThemeFonts,
+    /// The theme as the texts of its charts use it.
+    text_theme: BodyTheme,
     /// Footnotes keyed by id, their separators with them (`wml::notes::by_id`).
     /// Loaded from word/footnotes.xml during load_docx.
     footnotes: HashMap<i64, FootnoteEndnote>,
@@ -1895,7 +1899,7 @@ pub struct Viewer {
     image_bitmaps: RefCell<HashMap<String, ImageBitmap>>,
     /// Chart XML bytes keyed by "chart::<chartRelId>". Stored during load_docx
     /// so render_page can parse and render charts directly from the XML.
-    chart_xml: RefCell<HashMap<String, PartBytes>>,
+    chart_xml: RefCell<Charts>,
     /// Parsed EMF and WMF drawing programs keyed by image rel-id, one for all the ids of
     /// a part. Populated ONCE in the
     /// image-extraction loop (parse-once, not per repaint/zoom) when the picture
@@ -2110,7 +2114,7 @@ impl Viewer {
             images: RefCell::new(HashMap::new()),
             image_rel_ids: RefCell::new(HashSet::new()),
             image_bitmaps: RefCell::new(HashMap::new()),
-            chart_xml: RefCell::new(HashMap::new()),
+            chart_xml: RefCell::default(),
             #[cfg(feature = "emf")]
             emf_pics: RefCell::new(HashMap::new()),
             doc_dates: RefCell::new(field::DocDates::default()),
@@ -2296,13 +2300,13 @@ impl Viewer {
 
         let settings = doc.package_mut().read_part_string("word/settings.xml").ok();
         let bidi_language = settings.as_deref().and_then(theme_font_bidi_language);
-        let mut theme_fonts = doc.package_mut()
-            .read_part_string("word/theme/theme1.xml")
-            .map(|xml| parse_theme_fonts(&xml, bidi_language.as_deref()))
-            .unwrap_or_else(|_| ThemeFonts::empty());
+        let theme = doc.package_mut().read_part_string("word/theme/theme1.xml").ok();
+        let mut theme_fonts = theme.as_deref().map_or_else(ThemeFonts::empty, |xml| parse_theme_fonts(xml, bidi_language.as_deref()));
         if let Some(settings) = &settings {
             theme_fonts.read_color_mapping(settings);
         }
+        let mut text_theme = theme.as_deref().map(BodyTheme::read).unwrap_or_default();
+        text_theme.clrmap.extend(theme_fonts.mapping.clone());
 
         // The pictures and charts of the body at any depth, those in the
         // story of a text box, a legacy one too, with them: every paragraph
@@ -2522,6 +2526,7 @@ impl Viewer {
             style_ctx,
             default_ppr,
             theme_fonts,
+            text_theme,
             footnotes: footnotes_map,
             endnotes: endnotes_map,
             note_marks,
@@ -2567,12 +2572,10 @@ impl Viewer {
         self.read_metafiles();
         // Drain the renderer's chart part XML into the shared `chart_xml` map so
         // the grid/print paint and the copy seams (`chartData` /
-        // `renderChartToCanvas`) feed the SHARED `crate::chart::render_chart`
+        // `renderChartToCanvas`) paint from the shared [`Charts`]
         // (the exact loadPptx contract). Keys are sheet-namespaced
         // (`chart::sml::{sheetIdx}::{relId}`) and cleared on every doc switch.
-        for (key, xml) in renderer.take_charts() {
-            self.chart_xml.borrow_mut().insert(key, xml);
-        }
+        self.chart_xml = RefCell::new(renderer.take_charts().into_iter().collect());
         // The SML print-page box → shared page_size. A chart sheet has its own (`chart_page`).
         let pb = renderer.page_box();
         let mut geo = PageGeometry::us_letter();
@@ -2620,11 +2623,9 @@ impl Viewer {
         #[cfg(feature = "emf")]
         self.read_metafiles();
         // Drain the renderer's chart part XML into the shared `chart_xml` map so
-        // the slide paint can feed it to the shared `crate::chart::render_chart`
+        // the slide paint finds it in the shared [`Charts`]
         // (the WML chart registry, extended to the keys of `pml::shape::chart_key`).
-        for (key, xml) in renderer.take_charts() {
-            self.chart_xml.borrow_mut().insert(key, xml);
-        }
+        self.chart_xml = RefCell::new(renderer.take_charts().into_iter().collect());
         // The slide box → shared page_size (uniform across slides).
         let (w, h) = renderer.page_box();
         let mut geo = PageGeometry::us_letter();
@@ -2640,6 +2641,7 @@ impl Viewer {
     /// in the browser via the FontFace API for `fillText` rendering.
     #[wasm_bindgen(js_name = loadFont)]
     pub fn load_font(&mut self, family: &str, data: Vec<u8>, weight: u16, italic: bool) -> Result<(), JsValue> {
+        self.chart_xml.borrow().forget_layouts();
         self.font_cache.insert(family, data, weight, italic)
             .map_err(|e| JsValue::from_str(&e))
     }
@@ -2648,6 +2650,7 @@ impl Viewer {
     /// use fonts loaded under `to_family`.
     #[wasm_bindgen(js_name = addFontAlias)]
     pub fn add_font_alias(&mut self, from_family: &str, to_family: &str) {
+        self.chart_xml.borrow().forget_layouts();
         self.font_cache.add_alias(from_family, to_family);
     }
 
@@ -2675,6 +2678,11 @@ impl Viewer {
         for pic in self.emf_pics.borrow().values() {
             let fonts = pic.text_fonts().into_iter().filter(|font| !font.is_east_asian());
             families.extend(fonts.map(|font| font.face).filter(|face| !face.is_empty()));
+        }
+        // The fonts of the charts.
+        let charts = self.chart_xml.borrow();
+        if let Some(paint) = self.chart_paint(&charts, "") {
+            families.extend(charts.font_families(paint.theme));
         }
         // SML: the workbook reports its stylesheet fonts directly (normal +
         // per-cell families) so the JS font plan loads substitutes before
@@ -5932,7 +5940,7 @@ impl Viewer {
     /// vector painter's fixed margins/fonts scale WITH the chart instead of
     /// shrinking relatively). Fills the canvas white first (Word charts sit on a
     /// white page; a transparent PNG pastes poorly into dark-themed editors),
-    /// then drives the SHARED `crate::chart::render_chart` through the SAME
+    /// then paints the chart through the SAME
     /// `CanvasPainter` the in-process page paint uses. `ctx` is typed
     /// `CanvasRenderingContext2d` but an `OffscreenCanvasRenderingContext2D`
     /// works identically (duck-typed method surface — the established web-sys
@@ -5959,7 +5967,6 @@ impl Viewer {
             return false;
         }
         let charts = self.chart_xml.borrow();
-        let Some(xml) = charts.get(&rel_key) else { return false };
         let images = self.image_bitmaps.borrow();
         let painter = crate::engine::paint::CanvasPainter::new(ctx, &images);
         ctx.save();
@@ -5967,7 +5974,7 @@ impl Viewer {
         // White ground under the vectors (see doc comment).
         ctx.set_fill_style_str("#ffffff");
         ctx.fill_rect(0.0, 0.0, w_px / scale, h_px / scale);
-        let ok = self.with_chart_scheme(&rel_key, || crate::chart::render_chart(xml, &painter, 0.0, 0.0, w_px / scale, h_px / scale));
+        let ok = self.chart_paint(&charts, &rel_key).is_some_and(|charts| charts.paint(&painter, &rel_key, (0.0, 0.0, w_px / scale, h_px / scale)));
         ctx.restore();
         ok
     }
@@ -6426,20 +6433,19 @@ impl Viewer {
         Self::pack_display_list(self.record_page(idx, Some(&win))?)
     }
 
-    /// Run `f` with the loaded document's theme as the chart theme
-    /// (`chart::with_scheme`), so a chart's theme colours are its document's, or on a slide
-    /// those of the slide, which the `key` of the chart names.
+    /// What the charts of the loaded document are painted with: its fonts and its theme, or on a
+    /// slide that of the slide, which the `key` of the chart names.
     #[cfg_attr(not(feature = "pml"), allow(unused_variables))]
-    fn with_chart_scheme<R>(&self, key: &str, f: impl FnOnce() -> R) -> R {
-        match &self.loaded {
-            LoadedDoc::Wml(w) => crate::chart::with_scheme(|n| w.theme_fonts.scheme_color(n).map(str::to_owned), f),
+    fn chart_paint<'a>(&'a self, charts: &'a Charts, key: &str) -> Option<ChartPaint<'a>> {
+        let (theme, on_slide) = match &self.loaded {
+            LoadedDoc::None => return None,
+            LoadedDoc::Wml(w) => (&w.text_theme, false),
             #[cfg(feature = "sml")]
-            LoadedDoc::Sml(s) => crate::chart::with_scheme(s.chart_scheme(), f),
+            LoadedDoc::Sml(s) => (s.text_theme(), false),
             #[cfg(feature = "pml")]
-            LoadedDoc::Pml(p) => crate::chart::with_scheme(p.chart_scheme(pml::shape::slide_of_chart(key).unwrap_or(0)), f),
-            #[allow(unreachable_patterns)]
-            _ => f(),
-        }
+            LoadedDoc::Pml(p) => (p.theme_of(pml::shape::slide_of_chart(key).unwrap_or(0))?, true),
+        };
+        Some(ChartPaint { charts, fonts: &self.font_cache, theme, on_slide })
     }
 
     /// Decodes every EMF and WMF picture of the document once into the drawing program that the
@@ -6462,15 +6468,6 @@ impl Viewer {
         }
     }
 
-    fn paint_wml_page(
-        &self,
-        idx: u32,
-        p: &dyn Painter,
-        clip: Option<&cull::Rect>,
-    ) -> Result<(), JsValue> {
-        self.with_chart_scheme("", || self.paint_wml_page_body(idx, p, clip))
-    }
-
     /// The whole WML page body, painted through an injected `p: &dyn Painter`
     /// (canvas backend for live render, recording backend for the display-list
     /// export). Threaded by `clip`: `None` = full page (byte-identical to the
@@ -6480,7 +6477,7 @@ impl Viewer {
     /// References NO concrete `ctx` and NO `self.image_bitmaps`: the painter owns
     /// image resolution (`draw_image` resolves keys), so the free fns are passed
     /// an empty bitmap map (a dead arg they no longer read).
-    fn paint_wml_page_body(
+    fn paint_wml_page(
         &self,
         idx: u32,
         p: &dyn Painter,
@@ -6566,6 +6563,7 @@ impl Viewer {
         p.set_text_baseline("alphabetic");
 
         let charts = self.chart_xml.borrow();
+        let Some(charts) = self.chart_paint(&charts, "") else { return Ok(()) };
         // Make this page's EMF and WMF pictures reachable to the WML render path's image
         // dispatch (parse-once cache → cheap Rc clones). Feature-off: no field,
         // no call — byte-identical.
@@ -8472,7 +8470,7 @@ mod hyperlink_parse_tests {
     #[test]
     #[cfg(feature = "sml")]
     fn record_grid_records_charts_as_vector_ops_off_thread() {
-        // Grid charts render OFF-THREAD as VECTOR opcodes: render_chart draws only
+        // Grid charts render OFF-THREAD as VECTOR opcodes: a chart draws only
         // through the Painter trait (fill/arc/text), so the recorded display list
         // carries the chart itself — NOT a rasterized placeholder (renderChart-
         // ToCanvas / localChartRaster is the clipboard-COPY seam, never grid paint).

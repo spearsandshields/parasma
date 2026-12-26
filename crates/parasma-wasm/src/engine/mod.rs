@@ -78,11 +78,9 @@ pub(crate) mod shape;
 /// those fonts draw: Word's, and that of drawings and metafiles.
 pub(crate) mod symbol_font;
 /// The text of a drawing: its paragraphs and runs. Slides and their tables,
-/// and the shapes on sheets.
-#[cfg(any(feature = "pml", feature = "sml"))]
+/// the shapes on sheets, and charts.
 pub(crate) mod text_body;
 /// The lines of that text, what they cover and how they are painted.
-#[cfg(any(feature = "pml", feature = "sml"))]
 pub(crate) mod text_lines;
 /// How a drawing turns on its frame (`a:xfrm`): pictures, shapes and their
 /// text, connectors, graphic frames and text boxes in all three formats.

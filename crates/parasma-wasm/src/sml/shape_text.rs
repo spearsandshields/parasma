@@ -19,7 +19,7 @@ use crate::engine::paint::Painter;
 use crate::engine::numfmt::MAX_CELL_CHARS;
 use crate::engine::raw_xml::{child, first_chars};
 use crate::engine::text_body::{
-    self, read_paragraphs, BodyParagraph, BodyRules, BodyTheme, Flow, TextStyleChain, ThemeFontScheme, VAnchor,
+    self, read_paragraphs, BodyParagraph, BodyRules, BodyTheme, Flow, TextStyleChain, VAnchor,
 };
 use crate::engine::text_lines::{lay, paint_found, Letters, Room};
 use crate::engine::transform::{Transform, Xywh};
@@ -37,17 +37,6 @@ pub(crate) const MAX_LETTERS: usize = MAX_CELL_CHARS;
 /// Declared: one that is to shrink to its box does not, and a field with the number of a slide
 /// shows what it had when the file was saved.
 const RULES: BodyRules = BodyRules { default_pt: 11.0, shows_links: false, scale: None, tighter: 0.0, number: None };
-
-/// The theme part `xml` as the texts of a workbook use it. A workbook has no colour
-/// mapping of its own, so that the names of text and background are the first four slots.
-pub(crate) fn text_theme(xml: &str) -> BodyTheme {
-    let mapped = [("tx1", "dk1"), ("bg1", "lt1"), ("tx2", "dk2"), ("bg2", "lt2")];
-    BodyTheme {
-        scheme: crate::engine::fonts::theme_colors(xml),
-        clrmap: mapped.map(|(name, slot)| (name.to_string(), slot.to_string())).into(),
-        fonts: ThemeFontScheme::read(xml),
-    }
-}
 
 /// A text as the file has it.
 ///

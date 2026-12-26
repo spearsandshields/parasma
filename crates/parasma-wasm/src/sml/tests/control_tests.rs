@@ -355,7 +355,7 @@ fn paper_has_a_control_unless_it_says_no() {
     let printed = |more: &str| {
         let r = book(&control("Checkbox", more, "Paid"));
         let (fc, rec): (FontCache, _) = (fonts(), RecordingPainter::new());
-        render::paint_sheet_page(&rec, &r.paginate_all(&fc)[0], 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &HashMap::new(), None).expect("paper");
+        render::paint_sheet_page(&rec, &r.paginate_all(&fc)[0], 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &Default::default(), None).expect("paper");
         rec.take().iter().filter(|cmd| matches!(cmd, DrawCmd::FillText { text, .. } if text == "Paid")).count()
     };
     assert_eq!([printed(""), printed("<x:PrintObject/>"), printed("<x:PrintObject>False</x:PrintObject>")], [1, 1, 0]);

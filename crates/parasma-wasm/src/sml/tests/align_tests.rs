@@ -1,7 +1,6 @@
 //! Where a value stands across its cell, and what shares it (§18.8.1, §18.18.40), on
 //! the grid and on paper.
 
-use std::collections::HashMap;
 
 use crate::engine::displaylist::RecordingPainter;
 use crate::engine::fonts::FontCache;
@@ -173,7 +172,7 @@ fn a_shared_text_stands_still_while_its_first_cell_scrolls_away() {
     let r = sheet(100.0, &[(GENERAL, ACROSS)], &cells, "");
     let at = |scroll: f64| {
         let list = RecordingPainter::new();
-        r.paint_grid_into(&list, 0, scroll, 0.0, 400.0, 300.0, 1.0, &fc, &HashMap::new(), None, None, None).expect("grid");
+        r.paint_grid_into(&list, 0, scroll, 0.0, 400.0, 300.0, 1.0, &fc, &Default::default(), None, None, None).expect("grid");
         drawn(list.take(), (0.0, 0.0)).texts.iter().find(|t| t.text.starts_with("a title")).expect("the title").x + scroll
     };
     assert!(near(at(0.0), at(150.0)) && near(at(0.0), at(230.0)));

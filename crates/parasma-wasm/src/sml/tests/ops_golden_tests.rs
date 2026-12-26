@@ -108,7 +108,7 @@ fn print_page_paint_stream_golden() {
         1056.0,
         &fc,
         &HashMap::new(),
-        &HashMap::new(),
+        &Default::default(),
         None,
     )
     .expect("paint");

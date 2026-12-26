@@ -56,6 +56,18 @@ are held stable regardless.
 
 ### Fixed
 
+- Charts: a chart shows its title and the titles of its axes. One with a single series that
+  says nothing of a title has the name of the series for it, as in Office. All its texts
+  have the fonts, the sizes, the colours and the angles that the file gives them, where they
+  were small letters of one font, and the viewer loads the fonts that charts ask for. Long
+  names of categories go on in a second line or turn, and some are left out where there is no
+  room for all. They ran into each other. A text of a chart has at most 2,000 letters.
+- Charts: the plot, the titles and the legend stand where the author put them. The plot has
+  the room that the labels leave it, so that long numbers beside it are no longer cut off.
+  Bars, slices, grounds and titles have the gradients, the patterns and the lines of the
+  file, and the series of a line chart have lines in the legend. A scatter chart whose
+  points have no lines shows points alone. A chart on a slide has no white ground unless it
+  asks for one.
 - Documents, spreadsheets and presentations: a picture has the colours that its file gives
   it: greyscale, black and white, two tones, more or less brightness and contrast, or one
   colour of it transparent. It had its own colours. The tones can differ from those in

@@ -140,7 +140,7 @@ fn paper_has_a_note_only_if_the_sheet_says_so() {
         let r = book("B2 F2", setup, &shape);
         let fc = fonts();
         let rec = RecordingPainter::new();
-        render::paint_sheet_page(&rec, &r.paginate_all(&fc)[0], 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &HashMap::new(), None).expect("paper");
+        render::paint_sheet_page(&rec, &r.paginate_all(&fc)[0], 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &Default::default(), None).expect("paper");
         words(&rec.take()).len()
     };
     assert_eq!(printed(r#"<pageSetup cellComments="asDisplayed"/>"#), 1);
@@ -280,7 +280,7 @@ fn paper_has_a_preview_unless_it_says_no() {
     let printed = |more: &str| {
         let r = with_previews("", &preview(1025, "rId1", "", more));
         let (fc, rec) = (fonts(), RecordingPainter::new());
-        render::paint_sheet_page(&rec, &r.paginate_all(&fc)[0], 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &HashMap::new(), None).expect("paper");
+        render::paint_sheet_page(&rec, &r.paginate_all(&fc)[0], 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &Default::default(), None).expect("paper");
         rec.take().iter().filter(|cmd| matches!(cmd, DrawCmd::DrawImage { .. })).count()
     };
     assert_eq!(printed(""), 1);
@@ -329,7 +329,7 @@ fn a_drawing_of_many_sheets_is_read_only_so_often() {
     let sheets_with_a_box = |most: usize| {
         let mut r = opened(&sheets, &[("xl/comments1.xml", &notes)]);
         assert!(r.drawings.is_empty(), "the drawing is not in the file");
-        r.read_attached(&mut OpcPackage::open(&whole).expect("a package"), &Common::new(""), most);
+        r.read_attached(&mut OpcPackage::open(&whole).expect("a package"), &Common::new("", &Default::default()), most);
         r.drawings.len()
     };
     assert_eq!(sheets_with_a_box(usize::MAX), 4);
