@@ -330,7 +330,7 @@ impl PmlRenderer {
             // Cropped, faded, outlined and turned by its style. One without a bitmap is a
             // grey box, which says that something is missing, but not on each slide.
             SlideObject::Picture(pic) => {
-                if shows(grown(pic.transform().bounds(pic.frame()), PictureStyle::margin(pic.style.as_deref()))) {
+                if shows(grown(pic.transform().bounds(pic.frame()), PictureStyle::margin(pic.style.as_deref(), (pic.w, pic.h)))) {
                     if is_artwork {
                         p.leave_missing_images(true);
                     }
@@ -450,7 +450,7 @@ fn paint_line(p: &dyn Painter, line: &SlideConnector) {
             let heads = [&line.head_arrow, &line.tail_arrow].into_iter().flatten().map(|head| &head[..]);
             effect::with_corners((pen + outside([&line.path[..]], size)).max(outside(heads, size)), pen)
         };
-        if !line.effects.draw(p, (line.x, line.y, line.w, line.h), ink, |p, _| draw(p))? {
+        if !line.effects.draw(p, (line.x, line.y, line.w, line.h), line.outline.width_px / 2.0, ink, |p, _| draw(p))? {
             p.save();
             let _ = p.translate(line.x, line.y);
             let _ = effect::cast(p, line.effects.shadow.as_ref(), || draw(p));

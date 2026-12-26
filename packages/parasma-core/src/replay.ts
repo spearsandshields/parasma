@@ -80,9 +80,9 @@ export const OP_LEAVE_MISSING_IMAGES = 45;
 /** As `OP_DRAW_IMAGE_CROP`, with the text of a `Recolor` (recolor.ts) after the key. */
 export const OP_DRAW_IMAGE_RECOLORED = 46;
 /**
- * An object with effects: the text of its `Effects` (effects.ts), the width and height of
- * its frame, how far its ink reaches out of that, how many numbers follow, and these: the
- * commands that draw it, its frame's corner at the origin.
+ * An object with effects: the text of its `Effects` and the numbers of its `Extent`
+ * (effects.ts), how many numbers follow, and these: the commands that draw it, its frame's
+ * corner at the origin.
  */
 export const OP_DRAW_WITH_EFFECTS = 47;
 // pattern-tile sub-tags (mirror engine/displaylist.rs TILE_LINE / TILE_DOT).
@@ -571,7 +571,7 @@ export function replayDisplayList(
         break;
       case OP_DRAW_WITH_EFFECTS: {
         const effects = JSON.parse(str()) as Effects;
-        const extent = { w: next(), h: next(), ink: next() };
+        const extent = { w: next(), h: next(), pen: next(), ink: next() };
         const count = next();
         const object = opcodes.subarray(i, (i += count));
         const missing = leavesMissing;

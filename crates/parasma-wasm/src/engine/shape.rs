@@ -17,7 +17,7 @@ use wasm_bindgen::JsValue;
 
 use ooxml_dml::types::{
     Blip, BlipFillProperties, CTLineEndProperties, CTRelativeRect, CTShapeProperties, CTStyleMatrix,
-    CTStyleMatrixReference, EGColorChoice, EGFillProperties,
+    CTStyleMatrixReference, EGColorChoice, EGEffectProperties, EGFillProperties,
     EGLineFillProperties, LineProperties, STCompoundLine, STSchemeColorVal, ShapeStyle,
 };
 
@@ -266,7 +266,8 @@ impl ShapePaint {
     /// by its frame grows the frame by this, so a line whose frame has no
     /// height is drawn in every window its stroke reaches.
     pub(crate) fn ink_margin(&self, size: (f64, f64)) -> f64 {
-        self.ink(size) + self.effects.reach()
+        let ink = self.ink(size);
+        ink + self.effects.reach((size.0 + 2.0 * ink, size.1 + 2.0 * ink))
     }
 
     /// How far past its `w` by `h` px frame its ink reaches, px: its silhouette,
@@ -309,7 +310,7 @@ impl ShapePaint {
     /// whatever its `rotWithShape` (§20.1.8.33, §20.1.8.47).
     pub(crate) fn paint_fill(&self, p: &dyn Painter, frame: Xywh) -> Painted {
         let ink = || effect::with_corners(self.ink((frame.2, frame.3)), self.pen());
-        let all = self.effects.draw(p, frame, ink, |p, frame| {
+        let all = self.effects.draw(p, frame, self.pen(), ink, |p, frame| {
             self.fill(p, frame, None);
             self.stroke(p, frame, None);
             Ok(())
@@ -1014,9 +1015,19 @@ pub(crate) fn shape_effects(
 
 /// The effects of the effect style that `r` names.
 pub(crate) fn style_effects(r: &CTStyleMatrixReference, format: Option<&CTStyleMatrix>, scheme: SchemeColor, turn: Transform) -> Effects {
-    let styles = format.map(|format| &format.effect_style_lst.effect_style);
-    let named = (r.idx as usize).checked_sub(1).and_then(|at| styles?.get(at)?.effect_properties.as_deref());
-    named.map_or_else(Effects::default, |named| Effects::of(named, &with_placeholder(r, scheme), turn))
+    effect_style(r, format).map_or_else(Effects::default, |named| Effects::of(named, &with_placeholder(r, scheme), turn))
+}
+
+fn effect_style<'a>(r: &CTStyleMatrixReference, format: Option<&'a CTStyleMatrix>) -> Option<&'a EGEffectProperties> {
+    let styles = &format?.effect_style_lst.effect_style;
+    styles.get((r.idx as usize).checked_sub(1)?)?.effect_properties.as_deref()
+}
+
+/// Whether [`shape_effects`] has a reflection, which can lie as far away as the shape is large.
+pub(crate) fn has_reflection(sp_pr: &CTShapeProperties, style: Option<&ShapeStyle>, format: Option<&CTStyleMatrix>) -> bool {
+    let own = sp_pr.effect_properties.as_deref();
+    let named = own.or_else(|| effect_style(&style?.effect_ref, format));
+    matches!(named, Some(EGEffectProperties::EffectLst(list)) if list.reflection.is_some())
 }
 
 /// How wide or how long a line's end decoration is: DrawingML's `sm`, `med`

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::engine::displaylist::{landed, transform_at_each_cmd, DrawCmd, Matrix, RecordingPainter};
+use crate::engine::displaylist::{landed, objects_with_effects, transform_at_each_cmd, DrawCmd, Matrix, RecordingPainter};
 use crate::engine::fonts::FontCache;
 use crate::engine::units::EMU_PER_PX;
 use crate::sml::grid::{gutter_dims, SheetPage};
@@ -506,6 +506,20 @@ fn a_shape_shows_as_far_as_its_line_reaches() {
     assert!(shows(0, 3 * ROW + 15));
     assert!(!shows(3 * COL + 45, 0));
     assert!(!shows(0, 3 * ROW + 45));
+}
+
+/// The reflection of a large shape shows far from its frame, and so does that of a picture.
+#[test]
+fn a_reflection_shows_where_the_frame_does_not() {
+    let below = r#"<a:effectLst><a:reflection dir="5400000" sy="-100000"/></a:effectLst>"#;
+    let picture = PICTURE.replace("<xdr:spPr/>", &format!("<xdr:spPr>{RECT}{below}</xdr:spPr>"));
+    let styled = |effects: &str| shape(&format!("{RECT}{}{effects}", solid(RED)), "");
+    for (what, object, want) in [("shape", styled(below), 1), ("picture", picture, 1), ("plain", styled(""), 0)] {
+        // The frame ends at 800, and the reflection at 1580.
+        let mut r = drawn(&cells("H90"), &between((1, 1), (9, 40), &object));
+        let (cmds, _) = grid_cmds(&mut r, (0.0, 1300.0), (100.0, 100.0), &calibri_font_cache());
+        assert_eq!(objects_with_effects(&cmds).len(), want, "{what}");
+    }
 }
 
 /// All parts of the grid, frames and pages have one shape, which is made ready once.

@@ -26,7 +26,7 @@ use crate::engine::images::{draw_picture, PartBytes, PictureStyle};
 use crate::engine::paint::Painter;
 use crate::engine::raw_shape::{child_space, emu_pair, group_fill, key_picture, member_click, member_is_hidden, pic_style, scheme_hex, shape_props, xfrm_of};
 use crate::engine::raw_xml::{child, elements, raw_attr, understood, xml_local_name};
-use crate::engine::shape::{GroupFill, ShapePaint, ShapeProps};
+use crate::engine::shape::{has_reflection, GroupFill, ShapePaint, ShapeProps};
 use crate::engine::text_body::BodyTheme;
 use crate::engine::transform::{EmuBox, GroupTransform, Transform, Xywh};
 use crate::engine::typed_xml::{parse_as, xml_reader};
@@ -45,7 +45,7 @@ pub(crate) const MAX_IN_VIEW: usize = 10_000;
 /// How far beyond a view a shape is looked at, px, for what it draws past its frame: half
 /// its line, line ends, a shadow and a text that is too large for it. Only then is it
 /// known how far they really reach. Declared: what reaches further shows only while the
-/// frame is nearer than that.
+/// frame is nearer than that, but for a reflection.
 const REACH: f64 = 256.0;
 
 /// The most letters of shapes that a view draws, those of the topmost first, three times
@@ -137,6 +137,11 @@ impl std::fmt::Debug for Look {
 }
 
 impl Shape {
+    fn has_reflection(&self) -> bool {
+        let format = self.common.theme.format_scheme.as_deref();
+        matches!(&self.look, Look::Drawing(Some(props)) if has_reflection(&props.typed, self.style.as_ref(), format))
+    }
+
     /// One of a legacy drawing.
     pub(super) fn legacy(look: VmlShape, control: Option<Control>, text: Option<ShapeText>, common: &Rc<Common>) -> Self {
         Shape { look: Look::Vml(Box::new(look.bare()), control), style: None, text, common: common.clone() }
@@ -587,7 +592,7 @@ pub(crate) struct Shown<'a> {
 /// Those of `objects` that show in `view`, at most the topmost [`MAX_IN_VIEW`], with at
 /// most [`MAX_LETTERS_IN_VIEW`], and what `search` finds in them. They stay in their order.
 pub(crate) fn in_view<'a>(objects: &'a [PageObject], view: &Rect, fonts: &FontCache, search: Option<&SearchHighlight<'a>>) -> Vec<Shown<'a>> {
-    let near = objects.iter().rev().filter(|object| object.shows(view, REACH)).take(MAX_IN_VIEW);
+    let near = objects.iter().rev().filter(|object| object.shows(view, object.room())).take(MAX_IN_VIEW);
     let mut left = Some(MAX_LETTERS_IN_VIEW);
     let mut seen = Vec::new();
     for object in near {
@@ -637,23 +642,31 @@ impl PageObject {
     pub(crate) fn is_on(&self, page: &Rect) -> bool {
         let (x, y, w, h) = self.bounds();
         match &self.what {
-            Placed::Shape(shape) => self.shows(page, REACH) && (shape.letters() > 0 || self.shows(page, self.ink())),
+            Placed::Shape(shape) => self.shows(page, self.room()) && (shape.letters() > 0 || self.shows(page, self.ink())),
             _ => x < page.x1 && x + w > page.x0 && y < page.y1 && y + h > page.y0,
         }
     }
 
-    /// Whether `view` meets it, a shape with `room` around it.
+    /// Whether `view` meets it with `room` around it.
     fn shows(&self, view: &Rect, room: f64) -> bool {
         let (x, y, w, h) = self.bounds();
-        let room = if matches!(self.what, Placed::Shape(_)) { room } else { 0.0 };
         view.intersects(x - room, y - room, x + w + room, y + h + room)
+    }
+
+    /// How far around it is looked for what it draws, before a shape is laid out.
+    fn room(&self) -> f64 {
+        match &self.what {
+            Placed::Shape(shape) if shape.shape.has_reflection() => REACH.max(self.ink()),
+            Placed::Shape(_) => REACH,
+            Placed::Picture { .. } | Placed::Chart(_) => self.ink(),
+        }
     }
 
     /// How far past its frame it draws, but for its text.
     fn ink(&self) -> f64 {
         match &self.what {
             Placed::Shape(shape) => shape.paint().ink_margin(shape.size),
-            Placed::Picture { style, .. } => PictureStyle::margin(style.as_deref()),
+            Placed::Picture { style, .. } => PictureStyle::margin(style.as_deref(), (self.frame.2, self.frame.3)),
             Placed::Chart(_) => 0.0,
         }
     }

@@ -6600,7 +6600,7 @@ impl Viewer {
             l.drawings().any(|(item, frame, turn)| match &item.text_box {
                 Some(tb) => keep_box(clip, &tb.frame, frame, &tb.floats.members),
                 None => {
-                    let (x, y, w, h) = grown(turn.bounds(frame), item.image.as_ref().map_or(0.0, |image| PictureStyle::margin(image.style.as_deref())));
+                    let (x, y, w, h) = grown(turn.bounds(frame), item.image.as_ref().map_or(0.0, |image| PictureStyle::margin(image.style.as_deref(), (frame.2, frame.3))));
                     cull::keep(clip, x, y, x + w, y + h)
                 }
             })
@@ -6627,7 +6627,7 @@ impl Viewer {
                 || row.cells.iter().flat_map(|c| &c.lines).any(keep_drawings)
         };
         fn covered(ai: &AnchoredImageLayout) -> engine::transform::Xywh {
-            grown(ai.transform().bounds(ai.frame()), PictureStyle::margin(ai.style.as_deref()))
+            grown(ai.transform().bounds(ai.frame()), PictureStyle::margin(ai.style.as_deref(), (ai.frame().2, ai.frame().3)))
         }
         let keep_ai = |ai: &AnchoredImageLayout| {
             let (x, y, w, h) = covered(ai);

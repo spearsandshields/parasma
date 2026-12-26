@@ -995,7 +995,7 @@ fn a_connector_casts_its_outer_shadow() {
     }
 }
 
-// ─── Glow and soft edge (`a:effectLst`, §20.1.8.32, §20.1.8.53) ─────────────
+// ─── Glow, soft edge and reflection (`a:effectLst`, §20.1.8.26) ─────────────
 
 /// A red glow of 15 pt, 20 px, at 40 %, and a soft edge of 5 pt.
 const GLOW_MARKUP: &str = r#"<a:effectLst><a:glow rad="190500"><a:srgbClr val="FF0000"><a:alpha val="40000"/></a:srgbClr></a:glow><a:softEdge rad="63500"/></a:effectLst>"#;
@@ -1028,22 +1028,27 @@ fn an_object_on_a_slide_glows_as_one_picture() {
     assert_eq!(cmds.iter().filter(is_ink).count(), 0, "and nothing beside it");
 }
 
-/// A glow is drawn in a window that the shape itself does not reach, and none where it ends.
+/// An effect is drawn in a window that the shape itself does not reach, and not where it
+/// ends: a glow all around, a reflection as far away as the shape is large.
 #[test]
-fn a_glow_shows_in_a_window_beside_its_shape() {
+fn an_effect_shows_in_a_window_beside_its_shape() {
     use crate::engine::displaylist::{objects_with_effects, RecordingPainter};
-    let slide = shape_slide("roundRect", "", "").replace(SHAPE_GREEN_FILL, &format!("{SHAPE_GREEN_FILL}{GLOW_MARKUP}"));
-    let renderer = PmlRenderer::from_pptx(one_slide_deck(&slide)).expect("pptx loads");
-    let fonts = crate::engine::fonts::FontCache::new();
-    let pages = std::cell::RefCell::new(renderer.build_pages_for_test(&fonts));
-    let (x, y, _, h) = pages.borrow()[0].shapes()[0].frame();
-    let glows = |left: f64| {
-        let window = crate::cull::Rect { x0: left, y0: y, x1: left + 5.0, y1: y + h };
-        let rec = RecordingPainter::new();
-        renderer.render_page_clipped(0, &pages, &fonts, &Default::default(), &rec, Some(&window), None, None, None).expect("the slide paints");
-        objects_with_effects(&rec.take()).len()
-    };
-    assert_eq!([x - 40.0, x - 20.0, x + 5.0].map(glows), [0, 1, 1]);
+    let below = r#"<a:effectLst><a:reflection dir="5400000" sy="-100000"/></a:effectLst>"#;
+    for (effects, near, far) in [(GLOW_MARKUP, 15.0, 40.0), (below, 40.0, 1000.0)] {
+        let slide = shape_slide("roundRect", "", "").replace(SHAPE_GREEN_FILL, &format!("{SHAPE_GREEN_FILL}{effects}"));
+        let renderer = PmlRenderer::from_pptx(one_slide_deck(&slide)).expect("pptx loads");
+        let fonts = crate::engine::fonts::FontCache::new();
+        let pages = std::cell::RefCell::new(renderer.build_pages_for_test(&fonts));
+        let (x, y, w, h) = pages.borrow()[0].shapes()[0].frame();
+        let shows = |below: f64| {
+            let top = y + h + below;
+            let window = crate::cull::Rect { x0: x, y0: top, x1: x + w, y1: top + 5.0 };
+            let rec = RecordingPainter::new();
+            renderer.render_page_clipped(0, &pages, &fonts, &Default::default(), &rec, Some(&window), None, None, None).expect("the slide paints");
+            objects_with_effects(&rec.take()).len()
+        };
+        assert_eq!([-5.0, near, far].map(shows), [1, 1, 0], "{effects}");
+    }
 }
 
 // ─── Picture transparency (`a:blip/a:alphaModFix`, §20.1.8.6) ───────────────

@@ -500,9 +500,9 @@ pub(crate) trait Painter {
 
     /// Draw an object with `effects` ([`Layered`](crate::engine::effect::Layered)): what the
     /// commands `object` draw, at a frame whose corner is the origin. `extent` is the width
-    /// and the height of that frame, and how far its ink reaches out of it. False, and
-    /// nothing drawn, for a painter that cannot.
-    fn draw_with_effects(&self, effects: &str, extent: (f64, f64, f64), object: DisplayList) -> bool {
+    /// and the height of that frame, and how far its outline and all of its ink reach out of
+    /// it. False, and nothing drawn, for a painter that cannot.
+    fn draw_with_effects(&self, effects: &str, extent: (f64, f64, f64, f64), object: DisplayList) -> bool {
         let _ = (effects, extent, object);
         false
     }
@@ -1004,7 +1004,7 @@ impl Painter for CanvasPainter<'_> {
         }
         self.draw_image_crop(key, src.0, src.1, src.2, src.3, dest.0, dest.1, dest.2, dest.3)
     }
-    fn draw_with_effects(&self, effects: &str, extent: (f64, f64, f64), object: DisplayList) -> bool {
+    fn draw_with_effects(&self, effects: &str, extent: (f64, f64, f64, f64), object: DisplayList) -> bool {
         self.replay(DrawCmd::DrawWithEffects { effects: effects.into(), extent, object })
     }
     fn leave_missing_images(&self, on: bool) {
@@ -1376,7 +1376,7 @@ impl Painter for OffsetPainter<'_> {
     fn draw_image_recolored(&self, key: &str, recolor: &str, src: Xywh, (x, y, w, h): Xywh) -> Result<(), JsValue> {
         self.inner.draw_image_recolored(key, recolor, src, (self.ax(x), self.ay(y), w, h))
     }
-    fn draw_with_effects(&self, effects: &str, extent: (f64, f64, f64), object: DisplayList) -> bool {
+    fn draw_with_effects(&self, effects: &str, extent: (f64, f64, f64, f64), object: DisplayList) -> bool {
         self.inner.draw_with_effects(effects, extent, object)
     }
     fn leave_missing_images(&self, on: bool) {

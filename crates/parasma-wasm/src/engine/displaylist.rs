@@ -101,7 +101,7 @@ pub(crate) enum DrawCmd {
     /// Part of an image, as `DrawImageCrop`, in other colours.
     DrawImageRecolored { key: String, recolor: Box<str>, src: Xywh, dest: Xywh },
     /// What `object` draws, as one picture with effects.
-    DrawWithEffects { effects: Box<str>, extent: (f64, f64, f64), object: DisplayList },
+    DrawWithEffects { effects: Box<str>, extent: (f64, f64, f64, f64), object: DisplayList },
 }
 
 /// An ordered list of draw commands for one render (page / window / grid slice).
@@ -494,8 +494,8 @@ fn encode_onto<'a>(list: &'a DisplayList, ops: &mut Vec<f64>, strings: &mut Vec<
             DrawCmd::DrawImageCrop { key, sx, sy, sw, sh, dx, dy, dw, dh } => {
                 ops.extend_from_slice(&[OP_DRAW_IMAGE_CROP, s!(key), *sx, *sy, *sw, *sh, *dx, *dy, *dw, *dh])
             }
-            DrawCmd::DrawWithEffects { effects, extent: (w, h, ink), object } => {
-                ops.extend_from_slice(&[OP_DRAW_WITH_EFFECTS, s!(effects), *w, *h, *ink, 0.0]);
+            DrawCmd::DrawWithEffects { effects, extent: (w, h, pen, ink), object } => {
+                ops.extend_from_slice(&[OP_DRAW_WITH_EFFECTS, s!(effects), *w, *h, *pen, *ink, 0.0]);
                 let from = ops.len();
                 encode_onto(object, ops, strings, interned);
                 ops[from - 1] = (ops.len() - from) as f64;
@@ -761,7 +761,7 @@ impl Painter for RecordingPainter {
         self.push(DrawCmd::DrawImageRecolored { key: key.to_owned(), recolor: recolor.into(), src, dest });
         Ok(())
     }
-    fn draw_with_effects(&self, effects: &str, extent: (f64, f64, f64), object: DisplayList) -> bool {
+    fn draw_with_effects(&self, effects: &str, extent: (f64, f64, f64, f64), object: DisplayList) -> bool {
         self.push(DrawCmd::DrawWithEffects { effects: effects.into(), extent, object });
         true
     }
@@ -951,7 +951,7 @@ mod tests {
                 OP_SET_FONT_KERNING => DrawCmd::SetFontKerning(a!() != 0.0),
                 OP_LEAVE_MISSING_IMAGES => DrawCmd::LeaveMissingImages(a!() != 0.0),
                 OP_DRAW_WITH_EFFECTS => {
-                    let (effects, extent, count) = (st(a!()).into(), (a!(), a!(), a!()), a!() as usize);
+                    let (effects, extent, count) = (st(a!()).into(), (a!(), a!(), a!(), a!()), a!() as usize);
                     i += count;
                     DrawCmd::DrawWithEffects { effects, extent, object: decode_display_list(&ops[i - count..i], strings) }
                 }
@@ -1181,7 +1181,7 @@ mod tests {
             DrawCmd::DrawWithEffects { .. } => [
                 DrawCmd::DrawWithEffects {
                     effects: r#"{"softEdge":4}"#.into(),
-                    extent: (30.0, 20.5, 1.5),
+                    extent: (30.0, 20.5, 0.5, 1.5),
                     object: vec![DrawCmd::SetFillStyle("#1a1a1a".into()), DrawCmd::FillRect { x: 0.0, y: 0.0, w: 30.0, h: 20.5 }],
                 },
             ],
@@ -1341,9 +1341,9 @@ mod tests {
                 OP_DRAW_IMAGE_CROP,
                 vec![S(key.clone()), N(*sx), N(*sy), N(*sw), N(*sh), N(*dx), N(*dy), N(*dw), N(*dh)],
             ),
-            DrawCmd::DrawWithEffects { effects, extent: (w, h, ink), object } => {
+            DrawCmd::DrawWithEffects { effects, extent: (w, h, pen, ink), object } => {
                 let object: Vec<WireArg> = object.iter().map(wire_frame).flat_map(|(_, op, args)| std::iter::once(N(op)).chain(args)).collect();
-                let mut args = vec![S(effects.to_string()), N(*w), N(*h), N(*ink), N(object.len() as f64)];
+                let mut args = vec![S(effects.to_string()), N(*w), N(*h), N(*pen), N(*ink), N(object.len() as f64)];
                 args.extend(object);
                 ("OP_DRAW_WITH_EFFECTS", OP_DRAW_WITH_EFFECTS, args)
             }

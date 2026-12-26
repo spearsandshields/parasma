@@ -7,16 +7,17 @@
 //! one picture, which only the page can make: it gets the commands that draw the
 //! object, and does the rest ([`Layered`], effects.ts).
 //!
-//! Deviations, declared: the blur, the fill overlay, the inner shadow, the
-//! reflection and the preset shadow of a list are not drawn, nor is an
-//! `a:effectDag` (§20.1.8.25). The text of a shape has no part in its effects.
+//! Deviations, declared: the blur, the fill overlay, the inner shadow and the
+//! preset shadow of a list are not drawn, nor is an `a:effectDag` (§20.1.8.25).
+//! The text of a shape has no part in its effects. A reflection does not show the
+//! outer shadow, and is not skewed (`@kx`, `@ky`, §20.1.8.50).
 
 use std::rc::Rc;
 
-use ooxml_dml::types::EGEffectProperties;
+use ooxml_dml::types::{CTReflectionEffect, EGEffectProperties, STRectAlignment};
 use wasm_bindgen::JsValue;
 
-use crate::engine::color::resolve_color_choice;
+use crate::engine::color::{parse_dml_pct, resolve_color_choice};
 use crate::engine::displaylist::RecordingPainter;
 use crate::engine::paint::Painter;
 use crate::engine::shape::{color_css, SchemeColor};
@@ -37,8 +38,11 @@ pub(crate) struct Layered {
     /// All of them, the shadow too: a JSON object whose members are those of `Effects`
     /// in packages/parasma-core/src/effects.ts, where they are told and drawn.
     text: Box<str>,
-    /// How far around the object they reach, px, but for the shadow.
-    reach: f64,
+    /// How far around the object its glow reaches, px.
+    glow: f64,
+    /// How far its reflection is moved and blurred, px, and how many times as large it is
+    /// at most.
+    reflection: Option<(f64, f64)>,
 }
 
 impl Effects {
@@ -62,33 +66,43 @@ impl Effects {
             Some((color, alpha, radius(glow.rad?)?))
         });
         let soft_edge = list.soft_edge.as_deref().and_then(|edge| radius(edge.rad));
-        if glow.is_none() && soft_edge.is_none() {
+        let reflection = list.reflection.as_deref().and_then(|reflection| Reflection::of(reflection, turn));
+        if glow.is_none() && soft_edge.is_none() && reflection.is_none() {
             return Effects { shadow, layered: None };
         }
         let parts = [
             shadow.as_ref().map(|OuterShadow { color, dx, dy, blur }| format!(r#""shadow":{{"color":"{color}","dx":{dx},"dy":{dy},"blur":{blur}}}"#)),
             glow.as_ref().map(|(color, alpha, radius)| format!(r#""glow":{{"color":"{color}","alpha":{alpha},"radius":{radius}}}"#)),
             soft_edge.map(|radius| format!(r#""softEdge":{radius}"#)),
+            reflection.as_ref().map(Reflection::text),
         ];
         let parts: Vec<String> = parts.into_iter().flatten().collect();
-        let layered = Layered { text: format!("{{{}}}", parts.join(",")).into(), reach: glow.map_or(0.0, |(_, _, radius)| radius) };
+        let layered = Layered {
+            text: format!("{{{}}}", parts.join(",")).into(),
+            glow: glow.map_or(0.0, |(_, _, radius)| radius),
+            reflection: reflection.map(|Reflection { by, scale, blur, .. }| (by.0.hypot(by.1) + 3.0 * blur, scale.0.abs().max(scale.1.abs()))),
+        };
         Effects { shadow, layered: Some(Rc::new(layered)) }
     }
 
-    /// How far past the ink of the object they can draw, px.
-    pub(crate) fn reach(&self) -> f64 {
+    /// How far past the ink of the object, which is `w` by `h` px, they can draw, px.
+    pub(crate) fn reach(&self, (w, h): (f64, f64)) -> f64 {
         let shadow = self.shadow.as_ref().map_or(0.0, |s| s.dx.abs().max(s.dy.abs()) + s.blur);
-        self.layered.as_ref().map_or(0.0, |layered| layered.reach) + shadow
+        let Some(Layered { glow, reflection, .. }) = self.layered.as_deref() else { return shadow };
+        let reflection = reflection.map_or(0.0, |(by, scale)| by + scale * (w.hypot(h) + 2.0 * glow));
+        shadow.max(reflection) + glow
     }
 
     /// Have the page draw an object with all of its effects, if it has more than a shadow:
-    /// what `object` draws at the frame that it gets, for the object in `frame`, whose ink
-    /// reaches at most `ink` px out of that. False, and nothing drawn, if it has not, or if `p`
-    /// cannot: then the caller draws the object with its shadow.
+    /// what `object` draws at the frame that it gets, for the object in `frame`, whose
+    /// outline reaches `pen` px out of that and all of its ink at most `ink`. False, and
+    /// nothing drawn, if it has not, or if `p` cannot: then the caller draws the object with
+    /// its shadow.
     pub(crate) fn draw(
         &self,
         p: &dyn Painter,
         (x, y, w, h): Xywh,
+        pen: f64,
         ink: impl FnOnce() -> f64,
         object: impl FnOnce(&dyn Painter, Xywh) -> Result<(), JsValue>,
     ) -> Result<bool, JsValue> {
@@ -97,9 +111,71 @@ impl Effects {
         object(&recorder, (0.0, 0.0, w, h))?;
         p.save();
         let _ = p.translate(x, y);
-        let drawn = p.draw_with_effects(&layered.text, (w, h, ink()), recorder.take());
+        let drawn = p.draw_with_effects(&layered.text, (w, h, pen, ink()), recorder.take());
         p.restore();
         Ok(drawn)
+    }
+}
+
+/// The object once more, scaled and fading out (`a:reflection`, §20.1.8.50): `Reflection`
+/// of effects.ts tells what each part is.
+struct Reflection {
+    turn: f64,
+    scale: (f64, f64),
+    about: (i8, i8),
+    by: (f64, f64),
+    blur: f64,
+    fade_turn: f64,
+    stops: [(f64, f64); 2],
+}
+
+impl Reflection {
+    /// The one that `of` says, on an object that turns by `turn`. `None` for one that shows
+    /// nothing.
+    ///
+    /// Guessed: `@dir` is where `@dist` moves it, as in every other effect, and `@fadeDir`
+    /// where it fades, though the standard describes them the other way round. In what Office
+    /// offers both point down, so its files do not tell. Its blur has the deviation that the
+    /// shadow's has ([`blur_px`]), and as with that a mirrored object has the reflection of
+    /// one that is not.
+    fn of(of: &CTReflectionEffect, turn: Transform) -> Option<Self> {
+        use STRectAlignment as A;
+        let pct = |of: &Option<String>, default: f64| of.as_deref().and_then(parse_dml_pct).unwrap_or(default);
+        let part = |of: &Option<String>, default: f64| pct(of, default).clamp(0.0, 1.0);
+        let angle = |of: Option<i32>, default: f64| of.map_or(default, |of| f64::from(of) / 60_000.0).to_radians();
+        let scale = (pct(&of.sx, 1.0), pct(&of.sy, 1.0));
+        let stops = [(part(&of.st_pos, 0.0), part(&of.st_a, 1.0)), (part(&of.end_pos, 1.0), part(&of.end_a, 0.0))];
+        if scale.0 == 0.0 || scale.1 == 0.0 || stops.iter().all(|(_, alpha)| *alpha == 0.0) {
+            return None;
+        }
+        let (dist, dir) = (emu_to_px(of.dist.unwrap_or(0)), angle(of.dir, 0.0));
+        Some(Reflection {
+            turn: if of.rot_with_shape.unwrap_or(true) { turn.rot } else { 0.0 },
+            scale,
+            about: match of.algn.unwrap_or(A::B) {
+                A::Tl => (-1, -1),
+                A::T => (0, -1),
+                A::Tr => (1, -1),
+                A::L => (-1, 0),
+                A::Ctr => (0, 0),
+                A::R => (1, 0),
+                A::Bl => (-1, 1),
+                A::B => (0, 1),
+                A::Br => (1, 1),
+            },
+            by: (dist * dir.cos(), dist * dir.sin()),
+            blur: blur_px(of.blur_rad.unwrap_or(0)) / 2.0,
+            fade_turn: angle(of.fade_dir, 90.0),
+            stops,
+        })
+    }
+
+    /// It as a member of the JSON object of [`Layered`].
+    fn text(&self) -> String {
+        let Reflection { turn, scale: (sx, sy), about: (ax, ay), by: (dx, dy), blur, fade_turn, stops: [(at, alpha), (to, omega)] } = self;
+        format!(
+            r#""reflection":{{"turn":{turn},"scale":[{sx},{sy}],"about":[{ax},{ay}],"by":[{dx},{dy}],"blur":{blur},"fade":{{"turn":{fade_turn},"stops":[[{at},{alpha}],[{to},{omega}]]}}}}"#
+        )
     }
 }
 
@@ -310,6 +386,28 @@ mod tests {
         assert!(matches!(of(&shadow), Effects { shadow: Some(_), layered: None }));
         let both = of(&format!(r#"{shadow}<a:softEdge rad="9525"/>"#)).layered.expect("both");
         assert_eq!(&*both.text, r##"{"shadow":{"color":"#ff0000","dx":1,"dy":0,"blur":0},"softEdge":1}"##);
+    }
+
+    /// What Office writes for a reflection, and what the schema says for one that says
+    /// nothing (§A.4.1): as large as the object and on it, fading out downwards.
+    #[test]
+    fn a_reflection_has_the_defaults_of_the_schema() {
+        let of = |attrs: &str, turn: Transform| {
+            let list = crate::engine::typed_xml::read_first(format!("<a:effectLst><a:reflection {attrs}/></a:effectLst>").as_bytes()).expect("a list");
+            let layered = super::Effects::of(&ooxml_dml::types::EGEffectProperties::EffectLst(Box::new(list)), &|_| None, turn).layered;
+            layered.map(|layered| layered.text.to_string())
+        };
+        let quarter = Transform::of(Some(5_400_000), false, false);
+        let down = std::f64::consts::FRAC_PI_2;
+        let want = |rest: &str, stops: &str| Some(format!(r#"{{"reflection":{{{rest},"fade":{{"turn":{down},"stops":{stops}}}}}}}"#));
+        assert_eq!(of("", quarter), want(&format!(r#""turn":{down},"scale":[1,1],"about":[0,1],"by":[0,0],"blur":0"#), "[[0,1],[1,0]]"));
+        assert_eq!(
+            of(r#"blurRad="28575" stA="50000" endA="300" endPos="35000" dist="9525" sy="-100000" algn="bl" rotWithShape="0""#, quarter),
+            want(r#""turn":0,"scale":[1,-1],"about":[-1,1],"by":[1,0],"blur":1"#, "[[0,0.5],[0.35,0.003]]")
+        );
+        for nothing in [r#"sx="0""#, r#"stA="0" endA="0""#] {
+            assert_eq!(of(nothing, quarter), None, "{nothing}");
+        }
     }
 
     /// Casting scopes the shadow to the one draw: the four shadow values are

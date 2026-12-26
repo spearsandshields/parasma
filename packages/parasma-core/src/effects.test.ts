@@ -3,9 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { drawWithEffects, type Effects } from "./effects";
 import type { Allowance } from "./recolor";
 
-/** The canvases made, and the most pixels of all that were there at once. */
+/** The canvases made, the most pixels of all that were there at once, and the longest side of any. */
 let made: { width: number; height: number }[];
 let most: number;
+let longest: number;
 /** What the page has a context for: every canvas, or none. */
 let hasMemory: boolean;
 
@@ -20,14 +21,16 @@ const context = (canvas: unknown, matrix = [1, 0, 0, 1, 0, 0]) => {
     restore: () => void depth--,
     getTransform: () => ({ a, b, c, d, e, f }),
     setTransform() {},
+    transform() {},
     fillRect() {},
+    createLinearGradient: () => ({ addColorStop() {} }),
     drawImage: (image: unknown) => drawn.push(image),
   };
 };
 
 beforeEach(() => {
   made = [];
-  most = 0;
+  most = longest = 0;
   hasMemory = true;
   vi.stubGlobal("document", {
     createElement: () => {
@@ -35,6 +38,7 @@ beforeEach(() => {
         width: 0,
         height: 0,
         getContext() {
+          longest = Math.max(longest, canvas.width, canvas.height);
           most = Math.max(most, made.reduce((sum, { width, height }) => sum + width * height, 0));
           return hasMemory ? context(canvas) : null;
         },
@@ -48,12 +52,16 @@ afterEach(() => void vi.unstubAllGlobals());
 
 const PAGE = { width: 2560, height: 1600 };
 const GLOW: Effects = { glow: { color: "#ff0000", alpha: 0.5, radius: 24 } };
+/** One that lies below the object, upside down, and fades out downwards. */
+const reflection = (blur = 0, scale: [number, number] = [1, -1]): Effects => ({
+  reflection: { turn: 0, scale, about: [-1, 1], by: [0, 0], blur, fade: { turn: Math.PI / 2, stops: [[0, 0.5], [1, 0]] } },
+});
 
-/** Draw an object of 100 by 50 at `x`, 100 on the page, `zoom` times as large. How often it is drawn on the page itself, and how often its result. */
-const paint = (effects: Effects, { x = 100, zoom = 1, allowance = {} as Allowance } = {}) => {
-  const page = context(PAGE, [zoom, 0, 0, zoom, x, 100]);
+/** Draw an object of 100 by 50 at `x`, `y` on the page, `zoom` times as large. How often it is drawn on the page itself, and how often its result. */
+const paint = (effects: Effects, { x = 100, y = 100, zoom = 1, allowance = {} as Allowance } = {}) => {
+  const page = context(PAGE, [zoom, 0, 0, zoom, x, y]);
   let plain = 0;
-  drawWithEffects(page as unknown as CanvasRenderingContext2D, effects, { w: 100, h: 50, ink: 1 }, (on) => {
+  drawWithEffects(page as unknown as CanvasRenderingContext2D, effects, { w: 100, h: 50, pen: 1, ink: 1 }, (on) => {
     if ((on as unknown) === page) plain++;
   }, allowance);
   expect(page.depth(), "the state of the page is as it was").toBe(0);
@@ -66,9 +74,10 @@ describe("an object with effects", () => {
       for (const zoom of [1, 32, 1e4]) {
         made = [];
         most = 0;
-        const effects: Effects = { glow: { color: "#ff0000", alpha: 1, radius }, softEdge: radius };
-        expect(paint(effects, { zoom }), `radius ${radius} at ${zoom}`).toEqual({ plain: 0, composed: 1 });
+        const effects: Effects = { glow: { color: "#ff0000", alpha: 1, radius }, softEdge: radius, ...reflection(radius, [1, -radius]) };
+        expect(paint(effects, { zoom }).plain, `radius ${radius} at ${zoom}`).toBe(0);
         expect(most).toBeLessThan(2 ** 25);
+        expect(longest).toBeLessThanOrEqual(2 ** 14);
         expect(made.map(({ width, height }) => width * height)).toEqual(made.map(() => 0));
       }
     }
@@ -95,5 +104,12 @@ describe("an object with effects", () => {
     expect(paint(GLOW, { x: -115 }).composed).toBe(1);
     expect(paint({ ...GLOW, shadow }, { x: -200 }).composed).toBe(1);
     expect(paint({ ...GLOW, shadow }, { x: -500 }).composed).toBe(0);
+  });
+
+  it("has its reflection on a page that shows only that", () => {
+    // The object ends 51 below `y`, so above the page, and its reflection 52 further down.
+    expect(paint(GLOW, { y: -90 })).toEqual({ plain: 0, composed: 0 });
+    expect(paint(reflection(), { y: -90 }).composed).toBe(2);
+    expect(paint(reflection(), { y: -120 }).composed).toBe(0);
   });
 });

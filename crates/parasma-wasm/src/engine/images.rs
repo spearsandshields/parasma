@@ -223,10 +223,10 @@ impl PictureStyle {
         (self != Self::default()).then(|| Box::new(self))
     }
 
-    /// How far past its frame a picture with this style can draw, px, for a window that
-    /// culls it by its frame: half of its outline, and its effects.
-    pub(crate) fn margin(style: Option<&Self>) -> f64 {
-        style.map_or(0.0, |style| style.ink() + style.effects.reach())
+    /// How far past its `w` by `h` px frame a picture with this style can draw, px, for a
+    /// window that culls it by its frame: half of its outline, and its effects.
+    pub(crate) fn margin(style: Option<&Self>, (w, h): (f64, f64)) -> f64 {
+        style.map_or(0.0, |style| style.ink() + style.effects.reach((w + 2.0 * style.ink(), h + 2.0 * style.ink())))
     }
 
     /// How far past its frame its outline reaches, px.
@@ -330,7 +330,7 @@ pub(crate) fn draw_cropped(p: &dyn Painter, key: &str, frame: Xywh, crop: Option
 pub(crate) fn draw_picture(p: &dyn Painter, key: &str, frame: Xywh, style: Option<&PictureStyle>) -> Result<(), JsValue> {
     let Some(style) = style else { return draw_cropped(p, key, frame, None, None) };
     style.transform.paint(p, frame, || {
-        if style.effects.draw(p, frame, || effect::with_corners(style.ink(), style.ink()), |p, frame| draw_upright(p, key, frame, style, None))? {
+        if style.effects.draw(p, frame, style.ink(), || effect::with_corners(style.ink(), style.ink()), |p, frame| draw_upright(p, key, frame, style, None))? {
             return Ok(());
         }
         draw_upright(p, key, frame, style, style.effects.shadow.as_ref())

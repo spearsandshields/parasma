@@ -216,7 +216,7 @@ const EXPECT: Record<string, (args: Arg[]) => Call[]> = {
   // The golden's picture is not there; `recolor.test.ts` holds what one that is there draws.
   OP_DRAW_IMAGE_RECOLORED: ([key, , ...rest]) => EXPECT.OP_DRAW_IMAGE_CROP!([key!, ...rest]),
   // The canvas of this test has no size, so the object is drawn as it is.
-  OP_DRAW_WITH_EFFECTS: ([, , , , count, ...object]) => {
+  OP_DRAW_WITH_EFFECTS: ([, , , , , count, ...object]) => {
     expect(num(count)).toBeGreaterThan(0);
     const [fillStyle, color, fillRect, ...rect] = object;
     expect([fillStyle, fillRect]).toEqual([golden.opcodes.OP_SET_FILL_STYLE, golden.opcodes.OP_FILL_RECT]);
