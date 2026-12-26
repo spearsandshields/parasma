@@ -21,7 +21,7 @@
 //! `[nested table truncated]` marker at the cap) is the honest rendering.
 
 use crate::engine::opc::OpcPackage;
-use crate::package_limits::{check, PackageLimit};
+use crate::package_limits::{check, Holds, PackageLimit};
 
 /// Maximum permitted `<w:tbl>` nesting depth. Beyond this, subtrees truncate.
 pub(crate) const MAX_TBL_DEPTH: usize = 32;
@@ -38,12 +38,12 @@ const MARKER: &str = "<w:p><w:r><w:t>[nested table truncated]</w:t></w:r></w:p>"
 /// ([`package_limits`](crate::package_limits)), and with the tables cut that nest
 /// too deep. One whose elements still nest too deep for the limits is refused.
 pub(crate) fn checked_docx(bytes: Vec<u8>) -> Result<Vec<u8>, PackageLimit> {
-    match check(&bytes) {
+    match check(&bytes, Holds::Text) {
         // A table in a cell is three elements deeper: the table, its row, its cell.
         Ok(deepest) if deepest <= 3 * MAX_TBL_DEPTH => Ok(bytes),
         Ok(_) | Err(PackageLimit::Depth { .. }) => {
             let bytes = cap_package_nesting(bytes);
-            check(&bytes).map(|_| bytes)
+            check(&bytes, Holds::Text).map(|_| bytes)
         }
         Err(refused) => Err(refused),
     }

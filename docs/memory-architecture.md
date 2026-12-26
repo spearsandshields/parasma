@@ -57,12 +57,21 @@ windowed retention has already bought.
 | **Windowed retention** | *The solve.* Evict laid-out pages outside the viewport; re-lay from the layout's per-page checkpoints on demand (the Word architecture). Memory becomes O(window). | Direction decided, parked; gated on the census measurements below |
 | **Soft budget** | *The brakes.* Layout checks total linear memory at each page boundary, and in a section's text, which is laid out before its first page: after each block, row and paragraph of a cell (`memory::Room`). The text gets three quarters of what is left, so that its pages have room; over budget → stop gracefully, keep pages laid so far, stamp `layoutTruncatedAt` ("showing first N pages"). Default 2 GiB, provisional pending browser measurement; `setMemoryBudget` overrides, 0 disables. | Shipped |
 | **Instance recreation** | *The reset.* The only mechanism that returns memory. Worker mode: on document switch, a worker whose linear memory ≥ 1 GiB is disposed and rebuilt via a recreate recipe (font bytes re-push; `#sessionFaces` skips the re-decode). Also fixes the stale-peak interaction. **In-process has no equivalent** — module-level memory is shared by every handle on the page; only a page-level teardown returns it. That asymmetry is one more reason worker mode is the eventual default. | Shipped (worker mode) |
-| **Decompression fence** | *The door.* Before any parse, every loader meters each package part's real inflated size (`src/package_limits.rs`): refused past 100× its compressed size once over 4 MiB, or past 1 GiB in total. The total stays inside the headroom below. Sits outside the ordering contract: it rejects input rather than containing work. | Shipped |
+| **Decompression fence** | *The door.* Before any parse, every loader meters each package part's real inflated size (`src/package_limits.rs`): refused past 100× its compressed size once over 4 MiB, or past 1 GiB in total, or with too much XML or too many elements (below). The total stays inside the headroom below. Sits outside the ordering contract: it rejects input rather than containing work. | Shipped |
 | **Containment cap** | *The airbag — DECLINED.* A below-wall `--max-memory` was built, verified, and dropped: the wall traps identically without it; a cap only buys deterministic, attributable failure. Judged not worth a build knob. Revisit if wild OOMs prove hard to attribute. | Declined by choice |
 
 The ordering is the contract: **if an inner layer fires, the layer above it
 failed.** An instance death at the wall in the wild is a bug report against
 the budget or the recreation logic, not a platform fact to shrug at.
+
+### What a file may ask for at load
+
+The parsers build their trees with no look at the memory, so `package_limits.rs`
+looks before them. A package holds at most 1 GiB inflated, and a document or a
+presentation 256 MiB of XML. Its elements have a weight, 1 for one of a cell and
+5 for any other, and weigh at most 40 million together. The heaviest files that
+pass take 0.7 to 2.1 GB (2026-12-26, the shipped wasm). The largest test
+document weighs 2.2 million and the largest test workbook 22 million.
 
 ### The budget-headroom invariant
 

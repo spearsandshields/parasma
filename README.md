@@ -172,8 +172,10 @@ rendering on the main thread.
   threat model and how to report a problem.
 - **Decompression limits.** A package is refused before parsing if any part
   larger than 4 MiB expands to more than 100 times its compressed size, or if
-  its parts expand to more than 1 GiB in total. No real document in our test
-  corpus comes near either limit; deliberately repetitive generated files can.
+  its parts expand to more than 1 GiB in total. The XML of a document or a
+  presentation may expand to 256 MiB, and have 8 million elements. A workbook may
+  have 40 million elements of cells, or 8 million others. No real document in our
+  test corpus comes near these limits; deliberately repetitive generated files can.
 
 ## Privacy
 

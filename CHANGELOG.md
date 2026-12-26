@@ -176,6 +176,10 @@ are held stable regardless.
   paragraph has at most 524,288 words and 4 MB of text, and a document ends
   with one that is longer. An ordinary document that is opened after a very
   large one is shown whole.
+- A small file could use up the memory of the browser with millions of empty elements.
+  A document or a presentation now opens with at most 8 million elements and 256 MB of
+  XML, and a workbook with at most 40 million elements of cells, or 8 million others.
+  A larger one does not open, and says so.
 - Large files open faster in Chrome, the more so the more memory they need. The browser
   is asked for memory in larger steps.
 - Charts: a small file could use up the memory of the browser through a chart
