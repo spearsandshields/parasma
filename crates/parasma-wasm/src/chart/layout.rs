@@ -127,6 +127,17 @@ impl Chart {
         of_points.chain(of_series).enumerate().filter(|(i, _)| !hidden.contains(i))
     }
 
+    /// Whether the plot has each series above the one before it. A legend beside it lists them so
+    /// too. Guessed.
+    fn stands_upwards(&self) -> bool {
+        let group = &self.group;
+        !group.varies && match group.kind {
+            ChartType::Bar if group.is_horizontal => !group.is_stacked() && !self.cat_axis.scaling.is_reversed,
+            ChartType::Bar | ChartType::Area => group.is_stacked(),
+            _ => false,
+        }
+    }
+
     /// The legend in its place, which it takes from `free` unless it lies over the plot.
     ///
     /// Declared: entries that there is no room for are left out. Guessed: those above or under
@@ -144,10 +155,14 @@ impl Chart {
             false => Rect { w: w - 2.0 * EDGE, h: h * LEGEND_SHARE, ..Rect::default() },
         });
         let row = line + LEGEND_ROW_GAP;
+        let mut entries: Vec<(usize, &str)> = self.legend_entries().collect();
+        if is_beside && self.stands_upwards() {
+            entries.reverse();
+        }
         // No more than would stand there in columns of one letter.
         let count = ((most.h / row).ceil() * if is_beside && own.is_none() { 1.0 } else { (most.w / (key + line)).ceil() }) as usize;
         let wide = (most.w - key - KEY_GAP).max(line);
-        let entries: Vec<(usize, Block)> = self.legend_entries().take(count.max(1)).map(|(i, name)| (i, pen.write(name, Some(wide)))).collect();
+        let entries: Vec<(usize, Block)> = entries.into_iter().take(count.max(1)).map(|(i, name)| (i, pen.write(name, Some(wide)))).collect();
         if entries.is_empty() {
             return None;
         }

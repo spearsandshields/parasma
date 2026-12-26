@@ -32,7 +32,11 @@ impl Slots {
     }
 
     pub fn middle(&self, i: usize) -> f64 {
-        let ahead = (i as f64 + 0.5) * self.step();
+        self.at((i as f64 + 0.5) * self.step())
+    }
+
+    /// Where the axis is `ahead` px from its beginning.
+    fn at(&self, ahead: f64) -> f64 {
         self.from + if self.is_reversed { self.len - ahead } else { ahead }
     }
 }
@@ -71,8 +75,8 @@ pub(super) fn draw(group: &Group, field: &Field, blanks: Blanks, colors: Colors,
 }
 
 /// Bars (§21.2.2.13 gapWidth, §21.2.2.131 overlap): each category
-/// holds its bars and one gap; series sit side by side, overlapping by
-/// `overlap` of a bar width (fully when stacked).
+/// holds its bars and one gap; series sit side by side in the direction of the
+/// axis, overlapping by `overlap` of a bar width (fully when stacked).
 ///
 /// Bars so thin that several fall on one place are drawn as one, from the lowest end of them to
 /// the highest.
@@ -99,11 +103,12 @@ fn draw_bars(group: &Group, field: &Field, blanks: Blanks, colors: Colors, out: 
                 };
             }
         }
-        let start = field.slots.middle(first) - slot / 2.0 + bar * group.gap_width / 2.0;
+        let start = first as f64 * slot + bar * group.gap_width / 2.0;
         for (si, ends) in slots.into_iter().enumerate() {
             let Some((base, top)) = ends else { continue };
             let [a, b] = [base, top].map(|v| field.of_value(field.scale.within(v)));
-            let along = start + si as f64 * step;
+            let near = start + si as f64 * step;
+            let along = field.slots.at(near).min(field.slots.at(near + bar));
             let rect = match field.is_flat {
                 true => Rect { x: a.min(b), y: along, w: (b - a).abs(), h: bar },
                 false => Rect { x: along, y: a.min(b), w: bar, h: (b - a).abs() },

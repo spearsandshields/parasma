@@ -68,6 +68,9 @@ are held stable regardless.
   file, and the series of a line chart have lines in the legend. A scatter chart whose
   points have no lines shows points alone. A chart on a slide has no white ground unless it
   asks for one.
+- Charts: in a chart of horizontal bars the first series is the lowest bar of each category,
+  as in Office. It was the highest. A legend beside such bars, or beside stacked columns or
+  areas, lists the series from the bottom up.
 - Documents, spreadsheets and presentations: a picture has the colours that its file gives
   it: greyscale, black and white, two tones, more or less brightness and contrast, or one
   colour of it transparent. It had its own colours. The tones can differ from those in

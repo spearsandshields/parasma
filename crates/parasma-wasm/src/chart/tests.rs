@@ -217,6 +217,31 @@ fn horizontal_bars() {
     assert!(rects[1].0 > rects[0].0 * 3.0, "length follows the value: {rects:?}");
 }
 
+/// Horizontal bars go up from the axis: the first category and in it the first series lie at the
+/// bottom. A legend beside bars or a stack lists the series as they stand there.
+#[test]
+fn horizontal_bars_and_stacks_go_upwards() {
+    let two = format!("{}{}", named("One", &ser(0, 0, "", "", &[(0, "1")], 1)), named("Two", &ser(1, 1, "", "", &[(0, "2")], 1)));
+    let drawn = |plot: &str, legend: &str| {
+        let cmds = painted(&chart_xml(plot, legend));
+        let bars: Vec<f64> = cmds.iter().filter_map(|c| match c { DrawCmd::FillRect { y, h, w, .. } if *h > 20.0 && *w < 400.0 => Some(*y), _ => None }).collect();
+        let all = texts(&cmds);
+        (bars, shown(&all, "One").y, shown(&all, "Two").y)
+    };
+    let beside = r#"<c:legend><c:legendPos val="r"/></c:legend>"#;
+    let (bars, one, two_) = drawn(&bar("bar", "clustered", &two, ""), beside);
+    assert!(bars[0] > bars[1], "the first series is the lower one: {bars:?}");
+    assert!(one > two_, "in the legend as well");
+    let (_, one, two_) = drawn(&bar("col", "stacked", &two, ""), beside);
+    assert!(one > two_, "a stack has its first series at the bottom");
+    let (_, one, two_) = drawn(&bar("col", "clustered", &two, ""), beside);
+    assert!(one < two_, "columns stand side by side");
+    // An axis that runs down has them the other way round.
+    let down = bar("bar", "clustered", &two, "").replacen("minMax", "maxMin", 1);
+    let (bars, one, two_) = drawn(&down, beside);
+    assert!(bars[0] < bars[1] && one < two_, "{bars:?}");
+}
+
 /// Axis settings: pinned min/max, deleted axes draw no labels, log scale.
 #[test]
 fn axis_scaling_and_visibility() {
