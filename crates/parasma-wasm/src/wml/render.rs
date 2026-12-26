@@ -226,7 +226,7 @@ pub(crate) fn paint_picture(
 ) -> Result<(), JsValue> {
     // A chart is not a `pic:pic`: it draws itself, and its style holds only
     // how the groups that hold it turn it.
-    if Transform::of_style(style).paint(p, frame, || Ok(charts.paint(p, key, frame)))? {
+    if charts.charts.contains_key(key) && Transform::of_style(style).paint(p, frame, || Ok(charts.paint(p, key, frame)))? {
         return Ok(());
     }
     draw_picture(p, key, frame, style)
@@ -1245,6 +1245,19 @@ mod tests {
             char_len,
             ..Default::default()
         }
+    }
+
+    /// A turned picture that is no chart turns the page once.
+    #[test]
+    fn a_turned_picture_turns_the_page_once() {
+        use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+        let transform = Transform { rot: 30.0, ..Default::default() };
+        let rec = RecordingPainter::new();
+        let style = PictureStyle { transform, ..Default::default() };
+        paint_picture(&rec, "rId5", (10.0, 20.0, 80.0, 40.0), Some(&style), &Default::default()).expect("the picture paints");
+        let cmds = rec.take();
+        assert_eq!(cmds.iter().filter(|cmd| matches!(cmd, DrawCmd::Rotate { .. })).count(), 1, "{cmds:?}");
+        assert!(cmds.iter().any(|cmd| matches!(cmd, DrawCmd::DrawImage { .. })), "{cmds:?}");
     }
 
     /// The §17.9.24 decorated-marker branch: a sentinel (marker) item is ruled
