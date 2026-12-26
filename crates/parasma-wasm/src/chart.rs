@@ -17,6 +17,7 @@ use crate::engine::text_body::BodyTheme;
 use crate::engine::raw_xml::scan_attr_str;
 use crate::engine::transform::Xywh;
 
+mod labels;
 mod layout;
 mod marks;
 mod read;

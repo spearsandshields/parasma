@@ -110,6 +110,57 @@ pub(super) struct Series {
     /// series' explosion and each point's own (§21.2.2.61).
     pub explosion: f64,
     pub point_explosion: Vec<(usize, f64)>,
+    /// The labels of its points.
+    pub labels: Labels,
+    /// The format code of its values, unless it is General.
+    pub value_format: Option<String>,
+}
+
+/// What a data label says (§21.2.2.189 `showVal` and its like).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Shows {
+    pub key: bool,
+    pub series: bool,
+    pub category: bool,
+    pub value: bool,
+    pub percent: bool,
+    pub size: bool,
+}
+
+impl Shows {
+    pub fn is_nothing(&self) -> bool {
+        *self == Shows { key: self.key, ..Shows::default() }
+    }
+}
+
+/// How the data labels of a series look (§21.2.2.49 `dLbls`), or that of a point (§21.2.2.47).
+#[derive(Clone)]
+pub(super) struct Label {
+    pub shows: Shows,
+    pub separator: Option<String>,
+    /// Its own format code, none where it takes that of its value.
+    pub num_fmt: Option<String>,
+    pub letters: Lettering,
+    pub look: Rc<Look>,
+    pub at: Option<dml::DataLabelPositionType>,
+}
+
+/// The label of a point that has one of its own.
+pub(super) struct OwnLabel {
+    pub label: Label,
+    /// What it says in place of the parts that it would show.
+    pub words: Option<Words>,
+    pub place: Option<Place>,
+}
+
+/// The data labels of a series.
+#[derive(Default)]
+pub(super) struct Labels {
+    pub of_all: Option<Label>,
+    /// Those of single points by their index, none for one that is deleted.
+    pub own: Vec<(usize, Option<OwnLabel>)>,
+    /// The line from a slice to a label that stands away from it.
+    pub leader: Option<Rc<Look>>,
 }
 
 /// The series that are drawn in one way (§21.2.2.16 `c:barChart` and its like).
@@ -314,6 +365,7 @@ struct RawSeries<'a> {
     marker: Option<&'a dml::ChartMarker>,
     smooth: Option<bool>,
     d_pt: &'a [dml::DataPoint],
+    labels: Option<&'a dml::DataLabels>,
     invert_if_negative: bool,
     /// A pie series' explosion, % of the radius (§21.2.2.61).
     explosion: Option<u32>,
@@ -334,6 +386,7 @@ macro_rules! raw_series {
             marker: $marker,
             smooth: $smooth,
             d_pt: &$s.d_pt,
+            labels: $s.d_lbls.as_deref(),
             invert_if_negative: $invert,
             explosion: None,
         }
@@ -373,6 +426,8 @@ struct RawGroup<'a> {
     gap: Option<f64>,
     overlap: Option<f64>,
     vary: Option<bool>,
+    /// The data labels of the series that have none of their own.
+    labels: Option<&'a dml::DataLabels>,
     /// Whether its series have markers if they say nothing.
     has_markers: bool,
     first_slice: Option<&'a dml::FirstSliceAngle>,
@@ -380,7 +435,7 @@ struct RawGroup<'a> {
 }
 
 impl<'a> RawGroup<'a> {
-    fn new(kind: ChartType, series: Vec<RawSeries<'a>>, vary: Option<&dml::CTBoolean>) -> Self {
+    fn new(kind: ChartType, series: Vec<RawSeries<'a>>, vary: Option<&dml::CTBoolean>, labels: Option<&'a dml::DataLabels>) -> Self {
         RawGroup {
             kind,
             series,
@@ -389,6 +444,7 @@ impl<'a> RawGroup<'a> {
             gap: None,
             overlap: None,
             vary: chart_bool(vary),
+            labels,
             has_markers: false,
             first_slice: None,
             hole: 0.0,
@@ -420,55 +476,55 @@ fn raw_groups(plot: &dml::PlotArea) -> Vec<RawGroup<'_>> {
         grouping: bars(b.grouping.as_deref()),
         gap: chart_pct(b.gap_width.as_deref().and_then(|g| g.value.as_deref())),
         overlap: chart_pct(b.overlap.as_deref().and_then(|o| o.value.as_deref())),
-        ..RawGroup::new(Bar, raw_series!(b.ser, cat, value, invert), b.vary_colors.as_deref())
+        ..RawGroup::new(Bar, raw_series!(b.ser, cat, value, invert), b.vary_colors.as_deref(), b.d_lbls.as_deref())
     }));
     all.extend(plot.bar3_d_chart.iter().map(|b| RawGroup {
         is_horizontal: b.bar_dir.value == Some(BarDirectionType::Bar),
         grouping: bars(b.grouping.as_deref()),
         gap: chart_pct(b.gap_width.as_deref().and_then(|g| g.value.as_deref())),
-        ..RawGroup::new(Bar, raw_series!(b.ser, cat, value, invert), b.vary_colors.as_deref())
+        ..RawGroup::new(Bar, raw_series!(b.ser, cat, value, invert), b.vary_colors.as_deref(), b.d_lbls.as_deref())
     }));
     all.extend(plot.line_chart.iter().map(|l| RawGroup {
         grouping: grouping(Some(&l.grouping)),
         has_markers: chart_bool(l.marker.as_deref()).unwrap_or(true),
-        ..RawGroup::new(Line, raw_series!(l.ser, cat, value, marker, smooth), l.vary_colors.as_deref())
+        ..RawGroup::new(Line, raw_series!(l.ser, cat, value, marker, smooth), l.vary_colors.as_deref(), l.d_lbls.as_deref())
     }));
     all.extend(plot.line3_d_chart.iter().map(|l| RawGroup {
         grouping: grouping(Some(&l.grouping)),
-        ..RawGroup::new(Line, raw_series!(l.ser, cat, value, marker, smooth), l.vary_colors.as_deref())
+        ..RawGroup::new(Line, raw_series!(l.ser, cat, value, marker, smooth), l.vary_colors.as_deref(), l.d_lbls.as_deref())
     }));
     all.extend(plot.pie_chart.iter().map(|pie| RawGroup {
         first_slice: pie.first_slice_ang.as_deref(),
-        ..RawGroup::new(Pie, raw_series!(pie.ser, cat, value, explode), pie.vary_colors.as_deref())
+        ..RawGroup::new(Pie, raw_series!(pie.ser, cat, value, explode), pie.vary_colors.as_deref(), pie.d_lbls.as_deref())
     }));
-    all.extend(plot.pie3_d_chart.iter().map(|pie| RawGroup::new(Pie, raw_series!(pie.ser, cat, value, explode), pie.vary_colors.as_deref())));
+    all.extend(plot.pie3_d_chart.iter().map(|pie| RawGroup::new(Pie, raw_series!(pie.ser, cat, value, explode), pie.vary_colors.as_deref(), pie.d_lbls.as_deref())));
     all.extend(plot.doughnut_chart.iter().map(|d| RawGroup {
         first_slice: d.first_slice_ang.as_deref(),
         // Office writes the hole size; absent, half the radius.
         hole: d.hole_size.as_deref().map_or(0.5, |h| chart_pct(h.value.as_deref()).unwrap_or(0.1)).clamp(0.0, 0.9),
-        ..RawGroup::new(Doughnut, raw_series!(d.ser, cat, value, explode), d.vary_colors.as_deref())
+        ..RawGroup::new(Doughnut, raw_series!(d.ser, cat, value, explode), d.vary_colors.as_deref(), d.d_lbls.as_deref())
     }));
     all.extend(plot.scatter_chart.iter().map(|s| RawGroup {
         has_markers: true,
-        ..RawGroup::new(Scatter, raw_series!(s.ser, x_val, y_val, marker, smooth), s.vary_colors.as_deref())
+        ..RawGroup::new(Scatter, raw_series!(s.ser, x_val, y_val, marker, smooth), s.vary_colors.as_deref(), s.d_lbls.as_deref())
     }));
     all.extend(plot.area_chart.iter().map(|a| RawGroup {
         grouping: grouping(a.grouping.as_deref()),
-        ..RawGroup::new(Area, raw_series!(a.ser, cat, value), a.vary_colors.as_deref())
+        ..RawGroup::new(Area, raw_series!(a.ser, cat, value), a.vary_colors.as_deref(), a.d_lbls.as_deref())
     }));
     all.extend(plot.area3_d_chart.iter().map(|a| RawGroup {
         grouping: grouping(a.grouping.as_deref()),
-        ..RawGroup::new(Area, raw_series!(a.ser, cat, value), a.vary_colors.as_deref())
+        ..RawGroup::new(Area, raw_series!(a.ser, cat, value), a.vary_colors.as_deref(), a.d_lbls.as_deref())
     }));
-    all.extend(plot.radar_chart.iter().map(|r| RawGroup::new(Radar, raw_series!(r.ser, cat, value, marker), r.vary_colors.as_deref())));
-    all.extend(plot.of_pie_chart.iter().map(|o| RawGroup::new(Pie, raw_series!(o.ser, cat, value, explode), o.vary_colors.as_deref())));
+    all.extend(plot.radar_chart.iter().map(|r| RawGroup::new(Radar, raw_series!(r.ser, cat, value, marker), r.vary_colors.as_deref(), r.d_lbls.as_deref())));
+    all.extend(plot.of_pie_chart.iter().map(|o| RawGroup::new(Pie, raw_series!(o.ser, cat, value, explode), o.vary_colors.as_deref(), o.d_lbls.as_deref())));
     all.extend(plot.stock_chart.iter().map(|st| RawGroup {
         has_markers: true,
-        ..RawGroup::new(Line, raw_series!(st.ser, cat, value, marker, smooth), None)
+        ..RawGroup::new(Line, raw_series!(st.ser, cat, value, marker, smooth), None, st.d_lbls.as_deref())
     }));
     all.extend(plot.bubble_chart.iter().map(|b| RawGroup {
         has_markers: true,
-        ..RawGroup::new(Scatter, raw_series!(b.ser, x_val, y_val), b.vary_colors.as_deref())
+        ..RawGroup::new(Scatter, raw_series!(b.ser, x_val, y_val), b.vary_colors.as_deref(), b.d_lbls.as_deref())
     }));
     all
 }
@@ -485,9 +541,8 @@ impl Chart {
         let date1904 = chart_bool(space.date1904.as_deref()).unwrap_or(false);
         // One group in a chart, the first that there is.
         let raw = raw_groups(plot).into_iter().next().filter(|raw| !raw.series.is_empty())?;
-        let group = Group::read(raw, date1904, colors);
-
         let all = space.tx_pr.as_deref();
+        let group = Group::read(raw, date1904, all, colors);
         let (val_axis, cat_axis) = axes(plot, group.kind, all, colors);
         let ground = match colors.on_slide {
             true => Look::default(),
@@ -517,7 +572,7 @@ impl Chart {
 }
 
 impl Group {
-    fn read(mut raw: RawGroup, date1904: bool, colors: Colors) -> Group {
+    fn read(mut raw: RawGroup, date1904: bool, all: Option<&dml::TextBody>, colors: Colors) -> Group {
         let kind = raw.kind;
         // §21.2.2.128 `order`: series plot and list in this order.
         raw.series.sort_by_key(|s| s.order);
@@ -531,7 +586,7 @@ impl Group {
             .unwrap_or_else(|| (1..=n_points.max(1)).map(|i| i.to_string()).collect());
         let n_cats = categories.len().max(n_points);
 
-        let series = raw.series.iter().map(|s| Series::read(s, n_cats, most, &raw, colors)).collect();
+        let series = raw.series.iter().map(|s| Series::read(s, n_cats, most, &raw, all, colors)).collect();
         let is_stacked = raw.grouping != Grouping::Clustered;
         Group {
             kind,
@@ -552,6 +607,11 @@ impl Group {
             hole: raw.hole,
             value_format: raw.series.iter().find_map(|s| value_format(s.val)),
         }
+    }
+
+    /// The series that a pie or a doughnut draws. Declared: a pie has only its first one.
+    pub fn rings(&self) -> &[Series] {
+        &self.series[..if self.kind == ChartType::Doughnut { self.series.len() } else { 1 }]
     }
 
     pub fn is_stacked(&self) -> bool {
@@ -602,7 +662,13 @@ impl Group {
 }
 
 impl Series {
-    fn read(raw: &RawSeries, n_cats: usize, most: usize, group: &RawGroup, colors: Colors) -> Series {
+    /// The sum of the slices of a pie, none if it has none.
+    pub fn total(&self) -> Option<f64> {
+        let total: f64 = self.values.iter().map(|v| v.unwrap_or(0.0).max(0.0)).sum();
+        (total > 0.0 && total.is_finite()).then_some(total)
+    }
+
+    fn read(raw: &RawSeries, n_cats: usize, most: usize, group: &RawGroup, all: Option<&dml::TextBody>, colors: Colors) -> Series {
         let mut values = numeric_values(raw.val, most);
         values.resize(n_cats, None);
         let idx = raw.idx as usize;
@@ -645,6 +711,8 @@ impl Series {
             point_explosion: raw.d_pt.iter()
                 .filter_map(|d| d.explosion.as_ref().map(|e| (d.idx.value as usize, f64::from(e.value) / 100.0)))
                 .collect(),
+            labels: raw.labels.or(group.labels).map(|own| labels(own, all, colors)).unwrap_or_default(),
+            value_format: value_format(raw.val),
         }
     }
 }
@@ -734,6 +802,88 @@ fn place(layout: Option<&dml::ChartLayout>) -> Option<Place> {
         h: at(&own.h_mode, &own.height),
         is_inner,
     })
+}
+
+// ─── Data labels ────────────────────────────────────────────────────────────
+
+/// What the labels of a series and that of a point have in common. `$under` is what a point has
+/// where it says nothing.
+macro_rules! label {
+    ($own:expr, $all:expr, $colors:expr, $under:expr) => {{
+        let (own, under): (_, Option<&Label>) = ($own, $under);
+        let flag = |own: &Option<Box<dml::CTBoolean>>, under: fn(&Shows) -> bool| {
+            chart_bool(own.as_deref()).unwrap_or_else(|| under(&$under.map(|label| label.shows).unwrap_or_default()))
+        };
+        Label {
+            shows: Shows {
+                key: flag(&own.show_legend_key, |on| on.key),
+                series: flag(&own.show_ser_name, |on| on.series),
+                category: flag(&own.show_cat_name, |on| on.category),
+                value: flag(&own.show_val, |on| on.value),
+                percent: flag(&own.show_percent, |on| on.percent),
+                size: flag(&own.show_bubble_size, |on| on.size),
+            },
+            separator: own.separator.as_ref().map(|own| own.to_string()).or_else(|| under?.separator.clone()),
+            num_fmt: match own.num_fmt.as_deref() {
+                Some(own) => Some(own.format_code.clone()).filter(|_| !own.source_linked.unwrap_or(false)),
+                None => under.and_then(|label| label.num_fmt.clone()),
+            },
+            letters: match (own.tx_pr.as_deref(), under) {
+                (None, Some(under)) => under.letters.clone(),
+                (own, _) => Lettering::of(own, Role::Label, $all),
+            },
+            look: match (own.sp_pr.as_deref(), under) {
+                (None, Some(under)) => under.look.clone(),
+                (own, _) => $colors.look(own, Look::default()),
+            },
+            at: own.d_lbl_pos.as_ref().map(|at| at.value).or_else(|| under?.at),
+        }
+    }};
+}
+
+fn labels(own: &dml::DataLabels, all: Option<&dml::TextBody>, colors: Colors) -> Labels {
+    if chart_bool(own.delete.as_deref()).unwrap_or(false) {
+        return Labels::default();
+    }
+    let of_all = label!(own, all, colors, None::<&Label>);
+    let mut of_points: Vec<(usize, Option<OwnLabel>)> = own.d_lbl.iter().map(|own| {
+        let is_deleted = chart_bool(own.delete.as_deref()).unwrap_or(false);
+        let label = (!is_deleted).then(|| {
+            let mut label = label!(own, all, colors, Some(&of_all));
+            let words = match own.tx.as_deref() {
+                Some(dml::ChartText { rich: Some(rich), .. }) => {
+                    label.letters.turn = turn_of(rich).or(label.letters.turn);
+                    Some(Words::Rich(rich.clone()))
+                }
+                Some(dml::ChartText { str_ref: Some(cell), .. }) => cached_text(cell).map(Words::Plain),
+                _ => None,
+            };
+            OwnLabel { label, words, place: place(own.layout.as_deref()) }
+        });
+        (own.idx.value as usize, label)
+    }).collect();
+    of_points.sort_by_key(|(at, _)| *at);
+    let has_leaders = chart_bool(own.show_leader_lines.as_deref()).unwrap_or(false);
+    Labels {
+        leader: has_leaders.then(|| colors.stroke(own.leader_lines.as_ref().and_then(|own| own.sp_pr.as_deref()), colors.automatic_line())),
+        of_all: Some(of_all),
+        own: of_points,
+    }
+}
+
+impl Labels {
+    /// The label of point `at`, with what it has of its own.
+    pub fn of(&self, at: usize) -> Option<(&Label, Option<&OwnLabel>)> {
+        if let Ok(found) = self.own.binary_search_by_key(&at, |(own, _)| *own) {
+            let own = self.own[found].1.as_ref()?;
+            return (own.words.is_some() || !own.label.shows.is_nothing()).then_some((&own.label, Some(own)));
+        }
+        self.of_all.as_ref().filter(|label| !label.shows.is_nothing()).map(|label| (label, None))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.own.is_empty() && self.of_all.as_ref().is_none_or(|label| label.shows.is_nothing())
+    }
 }
 
 // ─── Axes ───────────────────────────────────────────────────────────────────

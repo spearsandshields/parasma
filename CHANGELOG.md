@@ -68,6 +68,11 @@ are held stable regardless.
   file, and the series of a line chart have lines in the legend. A scatter chart whose
   points have no lines shows points alone. A chart on a slide has no white ground unless it
   asks for one.
+- Charts: the points of a chart have their labels: the value, the category, the series, the
+  percentage of a pie or a text of its own, in the number format and with the separator of
+  the file, at the place that it names. Labels round a pie have room beside it, and those of
+  thin slices stand apart. There were none. A chart shows its first 2,000 labels. A label
+  that takes its text from a cell does not show that text.
 - Charts: in a chart of horizontal bars the first series is the lowest bar of each category,
   as in Office. It was the highest. A legend beside such bars, or beside stacked columns or
   areas, lists the series from the bottom up.

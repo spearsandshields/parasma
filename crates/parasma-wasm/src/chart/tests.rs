@@ -600,3 +600,112 @@ fn an_axis_of_any_numbers_is_drawn() {
         }
     }
 }
+
+// ─── Data labels ────────────────────────────────────────────────────────────
+
+/// `series` with data labels, `labels` being what `c:dLbls` holds.
+fn labelled(series: &str, labels: &str) -> String {
+    series.replacen("<c:val>", &format!("<c:dLbls>{labels}</c:dLbls><c:val>"), 1)
+}
+
+fn pie(series: &str) -> Vec<u8> {
+    chart_xml(&format!(r#"<c:pieChart><c:varyColors val="1"/>{series}</c:pieChart>"#), "")
+}
+
+/// The words of all texts of a chart in one line each.
+fn words(xml: &[u8]) -> Vec<String> {
+    texts(&painted(xml)).into_iter().map(|text| text.text).collect()
+}
+
+/// §21.2.2.47, §21.2.2.49: a label says what its flags ask for, in this order, with the file's
+/// separator, and a point can have none, another one or words of its own.
+#[test]
+fn labels_say_what_the_file_asks_for() {
+    let s = named("Rain", &ser(0, 0, "", &str_cats(&["Mon", "Tue"]), &[(0, "1.5"), (1, "4.5")], 2));
+    let on = |names: &[&str], more: &str| labelled(&s, &(names.iter().map(|name| format!(r#"<c:{name} val="1"/>"#)).collect::<String>() + more));
+    let has = |series: &str, wanted: &[&str]| {
+        let all = words(&pie(series));
+        assert!(wanted.iter().all(|text| all.iter().any(|own| own == text)), "{wanted:?} in {all:?}");
+    };
+    has(&on(&["showVal"], ""), &["1.5", "4.5"]);
+    has(&on(&["showSerName", "showCatName", "showVal", "showPercent"], ""), &["Rain, Mon, 1.5, 25%", "Rain, Tue, 4.5, 75%"]);
+    has(&on(&["showCatName", "showVal"], "<c:separator>; </c:separator>"), &["Mon; 1.5"]);
+    has(&on(&["showCatName", "showPercent"], ""), &["Mon", "25%", "Tue", "75%"]);
+    has(&on(&["showVal"], r#"<c:numFmt formatCode="0.00" sourceLinked="0"/>"#), &["1.50", "4.50"]);
+    has(&on(&["showPercent"], r#"<c:numFmt formatCode="0.0%" sourceLinked="0"/>"#), &["25.0%", "75.0%"]);
+    let own = |label: &str| format!(r#"<c:dLbl><c:idx val="1"/>{label}</c:dLbl><c:showVal val="1"/>"#);
+    let gone = words(&pie(&labelled(&s, &own("<c:delete/>"))));
+    assert!(gone.contains(&"1.5".to_owned()) && !gone.contains(&"4.5".to_owned()), "{gone:?}");
+    has(&labelled(&s, &own(r#"<c:showVal val="0"/><c:showCatName val="1"/>"#)), &["1.5", "Tue"]);
+    has(&labelled(&s, &own(&rich("Wet"))), &["1.5", "Wet"]);
+    let field = r#"<c:tx><c:rich><a:bodyPr/><a:p><a:fld id="{0}" type="CATEGORYNAME"><a:t>[CATEGORY NAME]</a:t></a:fld><a:r><a:t>!</a:t></a:r></a:p></c:rich></c:tx>"#;
+    let all = words(&pie(&labelled(&s, &own(field)))).concat();
+    assert!(all.contains("Tue!") && !all.contains('['), "{all}");
+    assert_eq!(words(&pie(&labelled(&s, r#"<c:showVal val="0"/>"#))).iter().filter(|text| *text == "1.5").count(), 0);
+    // The labels of the group are those of a series without its own.
+    let of_group = chart_xml(&format!(r#"<c:pieChart>{s}<c:dLbls><c:showVal val="1"/></c:dLbls></c:pieChart>"#), "");
+    assert!(words(&of_group).contains(&"4.5".to_owned()));
+}
+
+/// §21.2.3.11: where a label stands by its bar, by its point and by its slice.
+#[test]
+fn labels_stand_by_their_points() {
+    let s = ser(0, 0, "", "", &[(0, "7.25"), (1, "-7.5")], 2);
+    let at = |plot: &str, text: &str| {
+        let all = texts(&painted(&chart_xml(plot, "")));
+        let own = shown(&all, text);
+        (own.x, own.y)
+    };
+    let with = |at: &str| labelled(&s, &format!(r#"{at}<c:showVal val="1"/>"#));
+    let place = |name: &str| with(&format!(r#"<c:dLblPos val="{name}"/>"#));
+    // Columns: past the end by itself, then within, in the middle, at the foot.
+    let column = |series: &str, text: &str| at(&bar("col", "clustered", series, ""), text).1;
+    let heights = [with(""), place("outEnd"), place("inEnd"), place("ctr"), place("inBase")].map(|series| column(&series, "7.25"));
+    assert!(heights[0] == heights[1] && heights[1] < heights[2] && heights[2] < heights[3] && heights[3] < heights[4], "{heights:?}");
+    assert!(column(&place("outEnd"), "-7.5") > column(&place("inEnd"), "-7.5"), "under a bar that goes down");
+    assert_eq!(at(&bar("col", "stacked", &with(""), ""), "7.25"), at(&bar("col", "stacked", &place("ctr"), ""), "7.25"));
+    // Horizontal bars: to the right.
+    let across = [place("outEnd"), place("inEnd"), place("inBase")].map(|series| at(&bar("bar", "clustered", &series, ""), "7.25").0);
+    assert!(across[0] > across[1] && across[1] > across[2], "{across:?}");
+    // Points of a line: right of them by itself.
+    let point = |name: &str| at(&line(&place(name), ""), "7.25");
+    let [l, r, t, b, ctr] = ["l", "r", "t", "b", "ctr"].map(point);
+    assert!(l.0 < ctr.0 && ctr.0 < r.0 && t.1 < ctr.1 && ctr.1 < b.1, "{l:?} {r:?} {t:?} {b:?}");
+    assert_eq!(at(&line(&with(""), ""), "7.25"), r);
+}
+
+/// Labels round a pie have room beside it, and those of thin slices do not lie on each other.
+#[test]
+fn labels_of_a_pie_have_room() {
+    let values: Vec<(u32, &str)> = [(0, "970")].into_iter().chain((1..11).map(|i| (i, "3"))).collect();
+    let s = ser(0, 0, "", &str_cats(&["Most", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10"]), &values, 11);
+    let all = texts(&painted(&pie(&labelled(&s, r#"<c:dLblPos val="bestFit"/><c:showCatName val="1"/>"#))));
+    let mut heights: Vec<f64> = (1..11).map(|i| shown(&all, &format!("b{i}")).y).collect();
+    heights.sort_by(f64::total_cmp);
+    assert!(heights.windows(2).all(|pair| pair[1] - pair[0] > 12.0), "{heights:?}");
+    assert!(all.iter().all(|text| (0.0..400.0).contains(&text.x) && (0.0..=300.0).contains(&text.y)));
+    let radius = |series: &str| painted(&pie(series)).iter().fold(0.0, |most: f64, cmd| match cmd {
+        DrawCmd::Ellipse { rx, .. } => most.max(*rx),
+        _ => most,
+    });
+    let two = ser(0, 0, "", &str_cats(&["a", "b"]), &[(0, "1"), (1, "1")], 2);
+    let round = labelled(&two, r#"<c:dLblPos val="outEnd"/><c:showVal val="1"/>"#);
+    assert!(radius(&round) <= radius(&two));
+    // A label that the file has moved stands so far from its own place.
+    let moved = |x: f64| {
+        let own = format!(r#"<c:dLbl><c:idx val="0"/><c:layout><c:manualLayout><c:x val="{x}"/><c:y val="0"/></c:manualLayout></c:layout><c:showCatName val="1"/></c:dLbl><c:showCatName val="1"/>"#);
+        shown(&texts(&painted(&pie(&labelled(&two, &own)))), "a").x
+    };
+    assert!((moved(-0.25) - moved(0.0) + 100.0).abs() < 1e-6);
+}
+
+/// A chart draws a number of labels that can be read, however many points it has.
+#[test]
+fn a_chart_has_a_limit_of_labels() {
+    let many: Vec<(u32, String)> = (0..100_000).map(|i| (i, (i % 977 + 1).to_string())).collect();
+    let many: Vec<(u32, &str)> = many.iter().map(|(i, v)| (*i, v.as_str())).collect();
+    let s = labelled(&ser(0, 0, "", "", &many, 100_000), r#"<c:showVal val="1"/>"#);
+    assert!((2_000..12_000).contains(&marks_of(&line(&s, ""), "")));
+    let slices = format!("<c:pieChart>{s}</c:pieChart>");
+    assert!(marks_of(&slices, "") < 20_000);
+}

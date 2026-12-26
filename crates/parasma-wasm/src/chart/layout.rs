@@ -46,7 +46,7 @@ pub(super) struct Room<'a> {
 }
 
 /// A text on its way into the chart, turned about the point `hold` of it, which stands at `at`.
-struct Set {
+pub(super) struct Set {
     text: Block,
     hold: (f64, f64),
     at: (f64, f64),
@@ -55,7 +55,7 @@ struct Set {
 
 impl Set {
     /// `text`, turned by `turn`, in the middle of `at`.
-    fn centred(text: Block, turn: f64, at: (f64, f64)) -> Self {
+    pub fn centred(text: Block, turn: f64, at: (f64, f64)) -> Self {
         Set { hold: (text.w / 2.0, text.h / 2.0), text, at, turn }
     }
 
@@ -67,7 +67,7 @@ impl Set {
         Rect { x: middle.0 - w / 2.0, y: middle.1 - h / 2.0, w, h }
     }
 
-    fn draw(self, out: &mut Drawn) {
+    pub fn draw(self, out: &mut Drawn) {
         out.turned(self.text, self.hold, self.at, self.turn);
     }
 }
@@ -100,7 +100,7 @@ impl Chart {
                 out.rect(plot, &self.plot_ground);
                 match self.group.kind {
                     ChartType::Radar => self.draw_radar(plot, room, &mut out),
-                    _ => series::draw_arcs(&self.group, plot, room.colors, &mut out),
+                    _ => self.draw_pie(plot, self.plot_place.is_some(), room, &mut out),
                 }
             }
             _ => self.draw_plot(free, room, &mut out),
@@ -330,6 +330,7 @@ impl Chart {
             };
             out.line(ends.0, ends.1, Some(&cat.line));
         }
+        self.draw_labels(&field, room, out);
         let past = axes.bounds(plot);
         for set in axes.labels {
             set.draw(out);
@@ -471,13 +472,18 @@ impl Chart {
             let corner = (x + (sin - 1.0) / 2.0 * text.w, y - (cos + 1.0) / 2.0 * text.h);
             out.text(text, corner);
         }
-        for series in &group.series {
+        let mut points = Vec::new();
+        for (si, series) in group.series.iter().enumerate() {
             let far = |i: usize| {
                 let v = series.values[i].unwrap_or(0.0);
                 r * scale.at(scale.within(v)).clamp(0.0, 1.0)
             };
+            if !series.labels.is_empty() {
+                points.extend((0..shown.min(series.values.len())).map(|i| (si, i, at(i, far(i)))));
+            }
             out.path(ring(&far, series.values.len().min(MOST_SPOKES)), Rect::default(), &series.line);
         }
+        self.draw_labels_at(&points, room, out);
     }
 }
 
@@ -585,7 +591,7 @@ impl Title {
 }
 
 /// Where a part has its corner that would have it at `auto`.
-fn corner(place: Option<Place>, auto: (f64, f64), (w, h): (f64, f64)) -> (f64, f64) {
+pub(super) fn corner(place: Option<Place>, auto: (f64, f64), (w, h): (f64, f64)) -> (f64, f64) {
     let at = |own: Option<At>, auto: f64, size: f64| match own {
         Some(At::Edge(share)) => share * size,
         Some(At::Factor(share)) => auto + share * size,

@@ -77,16 +77,40 @@ pub(super) fn draw(group: &Group, field: &Field, blanks: Blanks, colors: Colors,
 /// Bars (§21.2.2.13 gapWidth, §21.2.2.131 overlap): each category
 /// holds its bars and one gap; series sit side by side in the direction of the
 /// axis, overlapping by `overlap` of a bar width (fully when stacked).
-///
+struct Bars {
+    /// How thick a bar is, how far the next one of its category is, and how far the first one is
+    /// from the beginning of the category, px.
+    thick: f64,
+    step: f64,
+    first: f64,
+}
+
+impl Bars {
+    fn of(group: &Group, slots: &Slots) -> Self {
+        let n = if group.is_stacked() { 1.0 } else { group.series.len().max(1) as f64 };
+        let units = n - (n - 1.0) * group.overlap + group.gap_width;
+        let thick = slots.step() / units.max(0.01);
+        let step = if group.is_stacked() { 0.0 } else { thick * (1.0 - group.overlap) };
+        Bars { thick, step, first: thick * group.gap_width / 2.0 }
+    }
+
+    /// The bar of series `si` in category `ci` from the value `base` to `top`.
+    fn rect(&self, field: &Field, si: usize, ci: usize, (base, top): (f64, f64)) -> Rect {
+        let [a, b] = [base, top].map(|v| field.of_value(field.scale.within(v)));
+        let near = ci as f64 * field.slots.step() + self.first + si as f64 * self.step;
+        let along = field.slots.at(near).min(field.slots.at(near + self.thick));
+        match field.is_flat {
+            true => Rect { x: a.min(b), y: along, w: (b - a).abs(), h: self.thick },
+            false => Rect { x: along, y: a.min(b), w: self.thick, h: (b - a).abs() },
+        }
+    }
+}
+
 /// Bars so thin that several fall on one place are drawn as one, from the lowest end of them to
 /// the highest.
 fn draw_bars(group: &Group, field: &Field, blanks: Blanks, colors: Colors, out: &mut Drawn) {
-    let n = if group.is_stacked() { 1.0 } else { group.series.len().max(1) as f64 };
-    let units = n - (n - 1.0) * group.overlap + group.gap_width;
-    let slot = field.slots.step();
-    let bar = slot / units.max(0.01);
-    let step = if group.is_stacked() { 0.0 } else { bar * (1.0 - group.overlap) };
-    let as_one = (FINEST / slot).ceil().max(1.0) as usize;
+    let bars = Bars::of(group, field.slots);
+    let as_one = (FINEST / field.slots.step()).ceil().max(1.0) as usize;
     let mut first = 0;
     while first < group.categories.len() && !out.is_full() {
         let last = (first + as_one).min(group.categories.len());
@@ -103,16 +127,9 @@ fn draw_bars(group: &Group, field: &Field, blanks: Blanks, colors: Colors, out: 
                 };
             }
         }
-        let start = first as f64 * slot + bar * group.gap_width / 2.0;
         for (si, ends) in slots.into_iter().enumerate() {
             let Some((base, top)) = ends else { continue };
-            let [a, b] = [base, top].map(|v| field.of_value(field.scale.within(v)));
-            let near = start + si as f64 * step;
-            let along = field.slots.at(near).min(field.slots.at(near + bar));
-            let rect = match field.is_flat {
-                true => Rect { x: a.min(b), y: along, w: (b - a).abs(), h: bar },
-                false => Rect { x: along, y: a.min(b), w: bar, h: (b - a).abs() },
-            };
+            let rect = bars.rect(field, si, first, (base, top));
             let look = group.point_look(si, first, colors);
             // §21.2.2.86: a negative bar of an inverting series is drawn
             // white, outlined in its colour.
@@ -124,6 +141,53 @@ fn draw_bars(group: &Group, field: &Field, blanks: Blanks, colors: Colors, out: 
         }
         first = last;
     }
+}
+
+/// The points with a label, category by category: which series and category, and where the point
+/// is. One past the ends of the axis has none.
+pub(super) fn spots<'a>(group: &'a Group, field: &'a Field<'a>, blanks: Blanks) -> impl Iterator<Item = (usize, usize, Spot)> + 'a {
+    let bars = Bars::of(group, field.slots);
+    let labelled = group.series.iter().any(|series| !series.labels.is_empty());
+    let count = if labelled { group.categories.len() } else { 0 };
+    (0..count).flat_map(move |ci| {
+        let spots: Vec<(usize, usize, Spot)> = group.plotted(ci, blanks).into_iter().enumerate().filter_map(|(si, ends)| {
+            let (base, top) = ends?;
+            group.series[si].labels.of(ci)?;
+            let across = field.slots.middle(ci);
+            let spot = match group.kind {
+                ChartType::Bar => {
+                    let towards = match (field.is_flat, (top < base) != field.scale.is_reversed) {
+                        (false, false) => Side::Top,
+                        (false, true) => Side::Bottom,
+                        (true, false) => Side::Right,
+                        (true, true) => Side::Left,
+                    };
+                    Spot::Bar { rect: bars.rect(field, si, ci, (base, top)), towards }
+                }
+                _ if field.scale.within(top) != top => return None,
+                ChartType::Area => Spot::Point { at: (across, (field.of_value(base) + field.of_value(top)) / 2.0), r: 0.0 },
+                _ => Spot::Point { at: (across, field.of_value(top)), r: group.series[si].marker.as_ref().map_or(0.0, |marker| marker.px / 2.0) },
+            };
+            Some((si, ci, spot))
+        }).collect();
+        spots
+    })
+}
+
+/// Where a point with a label is.
+pub(super) enum Spot {
+    /// A bar, whose value is at its side `towards`.
+    Bar { rect: Rect, towards: Side },
+    /// A point with a marker `r` px round it.
+    Point { at: (f64, f64), r: f64 },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Side {
+    Left,
+    Top,
+    Right,
+    Bottom,
 }
 
 fn inverted(look: &Look) -> Rc<Look> {
@@ -294,47 +358,74 @@ pub(super) fn symbol_path(symbol: Symbol, px: f64) -> Rc<[PathCmd]> {
     path.into()
 }
 
-/// Pie and doughnut slices: from `firstSliceAng`, clockwise; each slice
-/// pulled out along its middle by its explosion, the whole shrunk so the
-/// farthest slice still fits; a doughnut draws a ring per series around
-/// its hole.
-pub(super) fn draw_arcs(group: &Group, area: Rect, colors: Colors, out: &mut Drawn) {
-    let rings = if group.kind == ChartType::Doughnut { group.series.len() } else { 1 };
-    let explosion = |series: &Series, pi: usize| series.point_explosion.iter().find(|(i, _)| *i == pi).map_or(series.explosion, |(_, e)| *e);
-    let most = group.series.iter().take(rings)
+/// A slice of a pie, or of a ring of a doughnut.
+pub(super) struct Slice {
+    /// The series and the point that it is for.
+    pub of: (usize, usize),
+    /// Where it begins and how wide it is, degrees clockwise from 3 o'clock.
+    pub start: f64,
+    pub sweep: f64,
+    /// The middle of its circle, with how far it is pulled out.
+    pub centre: (f64, f64),
+    pub r_in: f64,
+    pub r_out: f64,
+}
+
+impl Slice {
+    /// The direction from the middle of the circle through that of the slice, as (cos, sin).
+    pub fn towards(&self) -> (f64, f64) {
+        let (sin, cos) = (self.start + self.sweep / 2.0).to_radians().sin_cos();
+        (cos, sin)
+    }
+}
+
+/// The radius of the pie of `group` in `area`, so that the slice that is farthest out has room.
+pub(super) fn radius(group: &Group, area: Rect) -> f64 {
+    let most = group.rings().iter()
         .flat_map(|series| series.point_explosion.iter().map(|(_, e)| *e).chain([series.explosion]))
         .fold(0.0, f64::max);
-    let (cx, cy) = area.middle();
-    let outer = ((area.w.min(area.h) / 2.0) / (1.0 + most)).max(1.0);
+    ((area.w.min(area.h) / 2.0) / (1.0 + most)).max(1.0)
+}
+
+/// Pie and doughnut slices: from `firstSliceAng`, clockwise; each slice
+/// pulled out along its middle by its explosion; a doughnut has a ring per
+/// series around its hole.
+pub(super) fn slices(group: &Group, area: Rect, outer: f64) -> Vec<Slice> {
+    let rings = group.rings();
     let hole = if group.kind == ChartType::Doughnut { outer * group.hole } else { 0.0 };
-    let width = (outer - hole) / rings as f64;
-    for (ri, series) in group.series.iter().take(rings).enumerate() {
-        // What is so small that nobody sees it is no slice.
-        let values = || series.values.iter().map(|v| v.unwrap_or(0.0).max(0.0));
-        let total: f64 = values().sum();
-        if total <= 0.0 || !total.is_finite() { continue; }
+    let width = (outer - hole) / rings.len() as f64;
+    let mut slices = Vec::new();
+    for (ri, series) in rings.iter().enumerate() {
+        let Some(total) = series.total() else { continue };
         let r_in = hole + ri as f64 * width;
-        let r_out = r_in + width;
         let mut start = -90.0 + group.first_slice_deg;
-        for (i, v) in values().enumerate() {
-            let sweep = v / total * 360.0;
-            if out.is_full() { return; }
+        for (i, v) in series.values.iter().enumerate() {
+            let sweep = v.unwrap_or(0.0).max(0.0) / total * 360.0;
+            // What is so small that nobody sees it is no slice.
             if sweep.to_radians() * outer >= FINEST / 4.0 {
-                let mid = (start + sweep / 2.0).to_radians();
-                let pulled = explosion(series, i) * outer;
-                let (cx, cy) = (cx + pulled * mid.cos(), cy + pulled * mid.sin());
-                let arc = |r: f64, start_deg: f64, sweep_deg: f64| PathCmd::Arc { cx, cy, rx: r, ry: r, start_deg, sweep_deg };
-                let path = if r_in > 0.0 {
-                    vec![arc(r_out, start, sweep), arc(r_in, start + sweep, -sweep), PathCmd::Close]
-                } else if sweep > 359.99 {
-                    vec![arc(r_out, start, 360.0), PathCmd::Close]
-                } else {
-                    vec![PathCmd::MoveTo { x: cx, y: cy }, arc(r_out, start, sweep), PathCmd::Close]
-                };
-                let spans = Rect { x: cx - r_out, y: cy - r_out, w: 2.0 * r_out, h: 2.0 * r_out };
-                out.path(path, spans, &group.point_look(ri, i, colors));
+                let mut slice = Slice { of: (ri, i), start, sweep, centre: area.middle(), r_in, r_out: r_in + width };
+                let pulled = series.point_explosion.iter().find(|(own, _)| *own == i).map_or(series.explosion, |(_, e)| *e) * outer;
+                let (cos, sin) = slice.towards();
+                slice.centre = (slice.centre.0 + pulled * cos, slice.centre.1 + pulled * sin);
+                slices.push(slice);
             }
             start += sweep;
         }
+    }
+    slices
+}
+
+pub(super) fn draw_slices(group: &Group, slices: &[Slice], colors: Colors, out: &mut Drawn) {
+    for Slice { of: (ri, i), start, sweep, centre: (cx, cy), r_in, r_out } in slices {
+        let arc = |r: f64, start_deg: f64, sweep_deg: f64| PathCmd::Arc { cx: *cx, cy: *cy, rx: r, ry: r, start_deg, sweep_deg };
+        let path = if *r_in > 0.0 {
+            vec![arc(*r_out, *start, *sweep), arc(*r_in, start + sweep, -sweep), PathCmd::Close]
+        } else if *sweep > 359.99 {
+            vec![arc(*r_out, *start, 360.0), PathCmd::Close]
+        } else {
+            vec![PathCmd::MoveTo { x: *cx, y: *cy }, arc(*r_out, *start, *sweep), PathCmd::Close]
+        };
+        let spans = Rect { x: cx - r_out, y: cy - r_out, w: 2.0 * r_out, h: 2.0 * r_out };
+        out.path(path, spans, &group.point_look(*ri, *i, colors));
     }
 }
