@@ -251,7 +251,8 @@ export interface SnippetEventMap {
    * The pointer is over a cell with comments (a workbook's notes and threads), or a finger has
    * touched one; `null` when it has left, and when the sheet has moved. For a consumer with a
    * box of their own: the viewer shows one with its chrome. A tap selects the cell as well, so
-   * a consumer who opens a menu on `cellSelect` gets both. STABLE.
+   * a consumer who opens a menu on `cellSelect` gets both. A note that always shows on the
+   * sheet does not come here. STABLE.
    */
   commentHover: [CellHover | null];
   /**

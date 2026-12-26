@@ -2592,7 +2592,8 @@ export class Viewer {
 
   /**
    * The comments at the cell under a point of a sheet's grid, or `null`. The point is one
-   * of the view, as {@link gridCellAt} takes it, and so is the box of the cell.
+   * of the view, as {@link gridCellAt} takes it, and so is the box of the cell. A note whose
+   * box always lies on the sheet is not one of them.
    *
    * Worker-ready async seam. A wasm build that does not have it yet answers `null`. `@public`
    */

@@ -19,16 +19,16 @@ use super::window_tests::poll_ready;
 use super::STYLES;
 
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const COMMENTS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments";
-const THREADS: &str = "http://schemas.microsoft.com/office/2017/10/relationships/threadedComment";
+pub(super) const COMMENTS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments";
+pub(super) const THREADS: &str = "http://schemas.microsoft.com/office/2017/10/relationships/threadedComment";
 const RED: &str = "#ff0000";
 const VIOLET: &str = "#7f4ab5";
 
 /// A sheet: the attributes of its entry in the workbook, its part, and the types and paths of the
 /// parts that it is related to.
-type Sheet<'a> = (&'a str, String, &'a [(&'a str, &'a str)]);
+pub(super) type Sheet<'a> = (&'a str, String, &'a [(&'a str, &'a str)]);
 
-fn file(sheets: &[Sheet], parts: &[(&str, &str)]) -> Vec<u8> {
+pub(super) fn file(sheets: &[Sheet], parts: &[(&str, &str)]) -> Vec<u8> {
     let listed: String = (sheets.iter().zip(1..)).map(|((attributes, ..), n)| format!(r#"<sheet name="S{n}" {attributes} sheetId="{n}" r:id="rId{n}"/>"#)).collect();
     let book = format!(r#"<workbook xmlns="{NS}" xmlns:r="{REL}"><sheets>{listed}</sheets></workbook>"#);
     let related = |(_, _, related): &Sheet| -> String {
@@ -41,27 +41,27 @@ fn file(sheets: &[Sheet], parts: &[(&str, &str)]) -> Vec<u8> {
     package(&book, STYLES, &sheets, &all)
 }
 
-fn opened(sheets: &[Sheet], parts: &[(&str, &str)]) -> SmlRenderer {
+pub(super) fn opened(sheets: &[Sheet], parts: &[(&str, &str)]) -> SmlRenderer {
     SmlRenderer::from_xlsx(file(sheets, parts)).expect("a workbook")
 }
 
 /// A sheet that is written as far as H30, with `views` before its cells and `rest` after them.
-fn sheet(views: &str, rest: &str) -> String {
+pub(super) fn sheet(views: &str, rest: &str) -> String {
     let cells = r#"<row r="1"><c r="A1"><v>1</v></c></row><row r="30"><c r="H30"><v>1</v></c></row>"#;
     format!(r#"<worksheet xmlns="{NS}" xmlns:r="{REL}">{views}<sheetData>{cells}</sheetData>{rest}</worksheet>"#)
 }
 
-fn notes_part(authors: &str, notes: &str) -> String {
+pub(super) fn notes_part(authors: &str, notes: &str) -> String {
     format!(r#"<comments xmlns="{NS}"><authors>{authors}</authors><commentList>{notes}</commentList></comments>"#)
 }
 
 /// A note on each of `cells`, by Ann.
-fn notes_on(cells: &str) -> String {
+pub(super) fn notes_on(cells: &str) -> String {
     let notes: String = cells.split_whitespace().map(|cell| format!(r#"<comment ref="{cell}" authorId="0"><text><t>on {cell}</t></text></comment>"#)).collect();
     notes_part("<author>Ann</author>", &notes)
 }
 
-fn threads_part(comments: &str) -> String {
+pub(super) fn threads_part(comments: &str) -> String {
     format!(r#"<ThreadedComments xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments">{comments}</ThreadedComments>"#)
 }
 
@@ -271,7 +271,7 @@ type Found = (std::ops::Range<usize>, (f64, f64, f64, f64));
 
 /// The notes at a point in the cell of the view that `cell` names, and the box of theirs from the
 /// corner of the first one.
-fn at(r: &SmlRenderer, sheet: usize, scroll: (f64, f64), cell: &str) -> Option<Found> {
+pub(super) fn at(r: &SmlRenderer, sheet: usize, scroll: (f64, f64), cell: &str) -> Option<Found> {
     let fonts = calibri_font_cache();
     let (left, top) = r.ensure_geom(sheet, &fonts).expect("a grid").geom.gutters();
     let (col, row) = parse_a1(cell).expect("a cell");

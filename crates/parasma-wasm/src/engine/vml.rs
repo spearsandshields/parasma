@@ -873,6 +873,12 @@ impl<'a> VmlShape<'a> {
         }
     }
 
+    /// The same without what it holds, to be kept when its markup is gone.
+    pub(crate) fn bare(self) -> VmlShape<'static> {
+        let VmlShape { kind: _, style, geometry, fill, stroke, shadow } = self;
+        VmlShape { kind: VmlKind::Other, style, geometry, fill, stroke, shadow }
+    }
+
     /// The shape's paint in the shared shape model, on a frame `size` px:
     /// its outline ([`VmlGeometry::outline`]), or the frame's rectangle
     /// when this reader draws no path of it; its fill, which a line does not
@@ -1266,7 +1272,7 @@ fn truth(s: &str) -> Option<bool> {
 /// `v:textbox@inset` (Part 4 §19.1.2.22): left, top, right and bottom,
 /// separated by commas, or else by spaces. One missing or unread is its
 /// default.
-fn insets(raw: Option<&str>) -> Insets {
+pub(crate) fn insets(raw: Option<&str>) -> Insets {
     let default = Insets::text_default();
     let raw = raw.unwrap_or_default();
     let values: Vec<&str> = if raw.contains(',') {

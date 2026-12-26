@@ -388,6 +388,10 @@ are held stable regardless.
   the cell shows who wrote what while the pointer is over the cell, and after a tap; it
   closes with Escape. The comments panel has all of them with their answers, and a click
   on one goes to its cell. Nothing told that they are there.
+- Spreadsheets: a note that its author lets show at all times has its box on the sheet,
+  where the file puts it, in its colours and with the fonts of its text. What the box has
+  no room for is cut off; the comments panel has all of it. On paper such boxes are only if
+  the page setup of the sheet asks for them where they lie. They did not show.
 - The comments panel can be used with the keyboard: Tab goes to a comment and Enter to its
   place, and Tab goes on from there. A panel that is closed no longer takes part in this.
   The comment that was chosen last has its frame, which never showed, and a panel with

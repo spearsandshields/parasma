@@ -53,6 +53,16 @@ pub(crate) fn read_first<T: FromXml>(xml: &[u8]) -> Option<T> {
     }
 }
 
+/// The element that `xml` begins with, whatever comes after it.
+pub(crate) fn read_raw(xml: &[u8]) -> Option<RawXmlElement> {
+    let mut reader = xml_reader(xml);
+    match reader.read_event_into(&mut Vec::new()).ok()? {
+        Event::Start(e) => RawXmlElement::from_reader(&mut reader, &e).ok(),
+        Event::Empty(e) => Some(RawXmlElement::from_empty(&e)),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

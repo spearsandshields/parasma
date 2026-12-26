@@ -1184,6 +1184,18 @@ pub(crate) fn layout_paragraph_lines<'f>(
     font_cache: &'f FontCache,
     faces: &FaceCache<'f>,
 ) -> Vec<LineLayout> {
+    layout_first_lines(para, usize::MAX, avail_w, wrap, font_cache, faces)
+}
+
+/// The first lines of [`layout_paragraph_lines`], at most `most` and at least one.
+fn layout_first_lines<'f>(
+    para: &BodyParagraph,
+    most: usize,
+    avail_w: f64,
+    wrap: WrapMode,
+    font_cache: &'f FontCache,
+    faces: &FaceCache<'f>,
+) -> Vec<LineLayout> {
     // The bullet (char glyph or formatted autoNum ordinal) is drawn as a prefix
     // run cloned from the first run's style.
     let bullet_prefix = para
@@ -1230,7 +1242,10 @@ pub(crate) fn layout_paragraph_lines<'f>(
         first_unit = false;
     }
 
-    for run in &para.runs {
+    'runs: for run in &para.runs {
+        if lines.len() >= most {
+            break;
+        }
         if run.text == BREAK || run.text.is_empty() {
             // It gives a line its height that has nothing else.
             if cur.is_empty() {
@@ -1256,6 +1271,9 @@ pub(crate) fn layout_paragraph_lines<'f>(
             // empty line — an over-long single unit stays put and overflows).
             if unit.breakable_before && !cur.is_empty() && cur_w + uw > cur_avail {
                 lines.push(std::mem::take(&mut cur));
+                if lines.len() >= most {
+                    break 'runs;
+                }
                 cur_w = 0.0;
                 cur_avail = avail_w - ind_rest;
                 // A word's leading space is dropped at a line start.
@@ -1364,13 +1382,28 @@ pub(crate) fn walk_paragraph_stack(
     wrap: WrapMode,
     font_cache: &FontCache,
 ) -> Vec<WalkPara> {
+    walk_down_to(f64::INFINITY, paragraphs, (box_x, box_y, box_w), wrap, font_cache)
+}
+
+/// [`walk_paragraph_stack`] for a box that cuts off what is below `foot`: the lines that begin
+/// there, which can be most of a long text, are not laid out.
+pub(crate) fn walk_down_to(
+    foot: f64,
+    paragraphs: &[BodyParagraph],
+    (box_x, box_y, box_w): (f64, f64, f64),
+    wrap: WrapMode,
+    font_cache: &FontCache,
+) -> Vec<WalkPara> {
     // One built face per (font, walked stack) instead of one per
     // greedy-fill probe: a whole break unit is measured per candidate word.
     let faces = FaceCache::new();
     let mut out = Vec::with_capacity(paragraphs.len());
     let mut baseline_y = box_y;
     for para in paragraphs {
-        let lines = layout_paragraph_lines(para, box_w, wrap, font_cache, &faces);
+        // As many as there is room for if each is as low as the lowest of its runs.
+        let least = para.runs.iter().map(|run| run_line_metrics(run, font_cache).1).fold(f64::INFINITY, f64::min);
+        let most = ((foot - baseline_y) / least).ceil() as usize;
+        let lines = layout_first_lines(para, most, box_w, wrap, font_cache, &faces);
         let mut logical = String::new();
         let mut runs: Vec<WalkRun> = Vec::new();
         for line in &lines {

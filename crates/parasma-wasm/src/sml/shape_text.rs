@@ -2,13 +2,16 @@
 //! the same laid in the shape, ready to be painted. `engine::text_body` does the reading
 //! and the lines.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use ooxml_dml::types::{
     CTTextBodyProperties, EGTextRun, STFontCollectionIndex, STTextHorzOverflowType, STTextVertOverflowType, STTextVerticalType, ShapeStyle,
     TextBody,
 };
+use ooxml_sml::types::UnderlineStyle;
 use ooxml_xml::RawXmlElement;
+use quick_xml::escape::escape;
 use wasm_bindgen::JsValue;
 
 use crate::engine::fonts::{css_font, FaceCache, FontCache};
@@ -21,9 +24,11 @@ use crate::engine::text_body::{
     TextStyleChain, ThemeFontScheme, VAnchor, WalkPara, WalkRun,
 };
 use crate::engine::transform::{Transform, Xywh};
-use crate::engine::typed_xml::parse_as;
-use crate::engine::units::pt_to_px;
+use crate::engine::typed_xml::{parse_as, read_first};
+use crate::engine::units::{pt_to_px, EMU_PER_PX};
 use crate::SearchOpts;
+
+use super::format::CellFont;
 
 /// The most letters that a text has, as many as a cell. Declared: those after them are
 /// left out.
@@ -56,11 +61,80 @@ pub(crate) struct ShapeText {
     pub(crate) letters: usize,
 }
 
+/// A part of a text in one font, of a note or of the caption of a control.
+pub(crate) struct Piece<'a> {
+    pub(crate) text: Cow<'a, str>,
+    pub(crate) face: Cow<'a, str>,
+    pub(crate) size_pt: f64,
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
+    pub(crate) underline: bool,
+    pub(crate) strike: bool,
+    /// `#RRGGBB`, that of a text in the theme if there is none.
+    pub(crate) color: Option<Cow<'a, str>>,
+}
+
+impl<'a> Piece<'a> {
+    pub(crate) fn of(text: &'a str, font: &'a CellFont) -> Self {
+        Piece {
+            text: text.into(),
+            face: (&*font.face.family).into(),
+            size_pt: font.face.size_pt,
+            bold: font.bold,
+            italic: font.italic,
+            underline: font.underline != UnderlineStyle::None,
+            strike: font.strikethrough,
+            color: Some((&*font.color).into()),
+        }
+    }
+}
+
+/// How a text of [`Piece`]s is held in its shape, which cuts off what it has no room for.
+pub(crate) struct Held {
+    /// `a:pPr@algn` (§21.1.2.2.7) and `a:bodyPr@anchor` (§21.1.2.1.1).
+    pub(crate) across: &'static str,
+    pub(crate) down: &'static str,
+    pub(crate) insets: Insets,
+}
+
 impl ShapeText {
+    /// `pieces` as the text of a shape.
+    ///
+    /// It is written as the text of a shape and read like one, so that there is one way to lay a
+    /// text in a shape, to look for words in it and to limit it.
+    pub(crate) fn of(pieces: &[Piece], &Held { across, down, insets: Insets { left, top, right, bottom } }: &Held) -> Option<Self> {
+        let [left, top, right, bottom] = [left, top, right, bottom].map(|px| (px * EMU_PER_PX).round());
+        let paragraph = format!(r#"<a:p><a:pPr algn="{across}"/>"#);
+        let mut xml = format!(r#"<txBody><a:bodyPr anchor="{down}" lIns="{left}" tIns="{top}" rIns="{right}" bIns="{bottom}" vertOverflow="clip" horzOverflow="clip"/>{paragraph}"#);
+        let mut left = MAX_LETTERS;
+        for Piece { text, face, size_pt, bold, italic, underline, strike, color } in pieces {
+            let [bold, italic] = [bold, italic].map(|&on| u8::from(on));
+            let (line, through) = (if *underline { "sng" } else { "none" }, if *strike { "sngStrike" } else { "noStrike" });
+            let size = (size_pt * 100.0).round();
+            let color = color.iter().map(|color| format!(r#"<a:solidFill><a:srgbClr val="{}"/></a:solidFill>"#, escape(&color[1..])));
+            let format = format!(r#"sz="{size}" b="{bold}" i="{italic}" u="{line}" strike="{through}">{}<a:latin typeface="{}"/>"#, color.collect::<String>(), escape(&**face));
+            let text = first_chars(text, left);
+            left -= text.chars().count();
+            for (i, line) in text.split('\n').enumerate() {
+                if i > 0 {
+                    xml += &format!(r#"<a:endParaRPr {format}</a:endParaRPr></a:p>{paragraph}"#);
+                }
+                if !line.is_empty() {
+                    xml += &format!("<a:r><a:rPr {format}</a:rPr><a:t>{}</a:t></a:r>", escape(line));
+                }
+            }
+        }
+        xml += "</a:p></txBody>";
+        ShapeText::of_body(read_first(xml.as_bytes())?, &|_| None)
+    }
+
     /// The text of `shape`, `None` if there is nothing to be seen of it. `link` has the link
     /// that a relationship id leads to.
     pub(crate) fn read(shape: &RawXmlElement, link: &dyn Fn(&str) -> Option<Rc<str>>) -> Option<Self> {
-        let mut body: TextBody = parse_as(child(shape, "txBody")?)?;
+        ShapeText::of_body(parse_as(child(shape, "txBody")?)?, link)
+    }
+
+    fn of_body(mut body: TextBody, link: &dyn Fn(&str) -> Option<Rc<str>>) -> Option<Self> {
         // The first paragraph does not begin after another.
         let mut left = MAX_LETTERS + 1;
         let mut blank = true;
@@ -127,7 +201,7 @@ impl ShapeText {
     /// The boxes of the words that hold `needle` when the text is laid as in
     /// [`Self::lay`], px from the corner of the frame, before the text turns.
     pub(crate) fn find(&self, style: Option<&ShapeStyle>, theme: &BodyTheme, shape: &Holder, fonts: &FontCache, (needle, opts): (&str, SearchOpts)) -> Vec<Xywh> {
-        let Walked { paragraphs, walked, by, .. } = self.walk(style, theme, shape, fonts);
+        let Walked { paragraphs, walked, by, .. } = self.walk(style, theme, shape, fonts, false);
         let faces = FaceCache::new();
         let found = paragraphs.iter().zip(&walked).flat_map(|(p, walked)| text_body::found_boxes(p, walked, needle, opts, fonts, &faces));
         found.flatten().map(|(x, y, w, h)| (x + by.0, y + by.1, w, h)).collect()
@@ -135,7 +209,7 @@ impl ShapeText {
 
     /// Lay it in `shape`.
     pub(crate) fn lay(&self, style: Option<&ShapeStyle>, theme: &BodyTheme, shape: &Holder, fonts: &FontCache) -> LaidText {
-        let Walked { walked, at, by, covered, .. } = self.walk(style, theme, shape, fonts);
+        let Walked { walked, at, by, covered, .. } = self.walk(style, theme, shape, fonts, true);
         let mut laid = LaidText { words: Vec::new(), lines: Vec::new(), links: Vec::new(), turn: at.turn, cut: at.cut(covered), reach: 0.0 };
         let frame = (0.0, 0.0, shape.size.0, shape.size.1);
         laid.reach = past(at.turn.bounds_in(frame, covered), shape.turn.bounds(frame));
@@ -146,27 +220,31 @@ impl ShapeText {
         laid
     }
 
-    /// Break it into lines and find their place.
+    /// Break it into lines and find their place. If `ends`, lines that are cut off below are
+    /// left out where the rest does not stand elsewhere for them.
     ///
     /// As seen in Excel, a text that is higher than its box runs over its foot, over both
     /// of its ends or over its top, by where it is held (`bodyPr@anchor`).
-    fn walk(&self, style: Option<&ShapeStyle>, theme: &BodyTheme, shape: &Holder, fonts: &FontCache) -> Walked {
+    fn walk(&self, style: Option<&ShapeStyle>, theme: &BodyTheme, shape: &Holder, fonts: &FontCache, ends: bool) -> Walked {
         let body = Some(&*self.body.body_pr);
         let paragraphs = build_paragraphs_from_inner(&self.body.p, &RULES, &self.chain(style, theme), theme, fonts);
         let at = TextBox::of(&self.body.body_pr, shape);
         let (x, y, w, h) = at.inner;
-        let walked = text_body::walk_paragraph_stack(&paragraphs, x, y, w, text_body::text_wrap(body), fonts);
+        let anchor = text_body::text_anchor(body);
+        // The lines are centred together, and not each of them (`bodyPr@anchorCtr`).
+        let is_centred = self.body.body_pr.anchor_ctr.unwrap_or(false);
+        let ends = ends && at.cuts.1 && !is_centred && matches!(anchor, VAnchor::Top);
+        let end = if ends { at.outer.1 + at.outer.3 } else { f64::INFINITY };
+        let walked = text_body::walk_down_to(end, &paragraphs, (x, y, w), text_body::text_wrap(body), fonts);
         let runs = || walked.iter().flat_map(|p| &p.runs);
 
         let foot = runs().last().map_or(y, |run| run.top + run.height);
-        let down = match text_body::text_anchor(body) {
+        let down = match anchor {
             VAnchor::Top => 0.0,
             VAnchor::Center => (y + h - foot) / 2.0,
             VAnchor::Bottom => y + h - foot,
         };
-        let (near, far) = runs().fold((f64::MAX, f64::MIN), |(near, far), run| (near.min(run.x0), far.max(run.x1)));
-        // The lines are centred together, and not each of them (`bodyPr@anchorCtr`).
-        let is_centred = self.body.body_pr.anchor_ctr.unwrap_or(false);
+        let (near, far) = runs().map(|run| (run.x0, run.x1)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).unwrap_or((x, x));
         let right = if is_centred { x + (w - near - far) / 2.0 } else { 0.0 };
 
         let covered = (near + right, y + down, far - near, foot - y);

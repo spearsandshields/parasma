@@ -85,9 +85,7 @@ pub(crate) mod transform;
 pub(crate) mod typed_xml;
 pub(crate) mod units;
 /// VML (ECMA-376 Part 4 §19.1), the drawing markup of Word's legacy shapes,
-/// pictures and watermarks and of Excel's comment boxes.
-///
-/// LAYERING-EXCEPTION(vml): Word's legacy drawings are its only reader; Excel's comment boxes and form controls are VML too, so it names no Word type.
+/// pictures and watermarks and of Excel's notes and form controls.
 pub(crate) mod vml;
 
 /// Goldens that exist on disk but are NOT tracked by git — the failure a

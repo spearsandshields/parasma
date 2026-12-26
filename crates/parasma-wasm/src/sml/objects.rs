@@ -30,6 +30,7 @@ use crate::engine::text_body::BodyTheme;
 use crate::engine::transform::{EmuBox, GroupTransform, Transform, Xywh};
 use crate::engine::typed_xml::{parse_as, xml_reader};
 use crate::engine::units::{emu_to_px, EMU_PER_PX};
+use crate::engine::vml::VmlShape;
 use crate::SearchOpts;
 
 /// The most objects that a sheet has, those in its groups among them. Each takes about
@@ -111,13 +112,46 @@ pub(crate) enum What {
 /// A shape as the file has it.
 #[derive(Debug)]
 pub(crate) struct Shape {
-    /// `None` where they do not parse. Such a shape has no fill and no line.
-    sp_pr: Option<CTShapeProperties>,
-    /// Its `a:custGeom`, which the typed properties cannot hold.
-    custgeom: Option<String>,
+    look: Look,
     style: Option<ShapeStyle>,
     text: Option<ShapeText>,
     common: Rc<Common>,
+}
+
+/// What a shape looks like, but for its style and its text.
+enum Look {
+    Drawing {
+        /// `None` where they do not parse. Such a shape has no fill and no line.
+        sp_pr: Option<CTShapeProperties>,
+        /// Its `a:custGeom`, which the typed properties cannot hold.
+        custgeom: Option<String>,
+    },
+    /// Of a legacy drawing (Part 4 §19.1.2).
+    Vml(Box<VmlShape<'static>>),
+}
+
+impl std::fmt::Debug for Look {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Look::Drawing { sp_pr, custgeom } => f.debug_tuple("Drawing").field(sp_pr).field(custgeom).finish(),
+            Look::Vml(_) => f.write_str("Vml"),
+        }
+    }
+}
+
+impl Shape {
+    /// One of a legacy drawing.
+    pub(super) fn legacy(look: VmlShape, text: Option<ShapeText>, common: &Rc<Common>) -> Self {
+        Shape { look: Look::Vml(Box::new(look.bare())), style: None, text, common: common.clone() }
+    }
+}
+
+impl SheetObject {
+    /// One of a legacy drawing. Declared: it does not turn, as Excel lets nobody turn one.
+    pub(super) fn attached(place: Place, prints: bool, what: What) -> Self {
+        let own = EmuBox { off_x: 0, off_y: 0, ext_cx: 0, ext_cy: 0 };
+        SheetObject { place, prints, what: Member { own, turn: Transform::default(), link: None, what } }
+    }
 }
 
 /// What the shapes of a workbook have in common.
@@ -282,7 +316,7 @@ impl DrawingReader<'_> {
             }
         }
         let style = child(element, "style").and_then(parse_as);
-        Shape { sp_pr, custgeom, style, text: ShapeText::read(element, self.link), common: self.common.clone() }
+        Shape { look: Look::Drawing { sp_pr, custgeom }, style, text: ShapeText::read(element, self.link), common: self.common.clone() }
     }
 }
 
@@ -696,9 +730,13 @@ impl PlacedShape {
     /// Its outline, fill, line and shadow in its size.
     fn paint(&self) -> &ShapePaint {
         self.paint.get_or_init(|| {
-            let Shape { sp_pr, custgeom, style, common, .. } = &*self.shape;
+            let Shape { look, style, common, .. } = &*self.shape;
             let theme = &common.theme;
-            let Some(sp_pr) = sp_pr else { return ShapePaint::default() };
+            let (sp_pr, custgeom) = match look {
+                Look::Drawing { sp_pr: Some(sp_pr), custgeom } => (sp_pr, custgeom),
+                Look::Drawing { sp_pr: None, .. } => return ShapePaint::default(),
+                Look::Vml(shape) => return shape.paint(self.size),
+            };
             let scheme = |color: &STSchemeColorVal| scheme_hex(theme, color);
             ShapePaint::of(sp_pr, style.as_ref(), theme.format_scheme.as_deref(), self.size, custgeom.as_deref(), self.turn, &scheme)
         })

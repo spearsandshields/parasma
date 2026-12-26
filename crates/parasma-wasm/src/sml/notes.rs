@@ -6,6 +6,7 @@
 //! Here is what they say and at which cells. A mark in the corner of a cell says that there is
 //! something to read.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -53,6 +54,8 @@ pub(crate) struct Note {
     pub(crate) date: Option<Box<str>>,
     /// Which note of the sheet it answers.
     pub(crate) answers: Option<u32>,
+    /// Whether its box lies on the sheet, and not only under the pointer ([`Notes::show`]).
+    shown: Cell<bool>,
 }
 
 /// The notes of a sheet, row by row. The answers to one come right after it.
@@ -64,26 +67,26 @@ pub(crate) struct Notes {
 }
 
 /// A tag of a part: its name, whether it is an end tag, itself, and where it begins and ends.
-struct Tag<'a> {
-    name: &'a [u8],
-    ends: bool,
-    text: &'a str,
-    at: usize,
-    after: usize,
+pub(super) struct Tag<'a> {
+    pub(super) name: &'a [u8],
+    pub(super) ends: bool,
+    pub(super) text: &'a str,
+    pub(super) at: usize,
+    pub(super) after: usize,
 }
 
-impl Tag<'_> {
+impl<'a> Tag<'a> {
     /// The cell that `@ref` names, as row and column.
     fn cell(&self) -> Option<(u32, u32)> {
         parse_a1(self.attr("ref")?).map(|(col, row)| (row, col))
     }
 
-    fn attr(&self, name: &str) -> Option<&str> {
+    pub(super) fn attr(&self, name: &str) -> Option<&'a str> {
         attr_val(self.text, name)
     }
 
     /// What `xml` has from the tag to the next one, at most `most` letters of it.
-    fn content(&self, xml: &[u8], most: usize) -> String {
+    pub(super) fn content(&self, xml: &[u8], most: usize) -> String {
         if self.text.ends_with("/>") {
             return String::new();
         }
@@ -97,7 +100,7 @@ fn decoded(text: &str, most: usize) -> String {
 }
 
 /// Hands `take` each tag of `xml`.
-fn tags<'a>(xml: &'a [u8], take: &mut dyn FnMut(Tag<'a>)) {
+pub(super) fn tags<'a>(xml: &'a [u8], take: &mut dyn FnMut(Tag<'a>)) {
     let mut from = 0;
     while let Some((at, end)) = next_tag(xml, from) {
         from = end + 1;
@@ -135,7 +138,7 @@ fn read_notes(mut xml: Vec<u8>, read: &dyn Fn(&RichString) -> CellString, most: 
             (is_open, begins) = (false, None);
             let Some(cell) = tag.cell().filter(|_| list.len() < most) else { return };
             let author = tag.attr("authorId").and_then(|id| authors.get(id.parse::<usize>().ok()?)).cloned();
-            list.push(Note { cell, author: author.unwrap_or_default(), text: "".into(), is_thread: false, date: None, answers: None });
+            list.push(Note { cell, author: author.unwrap_or_default(), text: "".into(), is_thread: false, date: None, answers: None, shown: Cell::default() });
             is_open = true;
         }
         (b"text", false) if is_open => begins = Some(tag.at),
@@ -170,12 +173,12 @@ fn read_threads(xml: &[u8], persons: &HashMap<String, Rc<str>>, most: usize) -> 
             if parent.is_none() {
                 threads.push(Vec::new());
             }
-            if let Some(id) = attr_val(tag.text, "id") {
+            if let Some(id) = tag.attr("id") {
                 thread_of.insert(id, thread);
             }
             let author = tag.attr("personId").and_then(|id| persons.get(id)).cloned().unwrap_or_default();
             let date = tag.attr("dT").map(|date| decoded(date, MAX_NAME).into());
-            threads[thread].push(Note { cell, author, text: "".into(), is_thread: true, date, answers: None });
+            threads[thread].push(Note { cell, author, text: "".into(), is_thread: true, date, answers: None, shown: Cell::default() });
             last = Some(thread);
         }
         (b"text", false) => {
@@ -254,6 +257,14 @@ impl Notes {
             }
         }
         Notes { list, merges }
+    }
+
+    /// The text of the note at `cell`, whose box lies on the sheet from now on. There is none if
+    /// it does so already, and a thread has no box.
+    pub(super) fn show(&self, (row, col): (u32, u32)) -> Option<CellString> {
+        let cell = self.merges.at(row, col).map_or((row, col), |region| region.first());
+        let note = self.within(cell, cell).1.first()?;
+        (!note.is_thread && !note.shown.replace(true)).then(|| note.text.clone())
     }
 
     /// Those at a cell from `first` to `last`, row by row, and the place of the first of them.
@@ -340,7 +351,7 @@ impl SmlRenderer {
     }
 
     /// The numbers of the notes at the cell under a point of the grid's view, and where that
-    /// cell is in it.
+    /// cell is in it. A note whose box lies on the sheet is not one of them.
     pub(crate) fn grid_notes_at(&self, sheet_idx: usize, view: (f64, f64), scroll: (f64, f64), fonts: &FontCache) -> Option<(std::ops::Range<usize>, Xywh)> {
         let index = self.with_cells(sheet_idx).filter(|index| !index.notes.list.is_empty())?;
         let gs = self.ensure_geom(sheet_idx, fonts)?;
@@ -350,7 +361,7 @@ impl SmlRenderer {
         let first = region.map_or((row, col), |region| region.first());
         let last = region.map_or((row, col), |region| (region.max_row, region.max_col));
         let (from, found) = index.notes.within(first, first);
-        if found.is_empty() {
+        if found.first().is_none_or(|note| note.shown.get()) {
             return None;
         }
         let (left, top) = (gs.geom.col_left(first.1), gs.geom.row_top(first.0));

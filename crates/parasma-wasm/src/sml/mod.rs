@@ -24,6 +24,7 @@
 
 #![cfg_attr(not(test), allow(dead_code))]
 
+mod attached;
 mod bar;
 pub(crate) mod blank;
 mod chart_sheet;
@@ -367,15 +368,13 @@ impl SmlRenderer {
         // Pictures, charts and shapes — the same shared OPC handle
         // (sheet rels → drawing part → xdr anchors → media / chart-part bytes),
         // in the colours, styles and fonts of the workbook theme.
-        let wd = drawings::parse_workbook_drawings(opc_pkg.as_mut(), &book, &objects::Common::new(&theme), MAX_REPEATED_BYTES);
-
-        let font_families = font_families(&normal_font, wb.styles(), &formats.run_fonts, &indexes, &wd.objects);
-
+        let common = objects::Common::new(&theme);
+        let wd = drawings::parse_workbook_drawings(opc_pkg.as_mut(), &book, &common, MAX_REPEATED_BYTES);
         // NOTE: the original bytes are NOT retained — every OPC self-parse
         // (theme, SST, drawings) happens above through the one
         // shared `OpcPackage`, so nothing reads the bytes after
         // load.
-        Ok(SmlRenderer {
+        let mut renderer = SmlRenderer {
             indexes,
             book,
             shared_strings,
@@ -384,7 +383,7 @@ impl SmlRenderer {
             chart_parts: wd.chart_parts,
             normal_font,
             formats,
-            font_families,
+            font_families: Vec::new(),
             color_ctx,
             warnings,
             page_box: PageBox::default(),
@@ -398,7 +397,13 @@ impl SmlRenderer {
             found_shapes: RefCell::default(),
             active_shape: RefCell::default(),
             last_place: RefCell::default(),
-        })
+        };
+        if let Some(pkg) = &mut opc_pkg {
+            renderer.read_attached(pkg, &common, MAX_REPEATED_BYTES);
+        }
+        let SmlRenderer { normal_font, formats, indexes, drawings, .. } = &renderer;
+        renderer.font_families = font_families(normal_font, wb.styles(), &formats.run_fonts, indexes, drawings);
+        Ok(renderer)
     }
 
     /// Tell it the time, which formulas can ask for. It is that until it is told again.
