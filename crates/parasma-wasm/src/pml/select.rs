@@ -280,6 +280,8 @@ fn frag_run(run: &BodyRun, text: &str) -> FragRun {
         font_family: run.family.clone(),
         font_size_pt: run.line_pt,
         color: run.color.clone(),
+        // Any colour can be a mark here; `FragRun::highlight` is one of the names of Word.
+        run_shading: run.mark.clone(),
         vert_align: match run.rise {
             rise if rise > 0.0 => "superscript",
             rise if rise < 0.0 => "subscript",

@@ -26,6 +26,7 @@ fn paragraph(runs: Vec<BodyRun>) -> BodyParagraph {
         is_rtl: false,
         tabs: Vec::new(),
         tab_every: 96.0,
+        font_align: FontAlign::Auto,
     }
 }
 
@@ -620,6 +621,36 @@ fn upright_letters_are_turned_back() {
 }
 
 // ─── Letters ───────────────────────────────────────────────────────────────────
+
+/// §20.1.10.66: smaller letters stand on the line of the larger ones, or at the top, the middle
+/// or the foot of them.
+#[test]
+fn letters_of_several_sizes_are_aligned() {
+    let fonts = FontCache::new();
+    let small = |font_align| {
+        let runs = vec![BodyRun { font_pt: 12.0, line_pt: 12.0, ..run("s") }, run("L")];
+        let words = drawn(&lay(&[BodyParagraph { font_align, ..paragraph(runs) }], &room(500.0, 500.0), &fonts), &fonts);
+        assert_eq!(words[1].1, px(LINE * 0.8 / 1.2), "the large ones stay");
+        words[0].1
+    };
+    // Without a font the baseline is 0.8 of the size down, in a line of 1.2.
+    assert_eq!([FontAlign::Auto, FontAlign::Base].map(small), [px(0.8 * EM); 2]);
+    assert_eq!([FontAlign::T, FontAlign::Ctr, FontAlign::B].map(small), [px(0.4 * EM), px(0.7 * EM), px(EM)]);
+}
+
+/// §21.1.2.3.4: the colour is behind the letters, without a seam between the words.
+#[test]
+fn marked_letters_have_a_colour_behind_them() {
+    let marked = BodyRun { mark: Some("#ffff00".into()), ..run("two words ") };
+    let (all, fonts, p) = ([paragraph(vec![run("one "), marked, run("four")])], FontCache::new(), RecordingPainter::new());
+    Letters::of(&lay(&all, &room(230.0, 500.0), &fonts), &fonts).paint(&p, (0.0, 0.0)).unwrap();
+    let cmds = p.take();
+    let DrawCmd::SetFillStyle(color) = &cmds[0] else { panic!("a colour first: {:?}", cmds[0]) };
+    let DrawCmd::FillRect { x, y, w, h } = cmds[1] else { panic!("then its box: {:?}", cmds[1]) };
+    // The blank at the end of the line has none.
+    assert_eq!((&color[..], x, y, w, h), ("#ffff00", 64.0, 0.0, 144.0, LINE));
+    assert_eq!(cmds.iter().filter(|cmd| matches!(cmd, DrawCmd::FillRect { .. })).count(), 1);
+}
 
 #[test]
 fn letters_stand_apart_as_their_run_says() {

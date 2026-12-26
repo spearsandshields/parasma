@@ -5,9 +5,8 @@
 //! The host brings what is its own: the styles that the text inherits, its box, and
 //! [`BodyRules`] for the rest.
 //!
-//! Deviations, declared: marked text (`a:highlight`), warped text (`a:prstTxWarp`), letters with
-//! an outline or without a plain fill, math (`a14:m`) and how letters of several sizes stand on
-//! a line (`@fontAlgn`) are not read.
+//! Deviations, declared: warped text (`a:prstTxWarp`), letters with an outline or without a plain
+//! fill, and math (`a14:m`) are not read.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -15,7 +14,7 @@ use std::rc::Rc;
 
 use ooxml_dml::types::{
     CTFontReference, CTHyperlink, CTTextBodyProperties, CTTextField, CTTextListStyle, CTTextSpacing, CTTextTabStop, EGFillProperties, EGTextBullet, EGTextBulletColor, EGTextBulletSize,
-    EGTextBulletTypeface, EGTextRun, STFontCollectionIndex, STSchemeColorVal, STTextAlignType, STTextAnchoringType, STTextCapsType, STTextTabAlignType,
+    EGTextBulletTypeface, EGTextRun, STFontCollectionIndex, STSchemeColorVal, STTextAlignType, STTextAnchoringType, STTextCapsType, STTextFontAlignType, STTextTabAlignType,
     STTextVerticalType, STTextWrappingType, SolidColorFill, TextCharacterProperties, TextFont, TextParagraph, TextParagraphProperties,
 };
 
@@ -474,6 +473,8 @@ pub(crate) struct BodyParagraph {
     /// after them are, px.
     pub tabs: Vec<TabStop>,
     pub tab_every: f64,
+    /// Where the letters stand in a line that has larger ones (`pPr@fontAlgn`, §20.1.10.66).
+    pub font_align: STTextFontAlignType,
 }
 
 impl BodyParagraph {
@@ -538,6 +539,8 @@ pub(crate) struct BodyRun {
     /// How many lines are under it and through it (`rPr@u`, `@strike`), up to two each.
     pub lines_under: u8,
     pub lines_through: u8,
+    /// The colour behind its letters (`a:highlight`, §21.1.2.3.4).
+    pub mark: Option<String>,
     /// Where a click on it goes, as [`settle_links`] has put it.
     pub link: Option<Rc<str>>,
 }
@@ -561,9 +564,9 @@ impl BodyRun {
         }
     }
 
-    /// Whether a line is under it or through it.
+    /// Whether something besides its letters is drawn: a line, or a colour behind it.
     pub(crate) fn has_lines(&self) -> bool {
-        self.lines_under + self.lines_through > 0
+        self.lines_under + self.lines_through > 0 || self.mark.is_some()
     }
 
     /// Add to `shown` what is drawn for `c`.
@@ -793,6 +796,7 @@ pub(crate) fn read_blank_too(paragraphs: &[TextParagraph], rules: &BodyRules, ch
             after: styles.p(|p| Height::read(p.spc_aft.as_deref()?)).unwrap_or(Height::Px(0.0)),
             is_rtl: styles.p(|p| p.rtl).unwrap_or(false),
             tabs: stops.take(MAX_TABS).filter_map(stop).collect(),
+            font_align: styles.p(|p| p.font_algn).unwrap_or(STTextFontAlignType::Auto),
             tab_every: styles.p(|p| coordinate_px(p.def_tab_sz.as_deref()?)).filter(|every| *every >= 1.0).unwrap_or(TAB_EVERY),
             runs,
         }
@@ -842,6 +846,7 @@ fn read_run<'a>(styles: &Styles<'a>, props: RunProps<'a>, text: &str, rules: &Bo
         color: color.unwrap_or_else(|| "#000000".to_string()),
         lines_under: if link_look.is_some() { lines_under.max(1) } else { lines_under },
         lines_through,
+        mark: styles.r(props, |r| color_choice_css(r.highlight.as_deref()?.color_choice.as_deref(), theme)),
         link: click.and_then(|click| Some(click.id.as_deref()?.into())),
     }
 }

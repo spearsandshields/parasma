@@ -594,6 +594,16 @@ fn a_copy_has_what_was_typed() {
     assert!(some.iter().all(|p| p.list.is_none()));
 }
 
+/// §21.1.2.3.4: the colour behind the letters goes with them into a copy.
+#[test]
+fn marked_letters_are_copied_with_their_mark() {
+    let marked = r#"<a:r><a:rPr><a:highlight><a:srgbClr val="FFFF00"/></a:highlight></a:rPr><a:t>marked</a:t></a:r>"#;
+    let slide = wide("", "", "", &paragraph(">", &(run("", "plain ") + marked)));
+    let page = Texts { slide: &slide, ..Default::default() }.page();
+    let marks: Vec<_> = copied(&page, &part((0, 0), (0, 99))).remove(0).runs.into_iter().map(|run| run.run_shading).collect();
+    assert_eq!(marks, [None, Some("#ffff00".to_string())]);
+}
+
 /// The box of each letter is where a click finds that letter, whatever is drawn for it, on a
 /// text that is turned and shrunk.
 #[test]

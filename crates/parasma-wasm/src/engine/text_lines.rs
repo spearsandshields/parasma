@@ -20,7 +20,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::rc::Rc;
 
-use ooxml_dml::types::STTextTabAlignType as TabAlign;
+use ooxml_dml::types::{STTextFontAlignType as FontAlign, STTextTabAlignType as TabAlign};
 use unicode_linebreak::{break_property, linebreaks, BreakClass};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 use wasm_bindgen::JsValue;
@@ -98,12 +98,14 @@ pub(crate) struct Piece {
     /// What is after each of its letters besides [`BodyRun::spacing`], where they are spread
     /// over their line.
     apart: f64,
+    /// How far they stand above the baseline of their line besides [`BodyRun::rise`].
+    rise: f64,
 }
 
 impl Piece {
     /// The letters `bytes` of the run `run`, `wide` px wide, at the beginning of a line.
     fn of(run: usize, bytes: Range<usize>, wide: f64, solid: f64) -> Self {
-        Piece { run, bytes, x0: 0.0, x1: wide, solid, level: None, apart: 0.0 }
+        Piece { run, bytes, x0: 0.0, x1: wide, solid, level: None, apart: 0.0, rise: 0.0 }
     }
 
     fn wide(&self) -> f64 {
@@ -124,10 +126,13 @@ impl Piece {
         if self.is_rtl() { self.x1 - ahead } else { self.x0 + ahead }
     }
 
-    /// Its run, in `of`, with its letters as far apart as they are in it.
+    /// Its run, in `of`, with its letters as far apart and as high as they are in it.
     fn run_in<'p>(&self, of: &'p BodyParagraph) -> Cow<'p, BodyRun> {
         let run = &of.runs[self.run];
-        if self.apart == 0.0 { Cow::Borrowed(run) } else { Cow::Owned(BodyRun { spacing: run.spacing + self.apart, ..run.clone() }) }
+        if (self.apart, self.rise) == (0.0, 0.0) {
+            return Cow::Borrowed(run);
+        }
+        Cow::Owned(BodyRun { spacing: run.spacing + self.apart, rise: run.rise + self.rise, ..run.clone() })
     }
 }
 
@@ -743,6 +748,23 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
                 (ascent, full, before) = (ascent.max(a), full.max(h), kind);
             }
         }
+        let align = match self.of.font_align {
+            // In vertical text of upright letters that is the middle (§20.1.10.66). Guessed for a
+            // paragraph that has no `@fontAlgn`, where the standard has the baseline (§21.1.2.2.7).
+            FontAlign::Auto if self.ruler.upright != Upright::None => FontAlign::Ctr,
+            align => align,
+        };
+        if !matches!(align, FontAlign::Auto | FontAlign::Base) {
+            for piece in &mut pieces {
+                let c = self.text[piece.bytes.clone()].chars().next().unwrap_or(' ');
+                let (a, h) = self.ruler.line_of(&self.of.runs[piece.run], c, self.room.em_line);
+                piece.rise = match align {
+                    FontAlign::T => ascent - a,
+                    FontAlign::B => (h - a) - (full - ascent),
+                    _ => (ascent - full / 2.0) - (a - h / 2.0),
+                };
+            }
+        }
         if self.laid.lines.is_empty() && self.has_space_before {
             self.at += self.of.before.of(full);
         }
@@ -1026,6 +1048,8 @@ pub(crate) struct Letters {
     /// is turned back by a quarter about its corner.
     upright: Vec<Word>,
     lines: Vec<Line>,
+    /// What is behind the words.
+    marks: Vec<(String, Xywh)>,
 }
 
 #[derive(Debug)]
@@ -1088,7 +1112,11 @@ impl Letters {
                 }
                 let mut seen: Vec<&Piece> = line.pieces.iter().filter(|piece| of.runs[piece.run].has_lines()).collect();
                 seen.sort_by(|a, b| a.x0.total_cmp(&b.x0));
-                seen.into_iter().for_each(|piece| letters.add_lines(&of.runs[piece.run], piece, line.baseline));
+                for piece in seen {
+                    let run = piece.run_in(of);
+                    letters.add_lines(&run, piece, line.baseline);
+                    letters.add_mark(&run, line.band((piece.x0, piece.x0 + piece.solid)));
+                }
             }
         }
         letters
@@ -1104,9 +1132,10 @@ impl Letters {
         let baseline = line.baseline - run.rise;
         let shown = ruler.show(run, text);
         if text.contains(|c| ruler.upright.has(c)) {
-            // How far down the baseline is in the middle of a line of these letters alone.
+            // How far above the baseline the middle of these letters is.
             let (ascent, height) = ruler.line_of(run, first, Some(STACKED));
-            let (middle, down) = (line.top + line.height / 2.0 - run.rise, ascent - height / 2.0);
+            let down = ascent - height / 2.0;
+            let middle = baseline - down;
             let close = if run.spacing == 0.0 { Cow::Borrowed(run) } else { Cow::Owned(BodyRun { spacing: 0.0, ..run.clone() }) };
             for letter in letters(text) {
                 let (begin, end) = (shown.x_at(letter.start), shown.x_at(letter.end));
@@ -1153,6 +1182,16 @@ impl Letters {
         }
     }
 
+    /// Add the colour behind the letters that `run` has in the box `own`. Guessed: it is as high
+    /// as their line.
+    fn add_mark(&mut self, run: &BodyRun, own: Xywh) {
+        let Some(color) = run.mark.as_ref().filter(|_| own.2 > 0.0) else { return };
+        match self.marks.last_mut() {
+            Some((before, (x, y, w, _))) if before == color && *y == own.1 && (*x + *w - own.0).abs() < SLACK => *w += own.2,
+            _ => self.marks.push((color.clone(), own)),
+        }
+    }
+
     /// Add the lines under and through `piece` (`rPr@u` and `@strike`, §21.1.2.3.9).
     fn add_lines(&mut self, run: &BodyRun, piece: &Piece, baseline: f64) {
         let wide = piece.solid;
@@ -1188,6 +1227,10 @@ impl Letters {
             }
             Ok(())
         };
+        for (color, (x, y, w, h)) in &self.marks {
+            p.set_fill_style_str(color);
+            p.fill_rect(left + x, top + y, *w, *h);
+        }
         words(&self.words, (left, top))?;
         if !self.upright.is_empty() {
             p.save();
