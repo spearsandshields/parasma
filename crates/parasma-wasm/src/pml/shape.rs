@@ -23,7 +23,7 @@ use crate::engine::geom::{connector_path, open_path_ends, Insets, PathCmd};
 use crate::engine::images::PictureStyle;
 use crate::engine::shape::{
     blip_alpha_mod_fix, blip_fill_crop, outer_shadow, preset_geometry, shape_line, LineEnds,
-    ShapeFill, ShapeOutline, ShapePaint,
+    ShapeFill, ShapeOutline, ShapePaint, ShapeProps,
 };
 use crate::engine::text_body::{
     build_paragraphs_from_inner, list_style_from, resolve_scheme_color, text_anchor, text_insets, text_wrap,
@@ -737,12 +737,12 @@ pub(crate) fn build_slide_page(
         // §20.1.4.1.14) is not read, so a shape or connector styled by its
         // theme draws `ShapePaint`'s approximations: a solid fill, Office
         // 2013's line widths, and no shadow.
+        let props = ShapeProps { typed: (*sp.shape_properties).clone(), custgeom: custgeom_xml.map(str::to_owned), group_fill: None };
         let mut paint = ShapePaint::of(
-            &sp.shape_properties,
+            &props,
             sp.style.as_deref(),
             None,
             (w_px, h_px),
-            custgeom_xml,
             Transform::of_xfrm(sp.shape_properties.transform.as_deref()),
             &|v| resolve_scheme_color(v, theme),
         );

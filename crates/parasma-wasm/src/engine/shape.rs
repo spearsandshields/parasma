@@ -10,11 +10,13 @@
 //! calls so it can set its text between them or after them.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
+use std::rc::Rc;
 
 use wasm_bindgen::JsValue;
 
 use ooxml_dml::types::{
-    BlipFillProperties, CTLineEndProperties, CTShapeProperties, CTStyleMatrix,
+    BlipFillProperties, CTLineEndProperties, CTRelativeRect, CTShapeProperties, CTStyleMatrix,
     CTStyleMatrixReference, EGColorChoice, EGEffectProperties, EGFillProperties,
     EGLineFillProperties, STSchemeColorVal, ShapeStyle,
 };
@@ -41,9 +43,38 @@ pub(crate) const AT_SHAPE: (f64, f64) = (0.0, 0.0);
 /// [`line_width_px`]).
 pub(crate) const DEFAULT_OUTLINE_PX: f64 = 1.0;
 
-/// A resolved shape fill. The solid/gradient split a slide background also
-/// makes, but shape-scoped: the painter spans the gradient across the SHAPE
-/// box, not the page. Sources, in precedence order (§20.1.8): the explicit
+/// The shape properties of a shape (`a:CT_ShapeProperties`, §20.1.2.2.35), with what the
+/// typed ones cannot hold. [`raw_shape::shape_props`](crate::engine::raw_shape::shape_props)
+/// reads them.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ShapeProps {
+    pub typed: CTShapeProperties,
+    /// Its `a:custGeom` (§20.1.9.8) as markup.
+    pub custgeom: Option<String>,
+    /// The fill of the group it is in, for its `a:grpFill` (§20.1.8.35).
+    pub group_fill: Option<Rc<GroupFill>>,
+}
+
+/// The fill of a group, which any number of its members take (`a:grpFill`, §20.1.8.35). It is
+/// read once, and resolved once: a group and what is in it are drawn by one theme.
+#[derive(Debug)]
+pub(crate) struct GroupFill {
+    fill: EGFillProperties,
+    drawn: OnceCell<Option<ShapeFill>>,
+}
+
+impl GroupFill {
+    pub(crate) fn new(fill: EGFillProperties) -> Rc<Self> {
+        Rc::new(GroupFill { fill, drawn: OnceCell::new() })
+    }
+
+    fn drawn(&self, scheme: SchemeColor) -> Option<ShapeFill> {
+        self.drawn.get_or_init(|| explicit_fill(&self.fill, scheme)).clone()
+    }
+}
+
+/// A resolved shape fill, which spans the box of the shape. Sources, in precedence
+/// order (§20.1.8): the explicit
 /// `spPr` fill ([`explicit_fill`]) → the theme fill the style's `fillRef`
 /// names ([`style_fill`]). An explicit `noFill` yields no fill and does NOT
 /// fall back to the style.
@@ -51,14 +82,9 @@ pub(crate) const DEFAULT_OUTLINE_PX: f64 = 1.0;
 pub(crate) enum ShapeFill {
     /// `#rrggbb`.
     Solid(String),
-    /// 2+-stop linear gradient: `(pos ∈ 0..=1, #rrggbb)` sorted by pos +
-    /// degrees clockwise from 3-o'clock (`a:lin@ang` / 60000; absent or a
-    /// path/radial gradient → 45° — the same v1 approximation a slide
-    /// background's linear gradient makes).
-    Gradient {
-        stops: Vec<(f64, String)>,
-        angle_deg: f64,
-    },
+    /// A gradient of two or more stops (`a:gradFill`, §20.1.8.33): `(pos ∈ 0..=1,
+    /// #rrggbb)` sorted by pos, one copy for all that a group gives it.
+    Gradient { stops: Rc<[(f64, String)]>, spread: Spread },
     /// A repeating preset pattern (`a:pattFill`, §20.1.8.47): the preset name
     /// (`ST_PresetPatternVal`) + resolved foreground/background `#rrggbb`. The
     /// painter rasterises a small offscreen tile (via
@@ -75,6 +101,21 @@ pub(crate) enum ShapeFill {
     Picture(PictureFill),
 }
 
+/// How the colours of a gradient run through the box that it fills.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Spread {
+    /// Along a line (`a:lin@ang`, §20.1.8.41), in degrees clockwise from 3 o'clock.
+    Line(f64),
+    /// From a point outwards (`a:path`, §20.1.8.46): the first stop is at the point, a
+    /// fraction of the width and of the height that can lie outside of the box, and the last
+    /// at the corner farthest from it.
+    ///
+    /// Declared: the point is the middle of the rectangle that the first stop fills
+    /// (`a:fillToRect`, §20.1.8.31), which mostly has no size. A rectangular path and one
+    /// along the shape are drawn as a circle.
+    Point(f64, f64),
+}
+
 impl ShapeFill {
     /// This fill as a path of the shade `shade` wears it ([`ShapePath::fill`]).
     ///
@@ -86,9 +127,9 @@ impl ShapeFill {
         let shaded = |color: &String| crate::engine::color::shade_hex(color, shade);
         Cow::Owned(match self {
             ShapeFill::Solid(color) => ShapeFill::Solid(shaded(color)),
-            ShapeFill::Gradient { stops, angle_deg } => ShapeFill::Gradient {
+            ShapeFill::Gradient { stops, spread } => ShapeFill::Gradient {
                 stops: stops.iter().map(|(at, color)| (*at, shaded(color))).collect(),
-                angle_deg: *angle_deg,
+                spread: *spread,
             },
             ShapeFill::Pattern { prst, fg, bg } => ShapeFill::Pattern { prst: prst.clone(), fg: shaded(fg), bg: shaded(bg) },
             ShapeFill::Picture(_) => return Cow::Borrowed(self),
@@ -146,7 +187,7 @@ pub(crate) struct ShapePaint {
     /// adds the insets of the text ([`Insets::for_text`]). Zero, the whole
     /// frame, without a geometry.
     pub text: Insets,
-    /// Shape fill (solid, linear gradient, pattern or picture), resolved from
+    /// Shape fill (solid, gradient, pattern or picture), resolved from
     /// the explicit `spPr` fill or the theme fill its style references.
     pub fill: Option<ShapeFill>,
     /// Outline (colour, width-px, dash) stroked around the silhouette when
@@ -163,13 +204,11 @@ pub(crate) struct ShapePaint {
 }
 
 impl ShapePaint {
-    /// The paint of a shape whose properties are `sp_pr` and whose style is
-    /// `style`, in a frame `w` by `h` px. What `sp_pr` leaves out, the style
+    /// The paint of a shape whose properties are `props` and whose style is
+    /// `style`, in a frame `w` by `h` px. What `props` leave out, the style
     /// takes from `format`, the host theme's format scheme; `None` when the
-    /// host reads none, and then its references draw the approximations of
-    /// [`style_fill`] and [`shape_line`]. `custgeom` is the shape's
-    /// `a:custGeom` as markup when it has one: it wins over the parsed
-    /// geometry, which cannot hold it (see [`shape_geometry`]). `turn` is how
+    /// theme has none, and then its references draw the approximations of
+    /// [`style_fill`] and [`shape_line`]. `turn` is how
     /// the shape turns on its frame, which turns its shadow with it.
     ///
     /// A shape none of whose paths is filled (`a:path@fill`), as a line's is
@@ -183,15 +222,15 @@ impl ShapePaint {
     /// preset, a freeform's `a:arcTo`). The line is not shortened under its
     /// decorations.
     pub(crate) fn of(
-        sp_pr: &CTShapeProperties,
+        props: &ShapeProps,
         style: Option<&ShapeStyle>,
         format: Option<&CTStyleMatrix>,
         (w, h): (f64, f64),
-        custgeom: Option<&str>,
         turn: Transform,
         scheme: SchemeColor,
     ) -> Self {
-        let (geometry, text) = shape_geometry(sp_pr, w, h, custgeom).map(|Outline { paths, text }| (paths, text)).unzip();
+        let sp_pr = &props.typed;
+        let (geometry, text) = shape_geometry(sp_pr, w, h, props.custgeom.as_deref()).map(|Outline { paths, text }| (paths, text)).unzip();
         let unfilled = geometry.as_ref().is_some_and(|paths| paths.iter().all(|path| path.fill.is_none()));
         let (outline, ends) = match shape_line(sp_pr, style, format, scheme) {
             Some(line) => {
@@ -204,7 +243,7 @@ impl ShapePaint {
         ShapePaint {
             geometry,
             text: text.unwrap_or_default(),
-            fill: if unfilled { None } else { shape_fill(sp_pr, style, format, scheme) },
+            fill: if unfilled { None } else { shape_fill(props, style, format, scheme) },
             outline,
             ends,
             shadow: shape_shadow(sp_pr, style, format, scheme, turn),
@@ -261,8 +300,7 @@ impl ShapePaint {
         }
         let shadow = self.shadow.as_ref();
         let Some(paths) = &self.geometry else {
-            // No prstGeom / unparseable custGeom → the honest rectangle
-            // (solid or box-spanning linear gradient).
+            // No prstGeom / unparseable custGeom → the honest rectangle.
             set_shape_fill_style(p, fill, x, y, w, h);
             let _ = effect::cast(p, shadow, || {
                 p.fill_rect(x, y, w, h);
@@ -439,12 +477,13 @@ fn with_placeholder<'a>(r: &CTStyleMatrixReference, scheme: SchemeColor<'a>) -> 
 }
 
 fn shape_fill(
-    sp_pr: &CTShapeProperties,
+    props: &ShapeProps,
     style: Option<&ShapeStyle>,
     format: Option<&CTStyleMatrix>,
     scheme: SchemeColor,
 ) -> Option<ShapeFill> {
-    match sp_pr.fill_properties.as_deref() {
+    match props.typed.fill_properties.as_deref() {
+        Some(EGFillProperties::GrpFill(_)) => props.group_fill.as_ref()?.drawn(scheme),
         Some(fill) => explicit_fill(fill, scheme),
         None => style_fill(&style?.fill_ref, format, scheme),
     }
@@ -452,7 +491,8 @@ fn shape_fill(
 
 /// What a fill element (§20.1.8) paints: `solidFill` → `Solid`, `gradFill` →
 /// `Gradient`, `pattFill` → `Pattern` or its fg/bg 50/50-blend `Solid`,
-/// `blipFill` → `Picture`; nothing for `noFill` and `grpFill`.
+/// `blipFill` → `Picture`; nothing for `noFill`, nor for `grpFill`, which only a group
+/// gives a meaning.
 fn explicit_fill(fill: &EGFillProperties, scheme: SchemeColor) -> Option<ShapeFill> {
     use EGFillProperties as F;
     match fill {
@@ -482,25 +522,27 @@ fn picture_fill(bf: &BlipFillProperties) -> Option<PictureFill> {
 /// absent rectangle being zero: for a slide's picture and a shape's picture
 /// fill alike.
 pub(crate) fn blip_fill_crop(bf: &BlipFillProperties) -> ImageCrop {
-    use ooxml_dml::types::{CTRelativeRect, EGFillModeProperties};
-    let rect = |r: Option<&CTRelativeRect>| {
-        RelativeRect::from_attrs(|edge| {
-            let r = r?;
-            // The fork names the `r` attribute `relationship_id`.
-            match edge {
-                "l" => r.l.as_deref(),
-                "t" => r.t.as_deref(),
-                "r" => r.relationship_id.as_deref(),
-                "b" => r.b.as_deref(),
-                _ => None,
-            }
-        })
-    };
+    use ooxml_dml::types::EGFillModeProperties;
     let fill = match bf.fill_mode_properties.as_deref() {
         Some(EGFillModeProperties::Stretch(s)) => s.fill_rect.as_deref(),
         _ => None,
     };
-    ImageCrop { src: rect(bf.src_rect.as_deref()), fill: rect(fill) }
+    ImageCrop { src: relative_rect(bf.src_rect.as_deref()), fill: relative_rect(fill) }
+}
+
+/// A `CT_RelativeRect` (§20.1.8.55, §20.1.8.31), an absent one being zero.
+fn relative_rect(rect: Option<&CTRelativeRect>) -> RelativeRect {
+    RelativeRect::from_attrs(|edge| {
+        let rect = rect?;
+        // The fork names the `r` attribute `relationship_id`.
+        match edge {
+            "l" => rect.l.as_deref(),
+            "t" => rect.t.as_deref(),
+            "r" => rect.relationship_id.as_deref(),
+            "b" => rect.b.as_deref(),
+            _ => None,
+        }
+    })
 }
 
 /// The `amt` of each `a:alphaModFix` effect (§20.1.8.6) of a picture fill's
@@ -530,11 +572,15 @@ fn style_fill(r: &CTStyleMatrixReference, format: Option<&CTStyleMatrix>, scheme
     }
 }
 
-/// An explicit `spPr/gradFill` (§20.1.8.33) on a SHAPE: every `gsLst/gs`
+/// The most stops of a gradient that are read. Declared: those after them are left out, as
+/// each shape that takes its fill from a theme has a copy of them.
+const MAX_STOPS: usize = 256;
+
+/// A gradient fill (§20.1.8.33): every `gsLst/gs`
 /// stop (`@pos` is a DML positive-fixed-percentage — thousandths or `%`) with
 /// a resolvable colour, sorted by pos; the `a:lin@ang` angle (60000ths of a
-/// degree clockwise from 3-o'clock), 45° when absent or a path/radial
-/// gradient. One stop degrades to a solid; zero resolvable stops → `None`.
+/// degree clockwise from 3-o'clock), 45° when absent, or the point that an
+/// `a:path` runs from. One stop degrades to a solid; zero resolvable stops → `None`.
 fn gradient_shape_fill(
     gf: &ooxml_dml::types::GradientFill,
     scheme: SchemeColor,
@@ -546,6 +592,7 @@ fn gradient_shape_fill(
         .as_ref()?
         .gs
         .iter()
+        .take(MAX_STOPS)
         .filter_map(|g| {
             let pos = parse_dml_pct(&g.pos)?.clamp(0.0, 1.0);
             Some((pos, color_css(g.color_choice.as_deref(), scheme)?))
@@ -556,13 +603,16 @@ fn gradient_shape_fill(
         0 => None,
         1 => Some(ShapeFill::Solid(stops.remove(0).1)),
         _ => {
-            let angle_deg = match gf.shade_properties.as_deref() {
-                Some(EGShadeProperties::Lin(l)) => {
-                    l.ang.map(|a| f64::from(a) / 60_000.0).unwrap_or(45.0)
+            let spread = match gf.shade_properties.as_deref() {
+                Some(EGShadeProperties::Lin(l)) => Spread::Line(l.ang.map_or(45.0, |a| f64::from(a) / 60_000.0)),
+                Some(EGShadeProperties::Path(path)) => {
+                    let RelativeRect { l, t, r, b } = relative_rect(path.fill_to_rect.as_deref());
+                    let middle = |near: f64, far: f64| ((near + 1.0 - far) / 2.0).clamp(-100.0, 100.0);
+                    Spread::Point(middle(l, r), middle(t, b))
                 }
-                _ => 45.0,
+                None => Spread::Line(45.0),
             };
-            Some(ShapeFill::Gradient { stops, angle_deg })
+            Some(ShapeFill::Gradient { stops: stops.into(), spread })
         }
     }
 }
@@ -921,7 +971,7 @@ fn line_end(e: &CTLineEndProperties) -> Option<LineEnd> {
 }
 
 /// Set the `fillStyle` for a shape fill: a solid sets the colour string; a
-/// gradient builds a linear gradient spanning the `(x, y, w, h)` box (falling
+/// gradient builds one spanning the `(x, y, w, h)` box (falling
 /// back to the first stop as a solid on a surface miss); a pattern rasterises a
 /// tile (falling back to the 50/50 fg/bg blend). A picture sets none: it draws
 /// by its own paint ([`ShapePaint::paint_picture`]).
@@ -935,8 +985,17 @@ fn set_shape_fill_style(
 ) {
     match fill {
         ShapeFill::Solid(hex) => p.set_fill_style_str(hex),
-        ShapeFill::Gradient { stops, angle_deg } => {
-            if set_linear_gradient_fill_style(p, x, y, w, h, stops, *angle_deg).is_err() {
+        ShapeFill::Gradient { stops, spread } => {
+            let set = match *spread {
+                Spread::Line(angle_deg) => set_linear_gradient_fill_style(p, x, y, w, h, stops, angle_deg),
+                Spread::Point(fx, fy) => {
+                    let far = |f: f64| f.abs().max((1.0 - f).abs());
+                    let radius = (far(fx) * w).hypot(far(fy) * h);
+                    let (fx, fy) = (x + fx * w, y + fy * h);
+                    p.set_radial_gradient(fx, fy, 0.0, fx, fy, radius, stops)
+                }
+            };
+            if set.is_err() {
                 let hex = stops.first().map(|(_, h)| h.as_str()).unwrap_or("#ffffff");
                 p.set_fill_style_str(hex);
             }
@@ -1090,13 +1149,75 @@ mod line_tests {
     #[test]
     fn a_gradient_line_draws_in_its_first_stop() {
         let p = sp_pr(r#"<a:ln w="12700"><a:gradFill><a:gsLst><a:gs pos="100000"><a:srgbClr val="00FF00"/></a:gs><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs></a:gsLst></a:gradFill></a:ln>"#);
-        let out = ShapePaint::of(&p, None, None, (10.0, 10.0), None, Transform::default(), &|_| None).outline.expect("an outline");
+        let out = ShapePaint::of(&ShapeProps { typed: p, ..Default::default() }, None, None, (10.0, 10.0), Transform::default(), &|_| None).outline.expect("an outline");
         assert_eq!(out.color, "#00ff00");
     }
 
-    /// The paint of a 200 by 100 px shape with properties `inner`.
+    /// The paint of a shape of the size `size` px with properties `inner`.
+    fn paint_in(inner: &str, custgeom: Option<&str>, size: (f64, f64)) -> ShapePaint {
+        let props = ShapeProps { typed: sp_pr(inner), custgeom: custgeom.map(str::to_owned), group_fill: None };
+        ShapePaint::of(&props, None, None, size, Transform::default(), &|_| None)
+    }
+
+    /// The same, 200 by 100 px.
     fn paint(inner: &str, custgeom: Option<&str>) -> ShapePaint {
-        ShapePaint::of(&sp_pr(inner), None, None, (200.0, 100.0), custgeom, Transform::default(), &|_| None)
+        paint_in(inner, custgeom, (200.0, 100.0))
+    }
+
+    /// The fill of a shape with the gradient of `stops` that runs as `run` says.
+    fn gradient(stops: &str, run: &str) -> (Rc<[(f64, String)]>, Spread) {
+        match paint(&format!("<a:gradFill><a:gsLst>{stops}</a:gsLst>{run}</a:gradFill>"), None).fill {
+            Some(ShapeFill::Gradient { stops, spread }) => (stops, spread),
+            other => panic!("a gradient: {other:?}"),
+        }
+    }
+
+    const TWO_STOPS: &str = r#"<a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs>"#;
+
+    /// A gradient along a path starts in the rectangle that it names (§20.1.8.31), from
+    /// where it is drawn as a circle that reaches the corner farthest away.
+    #[test]
+    fn a_path_gradient_runs_from_its_point_to_the_farthest_corner() {
+        let from = |rect: &str| gradient(TWO_STOPS, &format!(r#"<a:path path="circle">{rect}</a:path>"#)).1;
+        assert_eq!(from(r#"<a:fillToRect l="50000" t="50000" r="50000" b="50000"/>"#), Spread::Point(0.5, 0.5));
+        assert_eq!(from(r#"<a:fillToRect l="100000" t="100000"/>"#), Spread::Point(1.0, 1.0));
+        assert_eq!(from(r#"<a:fillToRect r="100000" b="100000"/>"#), Spread::Point(0.0, 0.0));
+        assert_eq!(from(r#"<a:fillToRect l="25000" t="0" r="50000" b="0"/>"#), Spread::Point(0.375, 0.5), "the middle of a wide one");
+        assert_eq!(from(""), Spread::Point(0.5, 0.5));
+        assert_eq!(from(r#"<a:fillToRect l="50000" t="-100000" r="50000" b="200000"/>"#), Spread::Point(0.5, -1.0), "above the shape");
+        assert_eq!(gradient(TWO_STOPS, "").1, Spread::Line(45.0));
+
+        use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+        let circle = |fx: f64, fy: f64| {
+            let recorded = RecordingPainter::new();
+            let fill = ShapeFill::Gradient { stops: gradient(TWO_STOPS, "").0, spread: Spread::Point(fx, fy) };
+            set_shape_fill_style(&recorded, &fill, 10.0, 20.0, 30.0, 40.0);
+            match recorded.take()[..] {
+                [DrawCmd::SetRadialGradient { x0, y0, r0: 0.0, x1, y1, r1, .. }] if (x0, y0) == (x1, y1) => (x1, y1, r1),
+                ref other => panic!("a circle: {other:?}"),
+            }
+        };
+        assert_eq!(circle(1.0, 0.25), (40.0, 30.0, 30.0f64.hypot(30.0)), "to the lower left corner");
+        assert_eq!(circle(0.5, -1.0), (25.0, -20.0, 15.0f64.hypot(80.0)), "from above");
+    }
+
+    /// However many members take the fill of a group, there is one copy of its stops.
+    #[test]
+    fn the_members_of_a_group_share_its_gradient() {
+        let fill: EGFillProperties = parse(&format!("<a:gradFill><a:gsLst>{TWO_STOPS}</a:gsLst></a:gradFill>"));
+        let props = ShapeProps { typed: sp_pr("<a:grpFill/>"), custgeom: None, group_fill: Some(GroupFill::new(fill)) };
+        let stops = || match ShapePaint::of(&props, None, None, (10.0, 10.0), Transform::default(), &|_| None).fill {
+            Some(ShapeFill::Gradient { stops, .. }) => stops,
+            other => panic!("a gradient: {other:?}"),
+        };
+        assert!(Rc::ptr_eq(&stops(), &stops()));
+        assert_eq!(paint("<a:grpFill/>", None).fill, None, "outside a group");
+    }
+
+    #[test]
+    fn a_gradient_has_so_many_stops_and_no_more() {
+        let stops: String = (0..=100_000).step_by(100).map(|at| format!(r#"<a:gs pos="{at}"><a:srgbClr val="FF0000"/></a:gs>"#)).collect();
+        assert_eq!(gradient(&stops, "").0.len(), MAX_STOPS);
     }
 
     /// A connector is its open line, unfilled whatever its fill says, and
@@ -1122,7 +1243,7 @@ mod line_tests {
     #[test]
     fn the_ink_reaches_past_the_frame_by_the_pen_or_the_line_ends() {
         let ln = |end: &str| format!(r#"<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="28575"><a:solidFill><a:srgbClr val="000000"/></a:solidFill>{end}</a:ln>"#);
-        let level = |end: &str| ShapePaint::of(&sp_pr(&ln(end)), None, None, (200.0, 0.0), None, Transform::default(), &|_| None).ink_margin((200.0, 0.0));
+        let level = |end: &str| paint_in(&ln(end), None, (200.0, 0.0)).ink_margin((200.0, 0.0));
         assert!((level("") - 1.5).abs() < 1e-9, "half the pen: {}", level(""));
         let wide = level(r#"<a:tailEnd type="triangle" w="lg" len="lg"/>"#);
         assert!((wide - 7.5).abs() < 1e-9, "half the head's width: {wide}");
@@ -1135,7 +1256,7 @@ mod line_tests {
     fn an_arrowhead_is_two_three_or_five_line_widths() {
         let head = |w_emu: u32, size: &str| {
             let ln = format!(r#"<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="{w_emu}"><a:solidFill><a:srgbClr val="000000"/></a:solidFill><a:tailEnd type="triangle"{size}/></a:ln>"#);
-            let p = ShapePaint::of(&sp_pr(&ln), None, None, (200.0, 0.0), None, Transform::default(), &|_| None);
+            let p = paint_in(&ln, None, (200.0, 0.0));
             match p.ends.tail.as_deref() {
                 Some([PathCmd::MoveTo { x: tip, y: 0.0 }, PathCmd::LineTo { x: base, y: y1 }, PathCmd::LineTo { y: y2, .. }, PathCmd::Close]) => {
                     assert_eq!(*tip, 200.0, "the tip is the line's end");

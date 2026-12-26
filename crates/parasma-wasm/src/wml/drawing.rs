@@ -14,22 +14,24 @@
 //! Purity is enforced by the oracle snapshot tests — their geometry hashes
 //! must not drift on a pure move.
 
+use std::rc::Rc;
+
 use crate::engine::fonts::ThemeFonts;
 use crate::engine::images::{ImageCrop, PictureStyle};
-use crate::engine::shape::{color_css, ShapeFill, ShapePaint};
+use crate::engine::shape::{color_css, GroupFill, ShapeFill, ShapePaint, ShapeProps};
 use crate::engine::geom::Insets;
 use crate::engine::transform::{EmuBox, GroupTransform, Transform, Xywh};
 use crate::engine::typed_xml::parse_as;
 use crate::engine::units::emu_to_px;
 use crate::engine::vml::VmlTextPath;
-use crate::engine::raw_shape::{child_space, fill_of, member_is_hidden, pic_style, scheme_hex, typed_sp_pr, xfrm_of};
+use crate::engine::raw_shape::{child_space, group_fill, member_is_hidden, pic_style, scheme_hex, shape_props, xfrm_of};
 use crate::engine::raw_xml::{child, elements, raw_attr, xml_local_name};
 use crate::wml::float::{AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
 use crate::wml::float_resolve::Anchor;
 use crate::wml::page::AnchoredImageLayout;
 use crate::wml::linked::{text_box_content, Link};
 use crate::wml::render::{fitted_size, FitToText};
-use ooxml_dml::types::{CTShapeProperties, STSchemeColorVal, ShapeStyle};
+use ooxml_dml::types::{STSchemeColorVal, ShapeStyle};
 use ooxml_wml::ext::DrawingExt;
 use ooxml_wml::types::CTTxbxContent;
 
@@ -600,7 +602,7 @@ impl TextBoxFrame {
         let fill_token = match fill {
             None => "-".to_string(),
             Some(ShapeFill::Solid(c)) => c.clone(),
-            Some(ShapeFill::Gradient { stops, angle_deg }) => format!("grad{angle_deg}{stops:?}"),
+            Some(ShapeFill::Gradient { stops, spread }) => format!("grad{spread:?}{stops:?}"),
             Some(ShapeFill::Pattern { prst, fg, bg }) => format!("patt{prst}:{fg}/{bg}"),
             Some(ShapeFill::Picture(PictureFill { key, crop, alpha })) => format!("pic{key}{crop:?}a{alpha}"),
         };
@@ -698,9 +700,9 @@ fn canvas_paint(canvas: &ooxml_xml::RawXmlElement, theme: &ThemeFonts, size: (f6
         children: parts.flat_map(|e| e.children.iter().cloned()).collect(),
         self_closing: false,
     };
-    let (sp_pr, _) = typed_sp_pr(&sp_pr, None);
-    sp_pr.map_or_else(ShapePaint::default, |sp_pr| {
-        ShapePaint::of(&sp_pr, None, None, size, None, Transform::default(), &|v| scheme_hex(theme, v))
+    let props = shape_props(&sp_pr, None);
+    props.map_or_else(ShapePaint::default, |props| {
+        ShapePaint::of(&props, None, None, size, Transform::default(), &|v| scheme_hex(theme, v))
     })
 }
 
@@ -739,9 +741,15 @@ fn group_members(root: &ooxml_xml::RawXmlElement, theme: &ThemeFonts, extent: (i
     let mut members = Vec::new();
     let place = GroupTransform::IDENTITY.inside(frame, child_space(props, own.unwrap_or(frame)), turn);
     if let Some(place) = place {
-        collect_members(root, place, props.and_then(fill_of), theme, &mut members);
+        collect_members(root, place, group_fill(props, None, &mut by_relationship).as_ref(), theme, &mut members);
     }
     (members, turn)
+}
+
+/// The key of a picture that fills a group: the bitmaps of a document go by the ids of their
+/// relationships.
+fn by_relationship(id: &str) -> Option<String> {
+    Some(id.to_owned())
 }
 
 /// Add to `out` what `group` holds, in document order, put where `place` puts
@@ -750,10 +758,10 @@ fn group_members(root: &ooxml_xml::RawXmlElement, theme: &ThemeFonts, extent: (i
 ///
 /// Deviation, declared: a group's gradient or picture fill spans each member
 /// that takes it, not the group.
-fn collect_members<'a>(
-    group: &'a ooxml_xml::RawXmlElement,
+fn collect_members(
+    group: &ooxml_xml::RawXmlElement,
     place: GroupTransform,
-    fill: Option<&'a ooxml_xml::RawXmlElement>,
+    fill: Option<&Rc<GroupFill>>,
     theme: &ThemeFonts,
     out: &mut Vec<GroupMember>,
 ) {
@@ -767,11 +775,8 @@ fn collect_members<'a>(
                 let props = child(e, "grpSpPr");
                 let Some((frame, turn)) = props.and_then(xfrm_of) else { continue };
                 let Some(place) = place.inside(frame, child_space(props, frame), turn) else { continue };
-                let fill = match props.and_then(fill_of) {
-                    Some(own) if xml_local_name(&own.name) == "grpFill" => fill,
-                    own => own,
-                };
-                collect_members(e, place, fill, theme, out);
+                let fill = group_fill(props, fill, &mut by_relationship);
+                collect_members(e, place, fill.as_ref(), theme, out);
             }
             "wsp" => {
                 let Some((b, own)) = child(e, "spPr").and_then(xfrm_of) else { continue };
@@ -838,23 +843,23 @@ fn wsp_frame(
     wsp: &ooxml_xml::RawXmlElement,
     theme: &ThemeFonts,
     turn: Option<Transform>,
-    group_fill: Option<&ooxml_xml::RawXmlElement>,
+    group_fill: Option<&Rc<GroupFill>>,
     written: (f64, f64),
     fit: Option<(FitToText, &BoxContent)>,
 ) -> (TextBoxFrame, (f64, f64)) {
-    let (sp_pr, custgeom) = match child(wsp, "spPr") {
-        Some(sp_pr) => typed_sp_pr(sp_pr, group_fill),
-        None => (Some(CTShapeProperties::default()), None),
+    let props = match child(wsp, "spPr") {
+        Some(sp_pr) => shape_props(sp_pr, group_fill),
+        None => Some(ShapeProps::default()),
     };
-    let transform = turn.unwrap_or_else(|| Transform::of_xfrm(sp_pr.as_ref().and_then(|sp| sp.transform.as_deref())));
+    let transform = turn.unwrap_or_else(|| Transform::of_xfrm(props.as_ref().and_then(|props| props.typed.transform.as_deref())));
     let body = child(wsp, "bodyPr");
     let body_rot = body.and_then(|b| raw_attr(b, "rot")).and_then(|v| v.trim().parse().ok());
     let upright = body.and_then(|b| raw_attr(b, "upright")).is_some_and(|v| matches!(v.trim(), "1" | "true"));
     let mut frame = TextBoxFrame { transform, text_transform: transform.text(body_rot, upright), ..TextBoxFrame::default() };
     let style = child(wsp, "style").and_then(parse_as::<ShapeStyle>);
     let scheme = |v: &STSchemeColorVal| scheme_hex(theme, v);
-    let paint = |size| match &sp_pr {
-        Some(sp_pr) => ShapePaint::of(sp_pr, style.as_ref(), theme.format_scheme.as_deref(), size, custgeom.as_deref(), transform, &scheme),
+    let paint = |size| match &props {
+        Some(props) => ShapePaint::of(props, style.as_ref(), theme.format_scheme.as_deref(), size, transform, &scheme),
         None => ShapePaint::default(),
     };
     frame.paint = paint(written);
@@ -1150,10 +1155,10 @@ mod text_box_frame_tests {
     #[test]
     fn a_gradient_text_box_keeps_every_stop_and_its_angle() {
         let f = wsp(r#"<wps:spPr><a:gradFill><a:gsLst><a:gs pos="100000"><a:schemeClr val="accent1"/></a:gs><a:gs pos="0"><a:srgbClr val="FFFFFF"/></a:gs><a:gs pos="50000"><a:srgbClr val="FF0000"/></a:gs></a:gsLst><a:lin ang="2700000" scaled="1"/></a:gradFill></wps:spPr>"#);
-        let Some(ShapeFill::Gradient { stops, angle_deg }) = &f.paint.fill else { panic!("a gradient: {:?}", f.paint.fill) };
+        let Some(ShapeFill::Gradient { stops, spread }) = &f.paint.fill else { panic!("a gradient: {:?}", f.paint.fill) };
         let stops: Vec<(f64, String)> = stops.iter().map(|(p, c)| (*p, c.to_ascii_lowercase())).collect();
         assert_eq!(stops, [(0.0, "#ffffff".to_string()), (0.5, "#ff0000".to_string()), (1.0, "#4472c4".to_string())], "sorted by position");
-        assert_eq!(*angle_deg, 45.0);
+        assert_eq!(*spread, crate::engine::shape::Spread::Line(45.0));
         assert_eq!(f.backdrop().map(str::to_ascii_lowercase).as_deref(), Some("#ffffff"), "automatic text reads its first stop");
     }
 
@@ -1170,7 +1175,7 @@ mod text_box_frame_tests {
         use crate::engine::geom::PathCmd;
         let cust = r#"<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l="0" t="0" r="r" b="b"/><a:pathLst><a:path w="100" h="100"><a:moveTo><a:pt x="0" y="100"/></a:moveTo><a:lnTo><a:pt x="50" y="0"/></a:lnTo><a:lnTo><a:pt x="100" y="100"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#;
         let sp_pr = format!(r#"<wps:spPr>{cust}<a:solidFill><a:srgbClr val="00B050"/></a:solidFill></wps:spPr>"#);
-        assert!(raw(&sp_pr).parse_as::<CTShapeProperties>().is_err(), "the typed parse alone fails on the custGeom");
+        assert!(raw(&sp_pr).parse_as::<ooxml_dml::types::CTShapeProperties>().is_err(), "the typed parse alone fails on the custGeom");
         let f = wsp(&sp_pr);
         let path = &f.paint.geometry.as_deref().expect("the freeform path")[0].cmds;
         assert_eq!(path[..3], [PathCmd::MoveTo { x: 0.0, y: 50.0 }, PathCmd::LineTo { x: 50.0, y: 0.0 }, PathCmd::LineTo { x: 100.0, y: 50.0 }], "scaled to 100 by 50 px");

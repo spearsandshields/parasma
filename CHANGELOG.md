@@ -59,6 +59,10 @@ are held stable regardless.
   ends where the file says.
 - Documents and presentations: the lighter and darker faces of a cube, a can and a
   bevel are there with a gradient or a pattern as well as with one colour.
+- Documents, presentations and spreadsheets: a gradient that runs outwards from a corner
+  or from the middle of a shape does so. It ran in a line from the upper left corner to
+  the lower right one. One that spreads as a rectangle, or as the shape itself, spreads as
+  a circle.
 - Pages keep to the zoom that the toolbar shows. After a file that was zoomed, the pages
   of the next one could have the old zoom while the toolbar said 100 %, and choosing
   100 % did nothing. The pages of a spreadsheet that was zoomed as a grid were not zoomed.
@@ -90,7 +94,7 @@ are held stable regardless.
   link's address 8,192 characters. Text in more than 64 comments at once is
   shaded for 64. A picture of more than 268 megapixels shows as a grey box, and
   where the pictures of a file come to more than 536 megapixels, the largest
-  are shown at a lower resolution.
+  are shown at a lower resolution. A gradient has at most 256 colours.
 - Charts: a small file could use up the memory of the browser through a chart
   that claims to be larger than it is. A series now has at most 1,048,576
   points, one for each row of a sheet, and the series of a chart together four

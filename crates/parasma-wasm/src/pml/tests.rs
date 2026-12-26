@@ -3902,8 +3902,8 @@ fn gradfill_shape_resolves_sorted_stops_and_angle() {
     assert_eq!(
         grad.paint.fill,
         Some(ShapeFill::Gradient {
-            stops: vec![(0.0, "#ff0000".to_string()), (1.0, "#4472c4".to_string())],
-            angle_deg: 90.0,
+            stops: [(0.0, "#ff0000".to_string()), (1.0, "#4472c4".to_string())].into(),
+            spread: crate::engine::shape::Spread::Line(90.0),
         }),
         "stops sorted by pos; schemeClr stop theme-resolved; ang 5400000 → 90°"
     );

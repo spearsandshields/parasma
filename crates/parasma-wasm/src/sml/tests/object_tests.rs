@@ -418,9 +418,21 @@ fn a_member_has_the_fill_of_its_group() {
     assert_eq!(on_grid(&cells("H20"), &anchors), [mark("fill #ff0000", [COL, ROW, COL, ROW])]);
 }
 
+const PICTURE_FILL: &str = r#"<a:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>"#;
+
+#[test]
+fn a_member_has_the_picture_that_fills_its_group() {
+    let own = (0, 0, 10, 10);
+    let asks = shape(&format!("<a:xfrm>{}</a:xfrm>{RECT}<a:grpFill/>", emu_box(0, 0, 10, 10)), "");
+    let anchors = between((1, 1), (2, 2), &group(own, 0, own, PICTURE_FILL, &asks));
+    let mut r = drawn(&cells("H20"), &anchors);
+    assert_eq!(r.take_images().iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["sml::0::rId1"]);
+    assert_eq!(grid_from(&mut r, (0.0, 0.0), (800.0, 400.0)), [mark("picture", [COL, ROW, COL, ROW])]);
+}
+
 #[test]
 fn a_shape_that_a_picture_fills_shows_the_picture() {
-    let filled = shape(&format!(r#"{RECT}<a:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>"#), "");
+    let filled = shape(&format!("{RECT}{PICTURE_FILL}"), "");
     let mut r = drawn(&cells("H20"), &between((1, 1), (3, 3), &filled));
     let [(key, _)] = &r.take_images()[..] else { panic!("one picture") };
     assert_eq!(key, "sml::0::rId1");

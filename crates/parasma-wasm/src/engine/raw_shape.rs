@@ -4,12 +4,15 @@
 //! their elements with prefixes of their own (`wps:`, `pic:`, `xdr:`) and mean the
 //! same DrawingML types by them (§20.1), so names are compared without prefix.
 
-use ooxml_dml::types::{CTShapeProperties, STSchemeColorVal};
+use std::rc::Rc;
+
+use ooxml_dml::types::{EGFillProperties, STSchemeColorVal};
 use ooxml_xml::{RawXmlElement, RawXmlNode};
 
 use crate::engine::fonts::ThemeFonts;
 use crate::engine::images::{ImageCrop, PictureStyle, RelativeRect};
 use crate::engine::raw_xml::{child, elements, raw_attr, xml_local_name};
+use crate::engine::shape::{GroupFill, ShapeProps};
 use crate::engine::transform::{EmuBox, Transform};
 use crate::engine::typed_xml::parse_as;
 
@@ -66,30 +69,43 @@ pub(crate) fn child_space(props: Option<&RawXmlElement>, frame: EmuBox) -> EmuBo
     EmuBox { off_x, off_y, ext_cx: size(cx, frame.ext_cx), ext_cy: size(cy, frame.ext_cy) }
 }
 
-/// The fill element of a group's properties (§20.1.8), if it has one.
-pub(crate) fn fill_of(props: &RawXmlElement) -> Option<&RawXmlElement> {
-    ["noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"].iter().find_map(|name| child(props, name))
+/// The fill that a group with the properties `props` gives its members (§20.1.8): its own,
+/// or that of the group around it, `outer`, if it takes that itself.
+pub(crate) fn group_fill(
+    props: Option<&RawXmlElement>,
+    outer: Option<&Rc<GroupFill>>,
+    key: &mut dyn FnMut(&str) -> Option<String>,
+) -> Option<Rc<GroupFill>> {
+    let fills = ["noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"];
+    let own = elements(props?).find(|e| fills.contains(&xml_local_name(&e.name)))?;
+    if xml_local_name(&own.name) == "grpFill" {
+        return outer.cloned();
+    }
+    let mut fill = parse_as(own)?;
+    key_picture(Some(&mut fill), key);
+    Some(GroupFill::new(fill))
+}
+
+/// Puts the key of the picture of `fill` (`a:blip@r:embed`, §20.1.8.13) in the place of the id
+/// of its relationship, which means nothing without the part that it is in. A picture for
+/// which `key` has none is not drawn.
+pub(crate) fn key_picture(fill: Option<&mut EGFillProperties>, key: &mut dyn FnMut(&str) -> Option<String>) {
+    if let Some(EGFillProperties::BlipFill(fill)) = fill {
+        if let Some(blip) = &mut fill.blip {
+            blip.embed = blip.embed.as_deref().and_then(key);
+        }
+    }
 }
 
 /// A shape's or picture's shape properties (`wps:spPr`, `pic:spPr`, `xdr:spPr`:
-/// `a:CT_ShapeProperties`, §20.1.2.2.35) as the typed DrawingML the shared
-/// shape model reads, and its `a:custGeom` (§20.1.9.8) as markup. The typed
+/// `a:CT_ShapeProperties`, §20.1.2.2.35) as the shared
+/// shape model reads them. The typed
 /// parser rejects a `custGeom`'s path points, so the `custGeom` comes out
 /// before the parse and its path is read from the markup instead, as a slide
-/// shape's is. A `group_fill` takes the place of an `a:grpFill` (§20.1.8.35).
-/// The properties are `None` when the rest does not parse.
-pub(crate) fn typed_sp_pr(
-    sp_pr: &RawXmlElement,
-    group_fill: Option<&RawXmlElement>,
-) -> (Option<CTShapeProperties>, Option<String>) {
+/// shape's is. `None` when the rest does not parse.
+pub(crate) fn shape_props(sp_pr: &RawXmlElement, group_fill: Option<&Rc<GroupFill>>) -> Option<ShapeProps> {
     let mut rest = sp_pr.clone();
     let mut custgeom = None;
-    for c in &mut rest.children {
-        match (c, group_fill) {
-            (RawXmlNode::Element(e), Some(fill)) if xml_local_name(&e.name) == "grpFill" => *e = fill.clone(),
-            _ => {}
-        }
-    }
     rest.children.retain(|c| match c {
         RawXmlNode::Element(e) if xml_local_name(&e.name) == "custGeom" => {
             let mut writer = quick_xml::Writer::new(Vec::new());
@@ -98,7 +114,7 @@ pub(crate) fn typed_sp_pr(
         }
         _ => true,
     });
-    (parse_as(&rest), custgeom)
+    Some(ShapeProps { typed: parse_as(&rest)?, custgeom, group_fill: group_fill.cloned() })
 }
 
 /// The base colour of a `schemeClr` value (§20.1.2.3.29) through the
@@ -121,7 +137,7 @@ pub(crate) fn scheme_hex(theme: &ThemeFonts, val: &STSchemeColorVal) -> Option<S
 /// (`a:custGeom`) draws as the whole rectangle. A tiled fill (`a:tile`) is
 /// drawn stretched.
 pub(crate) fn pic_style(pic: &RawXmlElement, turn: Option<Transform>, theme: &ThemeFonts) -> Option<Box<PictureStyle>> {
-    let sp_pr = child(pic, "spPr").and_then(|sp_pr| typed_sp_pr(sp_pr, None).0);
+    let sp_pr = child(pic, "spPr").and_then(|sp_pr| shape_props(sp_pr, None)).map(|props| props.typed);
     let turn = turn.unwrap_or_else(|| Transform::of_xfrm(sp_pr.as_ref().and_then(|sp| sp.transform.as_deref())));
     let blip_fill = child(pic, "blipFill");
     let crop = blip_fill.map_or_else(ImageCrop::default, blip_crop);

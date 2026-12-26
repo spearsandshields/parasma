@@ -11,7 +11,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
-use ooxml_dml::types::{CTShapeProperties, EGFillProperties, STSchemeColorVal, ShapeStyle};
+use ooxml_dml::types::{STSchemeColorVal, ShapeStyle};
 use ooxml_xml::{RawXmlElement, RawXmlNode};
 use quick_xml::events::Event;
 use wasm_bindgen::JsValue;
@@ -24,9 +24,9 @@ use crate::cull::Rect;
 use crate::engine::fonts::{parse_theme_fonts, FontCache, ThemeFonts};
 use crate::engine::images::{draw_picture, ImageCrop, PartBytes, PictureStyle};
 use crate::engine::paint::Painter;
-use crate::engine::raw_shape::{child_space, emu_pair, fill_of, member_is_hidden, member_link, pic_style, scheme_hex, typed_sp_pr, xfrm_of};
+use crate::engine::raw_shape::{child_space, emu_pair, group_fill, key_picture, member_is_hidden, member_link, pic_style, scheme_hex, shape_props, xfrm_of};
 use crate::engine::raw_xml::{child, elements, raw_attr, raw_children, xml_local_name};
-use crate::engine::shape::ShapePaint;
+use crate::engine::shape::{GroupFill, ShapePaint, ShapeProps};
 use crate::engine::text_body::BodyTheme;
 use crate::engine::transform::{EmuBox, GroupTransform, Transform, Xywh};
 use crate::engine::typed_xml::{parse_as, xml_reader};
@@ -121,12 +121,8 @@ pub(crate) struct Shape {
 
 /// What a shape looks like, but for its style and its text.
 enum Look {
-    Drawing {
-        /// `None` where they do not parse. Such a shape has no fill and no line.
-        sp_pr: Option<CTShapeProperties>,
-        /// Its `a:custGeom`, which the typed properties cannot hold.
-        custgeom: Option<String>,
-    },
+    /// `None` where its properties do not parse. Such a shape has no fill and no line.
+    Drawing(Option<ShapeProps>),
     /// Of a legacy drawing (Part 4 §19.1.2), and what a control draws in it.
     Vml(Box<VmlShape<'static>>, Option<Control>),
 }
@@ -134,7 +130,7 @@ enum Look {
 impl std::fmt::Debug for Look {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Look::Drawing { sp_pr, custgeom } => f.debug_tuple("Drawing").field(sp_pr).field(custgeom).finish(),
+            Look::Drawing(props) => f.debug_tuple("Drawing").field(props).finish(),
             Look::Vml(_, control) => f.debug_tuple("Vml").field(control).finish(),
         }
     }
@@ -149,7 +145,7 @@ impl Shape {
     fn control(&self) -> Option<&Control> {
         match &self.look {
             Look::Vml(_, control) => control.as_ref(),
-            Look::Drawing { .. } => None,
+            Look::Drawing(_) => None,
         }
     }
 }
@@ -264,10 +260,10 @@ impl DrawingReader<'_> {
     }
 
     /// What `element` draws: nothing if it is hidden, no object, or one that cannot be
-    /// drawn, like a diagram. `group_fill` is the fill that its group gives a member
+    /// drawn, like a diagram. `fill` is the fill that its group gives a member
     /// that asks for it (`a:grpFill`, §20.1.8.35), and `group_link` the link of its group,
     /// for one that has none.
-    fn member(&mut self, element: &RawXmlElement, group_fill: Option<&RawXmlElement>, group_link: Option<&Rc<str>>) -> Option<Member> {
+    fn member(&mut self, element: &RawXmlElement, fill: Option<&Rc<GroupFill>>, group_link: Option<&Rc<str>>) -> Option<Member> {
         if self.left == 0 || member_is_hidden(element) {
             return None;
         }
@@ -295,33 +291,26 @@ impl DrawingReader<'_> {
                 What::Chart((self.key)(Part::Chart, raw_attr(chart, "id")?)?)
             }
             "grpSp" => {
-                let fill = match props.and_then(fill_of) {
-                    Some(own) if xml_local_name(&own.name) == "grpFill" => group_fill,
-                    own => own,
-                };
+                let fill = group_fill(props, fill, &mut |id| (self.key)(Part::Picture, id));
                 let mut held = Vec::new();
                 elements(element).for_each(|element| understood(element, &mut held));
-                let members = held.into_iter().filter_map(|element| self.member(element, fill, link.as_ref())).collect();
+                let members = held.into_iter().filter_map(|element| self.member(element, fill.as_ref(), link.as_ref())).collect();
                 What::Group { space: child_space(props, own), members }
             }
-            _ => What::Shape(Rc::new(self.shape(element, group_fill))),
+            _ => What::Shape(Rc::new(self.shape(element, fill))),
         };
         Some(Member { own, turn, link, what })
     }
 
-    fn shape(&mut self, element: &RawXmlElement, group_fill: Option<&RawXmlElement>) -> Shape {
-        let (mut sp_pr, custgeom) = match child(element, "spPr") {
-            Some(sp_pr) => typed_sp_pr(sp_pr, group_fill),
-            None => (Some(CTShapeProperties::default()), None),
+    fn shape(&mut self, element: &RawXmlElement, fill: Option<&Rc<GroupFill>>) -> Shape {
+        let mut props = match child(element, "spPr") {
+            Some(sp_pr) => shape_props(sp_pr, fill),
+            None => Some(ShapeProps::default()),
         };
         // A picture that fills it (§20.1.8.14) is drawn by its key, like any other.
-        if let Some(EGFillProperties::BlipFill(fill)) = sp_pr.as_mut().and_then(|sp_pr| sp_pr.fill_properties.as_deref_mut()) {
-            if let Some(blip) = &mut fill.blip {
-                blip.embed = blip.embed.as_deref().and_then(|id| (self.key)(Part::Picture, id));
-            }
-        }
+        key_picture(props.as_mut().and_then(|props| props.typed.fill_properties.as_deref_mut()), &mut |id| (self.key)(Part::Picture, id));
         let style = child(element, "style").and_then(parse_as);
-        Shape { look: Look::Drawing { sp_pr, custgeom }, style, text: ShapeText::read(element, self.link), common: self.common.clone() }
+        Shape { look: Look::Drawing(props), style, text: ShapeText::read(element, self.link), common: self.common.clone() }
     }
 }
 
@@ -761,13 +750,13 @@ impl PlacedShape {
         self.paint.get_or_init(|| {
             let Shape { look, style, common, .. } = &*self.shape;
             let theme = &common.theme;
-            let (sp_pr, custgeom) = match look {
-                Look::Drawing { sp_pr: Some(sp_pr), custgeom } => (sp_pr, custgeom),
-                Look::Drawing { sp_pr: None, .. } => return ShapePaint::default(),
+            let props = match look {
+                Look::Drawing(Some(props)) => props,
+                Look::Drawing(None) => return ShapePaint::default(),
                 Look::Vml(shape, _) => return shape.paint(self.size),
             };
             let scheme = |color: &STSchemeColorVal| scheme_hex(theme, color);
-            ShapePaint::of(sp_pr, style.as_ref(), theme.format_scheme.as_deref(), self.size, custgeom.as_deref(), self.turn, &scheme)
+            ShapePaint::of(props, style.as_ref(), theme.format_scheme.as_deref(), self.size, self.turn, &scheme)
         })
     }
 
