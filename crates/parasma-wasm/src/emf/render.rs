@@ -410,17 +410,21 @@ fn paint_text(p: &dyn Painter, dcs: &DcStack, m: Mat, t: &EmrText) -> Result<(),
     let (rx, ry) = m.apply(t.reference.x as f64, t.reference.y as f64);
 
     if !t.dx.is_empty() {
-        // Per-glyph placement (kerning-faithful): left-align each glyph and
-        // advance by the scaled dx.
+        // Each glyph stands where the file says (MS-EMF §2.2.5), and all of them together where
+        // the text would be aligned to.
         p.set_text_align("left");
         let xs = m.x_scale();
-        let mut x = rx;
-        for (i, ch) in t.text.chars().enumerate() {
-            let mut buf = [0u8; 4];
-            p.fill_text(ch.encode_utf8(&mut buf), x, ry)?;
-            if let Some(d) = t.dx.get(i) {
-                x += *d as f64 * xs;
-            }
+        let mut steps = t.dx.iter().map(|&d| f64::from(d) * xs);
+        let width: f64 = steps.clone().sum();
+        let mut x = rx - match dcs.dc.h_align {
+            HAlign::Left => 0.0,
+            HAlign::Center => width / 2.0,
+            HAlign::Right => width,
+        };
+        for ch in t.text.chars() {
+            p.fill_text(ch.encode_utf8(&mut [0; 4]), x, ry)?;
+            // A character past the first 65536 is two of the file's, each with its step.
+            x += steps.by_ref().take(ch.len_utf16()).sum::<f64>();
         }
     } else {
         p.set_text_align(match dcs.dc.h_align {

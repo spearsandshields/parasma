@@ -977,3 +977,40 @@ fn the_bitmaps_of_a_document_take_only_so_much_memory() {
     let has = |left: &mut usize| super::parse(&one, left).expect("a picture").blits.len();
     assert_eq!([has(&mut left), has(&mut left), has(&mut left)], [1, 1, 0]);
 }
+
+/// Where the characters of `text` stand that is aligned by `align` to x = 100, with the steps `dx`.
+fn placed_text(align: u32, options: u32, text: &str, dx: &[i32]) -> Vec<(String, f64)> {
+    let mut body = ext_text_out_w_body(100, 50, text);
+    body[44..48].copy_from_slice(&b_u32(options));
+    let at = b_u32(8 + body.len() as u32);
+    body[64..68].copy_from_slice(&at); // offDx
+    body.extend(dx.iter().flat_map(|&d| b_i32(d)));
+    let mut w = EmfWriter::new();
+    w.record(records::EMR_HEADER, &header_body((0, 0, 200, 100)));
+    w.record(records::EMR_SETTEXTALIGN, &b_u32(align));
+    w.record(records::EMR_EXTTEXTOUTW, &body);
+    w.record(records::EMR_EOF, &[0u8; 12]);
+    let rec = RecordingPainter::default();
+    render::paint(&parse(&w.finish()).expect("a picture"), &rec, 0.0, 0.0, 400.0, 200.0).unwrap();
+    rec.ops().into_iter().filter_map(|op| if let Op::FillText(text, x, _) = op { Some((text, x)) } else { None }).collect()
+}
+
+#[test]
+fn a_text_with_steps_is_aligned_as_a_whole() {
+    let places = |align| placed_text(align, 0, "abc", &[10, 20, 30]).into_iter().map(|(_, x)| x).collect::<Vec<_>>();
+    assert_eq!(places(0), [200.0, 220.0, 260.0]);
+    assert_eq!(places(records::TA_CENTER), [140.0, 160.0, 200.0]);
+    assert_eq!(places(records::TA_RIGHT), [80.0, 100.0, 140.0]);
+    assert_eq!(places(records::TA_RIGHT | records::TA_BASELINE), [80.0, 100.0, 140.0]);
+}
+
+/// MS-EMF §2.2.5: a step for each character of the file, which are units of UTF-16, and with
+/// `ETO_PDY` a pair, of which the second goes down.
+#[test]
+fn the_steps_of_a_text_are_those_of_its_units() {
+    let placed = |text: &str, x: f64| (text.to_string(), x);
+    let after = placed_text(records::TA_RIGHT, 0, "\u{1F4C4}ab", &[10, 0, 20, 30]);
+    assert_eq!(after, [placed("\u{1F4C4}", 80.0), placed("a", 100.0), placed("b", 140.0)]);
+    let pairs = placed_text(records::TA_RIGHT, records::ETO_PDY, "ab", &[10, 7, 20, 7]);
+    assert_eq!(pairs, [placed("a", 140.0), placed("b", 160.0)]);
+}

@@ -813,6 +813,9 @@ are held stable regardless.
   icon of an embedded file, is drawn with its own colours and shows what lies below where it
   is transparent. It was left out if the picture held it in one of the more common ways, if
   it had few colours or if it was transparent.
+- Documents: a centred text in an EMF picture, such as the name under the icon of an embedded
+  file, is centred, and one aligned to the right ends where it should. Each began at the
+  place that it is aligned to, and its end was often cut off.
 - Documents: text after a right tab stop at the right margin stays on its
   line, flush with the margin. Depending on the exact text widths, a rounding
   error could wrap it to a line of its own, as with the right-hand part of a
