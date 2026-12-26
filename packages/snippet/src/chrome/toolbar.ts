@@ -314,7 +314,7 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
       nInput.value = "1";
       totalEl.textContent = String(pageCount);
       sizeNInput();
-      // Comments only for word (badge set later via setCommentCount).
+      // Shown once the document turns out to have some (setCommentCount).
       commentsGroup.style.display = "none";
     },
     setPrintProgress(p) {
@@ -348,7 +348,7 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
       flash(zoomVal);
     },
     setCommentCount(n) {
-      if (kind === "word" && n > 0) {
+      if (n > 0) {
         commentsGroup.style.display = "";
         commentsBadge.textContent = String(n);
       } else {

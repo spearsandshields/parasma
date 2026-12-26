@@ -132,12 +132,12 @@ describe("DomGridAdapter teardown", () => {
     return { adapter, gridviewEl, gridCanvasEl };
   }
 
-  it("removes the 5 gridCanvas listeners + gridview scroll + observer", () => {
+  it("removes the 6 gridCanvas listeners + gridview scroll + observer", () => {
     const { adapter, gridviewEl, gridCanvasEl } = make();
 
     // Construction acquisitions.
     expect(gridviewEl.liveFor("scroll")).toBe(1);
-    expect(gridCanvasEl.live()).toBe(5); // pointer down/move/up/cancel, click
+    expect(gridCanvasEl.live()).toBe(6); // pointer down/move/up/cancel/leave, click
     expect(g.liveObservers()).toBe(1); // ResizeObserver
 
     // EXERCISE: enter grid mode, then a pointer-down begins a cell selection
@@ -148,7 +148,7 @@ describe("DomGridAdapter teardown", () => {
 
     adapter.destroy();
 
-    // RED without the fix: gridCanvasEl.live() === 5 (never removed).
+    // RED without the fix: gridCanvasEl.live() === 6 (never removed).
     expect(gridCanvasEl.live()).toBe(0);
     expect(gridviewEl.live()).toBe(0);
     expect(g.liveObservers()).toBe(0);

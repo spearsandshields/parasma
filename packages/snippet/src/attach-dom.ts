@@ -18,7 +18,7 @@
  * @fontsource, and registers no custom element.
  */
 import { ZOOM_MIN, ZOOM_MAX, type Kernel, type LinkDecision } from "@parasma/headless";
-import type { Viewer, DocumentKind, DocumentInfo } from "@parasma/core";
+import type { BookmarkPosition, Comment, Viewer, DocumentKind, DocumentInfo } from "@parasma/core";
 
 import { DomViewportAdapter } from "./adapters/dom-viewport-adapter";
 import { DomGridAdapter } from "./adapters/dom-grid-adapter";
@@ -33,7 +33,7 @@ import { createHoverThrottle } from "./hover-throttle";
 import { followsLink } from "./link-click";
 import { createPageSensor } from "./page-sense";
 import type { RootScope } from "./root-scope";
-import type { AttachDomOptions, DevHooks, DomBinding, LinkActivateEvent } from "./types";
+import type { AttachDomOptions, CellHover, DevHooks, DomBinding, LinkActivateEvent } from "./types";
 import type { FormulaCell } from "./types";
 
 const NOOP_HOOKS: DevHooks = { log() {}, mark() {}, markLoadStart() {}, refresh() {} };
@@ -132,6 +132,7 @@ export function attachDom(
   // ── Fan-out sinks (the formula-bar + comments-panel feeds) ──────────────────
   const cellSelect = createFanout<FormulaCell | null>();
   const commentFocus = createFanout<number>();
+  const commentHover = createFanout<CellHover | null>();
   const fanCell = (cell: FormulaCell | null) => cellSelect.fire(cell);
   const fanComment = (id: number) => commentFocus.fire(id);
 
@@ -171,6 +172,12 @@ export function attachDom(
     viewerEl,
     onCellSelect: (cell) => fanCell(cell),
     onLink: follow,
+    onComments: (at) => {
+      if (!at) return commentHover.fire(null);
+      const { comments, x, y, w, h } = at;
+      const view = gridviewEl.getBoundingClientRect();
+      commentHover.fire({ comments, left: view.left + x, top: view.top + y, width: w, height: h });
+    },
   });
 
   const selectionAdapter = new DomSelectionAdapter({
@@ -562,16 +569,28 @@ export function attachDom(
       // `noreferrer` as well as `noopener`: without it the embedder's URL leaks
       // to the destination in the Referer header.
       scope.win.open(d.href, "_blank", "noopener,noreferrer");
-    } else if (d.sheet && gridMode === "grid") {
-      gridAdapter.goToPlace(d.sheet);
     } else {
-      // The pages of another sheet are hidden until it is the active one.
-      if (d.sheet && d.sheet.index !== activeSheet) {
-        void kernel.exec("sheets.select", d.sheet.index);
-      }
-      scrollToAnchorPos(d.page, d.y, d.x);
-      if (d.sheet) fanCell(d.sheet.cell ?? null);
+      goTo(d);
     }
+  }
+
+  /** Bring a place of the document into view. */
+  function goTo({ page, x, y, sheet }: BookmarkPosition): void {
+    if (sheet && gridMode === "grid") return gridAdapter.goToPlace(sheet);
+    // The pages of another sheet are hidden until it is the active one.
+    if (sheet && sheet.index !== activeSheet) void kernel.exec("sheets.select", sheet.index);
+    scrollToAnchorPos(page, y, x);
+    if (sheet) fanCell(sheet.cell ?? null);
+  }
+
+  function goToComment({ page, anchorY, cell }: Pick<Comment, "page" | "anchorY" | "cell">): void {
+    const name = cell && currentSheets[cell.sheet]?.name;
+    if (!cell || name === undefined) return scrollToAnchorPos(page, anchorY);
+    const place = `'${name.replaceAll("'", "''")}'!${cell.ref}`;
+    const token = loadToken;
+    void viewer.bookmarkPosition(place).then((at) => {
+      if (at && token === loadToken) goTo(at);
+    });
   }
 
   // ── Per-page hit-test wiring ────────────────────────────────────────────────
@@ -655,6 +674,7 @@ export function attachDom(
     },
     computeFit,
     scrollToAnchorPos,
+    goToComment,
     currentPage,
     pageCount: () => lastPageCount,
     getScale: () => currentScale,
@@ -662,6 +682,7 @@ export function attachDom(
     currentName: () => currentName,
     onCellSelect: (cb) => cellSelect.subscribe(cb),
     onCommentFocus: (cb) => commentFocus.subscribe(cb),
+    onCommentHover: (cb) => commentHover.subscribe(cb),
     captureScrollAnchor,
     restoreScrollAnchor,
     loadToken: () => loadToken,

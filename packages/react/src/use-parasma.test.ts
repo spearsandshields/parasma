@@ -39,6 +39,7 @@ function makeFakeHandle(log: string[], id: number) {
     selectSheet: (i: number) => log.push(`selectSheet:${i}`),
     scrollToGridContent() {},
     scrollToAnchorPos() {},
+    goToComment() {},
     print: async () => {},
     load: vi.fn(() => new Promise<void>((res, rej) => loadResolvers.push({ res, rej }))),
     unload: vi.fn(async () => {}),

@@ -41,6 +41,9 @@ pub(super) fn open(book: &str, styles: &str, sheets: &[String], others: &[(&str,
     SmlRenderer::from_xlsx(package(book, styles, sheets, others)).expect("from_xlsx")
 }
 
+/// The relationship of a workbook to those who wrote its threads.
+const PERSONS: &str = r#"<Relationship Id="pe" Type="http://schemas.microsoft.com/office/2017/10/relationships/person" Target="persons/person.xml"/>"#;
+
 /// Its file. The root element of a sheet says which kind of a sheet it is.
 pub(super) fn package(book: &str, styles: &str, sheets: &[String], others: &[(&str, &str)]) -> Vec<u8> {
     let kinds = sheets.iter().map(|xml| ["chartsheet", "dialogsheet"].into_iter().find(|kind| xml.contains(&format!("<{kind}"))).unwrap_or("worksheet"));
@@ -48,6 +51,7 @@ pub(super) fn package(book: &str, styles: &str, sheets: &[String], others: &[(&s
     let book_rels: String = (kinds.zip(&names).zip(1..))
         .map(|((kind, name), n)| rel(&format!("rId{n}"), kind, name.trim_start_matches("xl/")))
         .chain([rel("st", "styles", "styles.xml"), rel("th", "theme", "theme/theme1.xml")])
+        .chain(others.iter().any(|(path, _)| path.starts_with("xl/persons/")).then(|| PERSONS.to_string()))
         .collect();
     let book_rels = rels(&book_rels);
     let mut parts = vec![

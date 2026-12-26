@@ -1,30 +1,22 @@
 /**
- * Comments drawer (DOCX) — a right-side slide-in panel, present-only, keeping the
- * working card↔highlight wiring. Driven off the replayable comments:changed bus
- * event. Independent of dev mode. Per-author color from the comment.
+ * Comments drawer — a right-side slide-in panel with the comments of a Word document, or the
+ * notes and threads of a workbook. Present-only, keeping the working card↔highlight wiring.
+ * Driven off the replayable comments:changed bus event. Independent of dev mode. Per-author
+ * color from the comment.
  */
 import type { Kernel } from "@parasma/headless";
+import type { Comment } from "@parasma/core";
 import { el } from "../dom";
-
-type CommentData = {
-  id: number;
-  author: string;
-  date: string | null;
-  initials: string | null;
-  text: string;
-  page: number;
-  anchorY: number;
-  color: string;
-};
+import { commentCard } from "./comment-card";
 
 /**
  * @advanced Tier-C seam (`@parasma/snippet/chrome`). Wired by mount.ts as:
- * `{ kernel, scrollToAnchor: (page, y) => dom.scrollToAnchorPos(page, y) }`.
+ * `{ kernel, reveal: (comment) => dom.goToComment(comment) }`.
  */
 export interface CommentsPanelDeps {
   kernel: Kernel;
-  /** Scroll a clicked comment's anchor into view (snippet owns the scroll). */
-  scrollToAnchor(page: number, y: number): void;
+  /** Bring what a clicked comment is about into view (snippet owns the scroll). */
+  reveal(comment: Comment): void;
 }
 
 export interface CommentsPanelHandle {
@@ -46,11 +38,8 @@ export interface CommentsPanelHandle {
   destroy(): void;
 }
 
-function fmtDate(iso: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString();
-}
+/** How many cards are made at once: a workbook can have a hundred thousand notes. */
+const CARDS = 200;
 
 export function createCommentsPanel(deps: CommentsPanelDeps): CommentsPanelHandle {
   const { kernel } = deps;
@@ -70,50 +59,72 @@ export function createCommentsPanel(deps: CommentsPanelDeps): CommentsPanelHandl
 
   closeBtn.addEventListener("click", () => close());
 
+  const isOpen = (): boolean => root.getAttribute("data-open") === "1";
   function setOpen(on: boolean): void {
-    const was = root.getAttribute("data-open") === "1";
+    const was = isOpen();
     if (on) root.setAttribute("data-open", "1");
     else root.removeAttribute("data-open");
     if (was !== on) openCb?.(on);
   }
   function open(): void {
     setOpen(true);
+    if (list.childElementCount === 0) addCards(CARDS);
   }
   function close(): void {
     setOpen(false);
   }
   function toggle(): void {
-    setOpen(root.getAttribute("data-open") !== "1");
+    if (isOpen()) close();
+    else open();
   }
 
-  function render(comments: CommentData[]): void {
-    list.innerHTML = "";
-    count = comments.length;
+  let all: Comment[] = [];
+  let sheets: readonly { name: string }[] = [];
+  const more = el("button", { class: "ps-btn", type: "button" }, ["Show more"]);
+  more.addEventListener("click", () => {
+    const made = list.childElementCount - 1;
+    addCards(made + CARDS);
+    // The button that had the focus has moved on.
+    (list.children[made] as HTMLElement).focus();
+  });
+
+  function setComments(comments: Comment[]): void {
+    all = comments;
+    list.replaceChildren();
+    count = all.length;
     countEl.textContent = String(count);
     countCb?.(count);
-    if (count === 0) {
-      close();
-      return;
-    }
-    for (const c of comments) {
-      const card = el("div", { class: "ps-card", "data-id": String(c.id), style: `--ps-cc:${c.color}` }, [
-        el("div", { class: "ps-card-head" }, [
-          el("span", { class: "ps-card-author" }, [c.author || "Anonymous"]),
-          el("span", { class: "ps-card-date" }, [fmtDate(c.date)]),
-        ]),
-        el("div", { class: "ps-card-body" }, [c.text]),
-      ]);
-      card.addEventListener("click", () => {
+    if (count === 0) close();
+    else if (isOpen()) addCards(CARDS);
+  }
+
+  /** Make cards until there are `most` of them. */
+  function addCards(most: number): void {
+    more.remove();
+    for (const c of all.slice(list.childElementCount, most)) {
+      const at = c.cell && [sheets.length > 1 ? sheets[c.cell.sheet]?.name : "", c.cell.ref].filter(Boolean).join("!");
+      const card = commentCard(c, at);
+      card.tabIndex = 0;
+      card.setAttribute("role", "button");
+      const choose = (): void => {
         void kernel.exec("comments.focus", c.id);
-        focusCard(c.id);
-        deps.scrollToAnchor(c.page, c.anchorY);
+        deps.reveal(c);
+      };
+      card.addEventListener("click", choose);
+      card.addEventListener("keydown", (ev) => {
+        if (ev.key !== "Enter" && ev.key !== " ") return;
+        ev.preventDefault();
+        choose();
       });
       list.append(card);
     }
+    if (list.childElementCount < all.length) list.append(more);
   }
 
   function focusCard(id: number): void {
     open();
+    const place = all.findIndex((c) => c.id === id);
+    if (place >= list.querySelectorAll(".ps-card").length) addCards(place + CARDS);
     for (const card of list.querySelectorAll<HTMLElement>(".ps-card")) {
       const on = card.dataset.id === String(id);
       card.toggleAttribute("data-focused", on);
@@ -121,10 +132,15 @@ export function createCommentsPanel(deps: CommentsPanelDeps): CommentsPanelHandl
     }
   }
 
-  const unsub = kernel.bus.subscribe("comments:changed", ({ comments, focused }) => {
-    render(comments as CommentData[]);
-    if (focused != null) focusCard(focused);
-  });
+  const unsubs = [
+    kernel.bus.subscribe("sheets:changed", (e) => {
+      sheets = e.sheets;
+    }),
+    kernel.bus.subscribe("comments:changed", ({ comments, focused }) => {
+      if (comments !== all) setComments(comments);
+      if (focused != null) focusCard(focused);
+    }),
+  ];
 
   return {
     root,
@@ -142,7 +158,7 @@ export function createCommentsPanel(deps: CommentsPanelDeps): CommentsPanelHandl
       openCb = cb;
     },
     destroy() {
-      unsub();
+      for (const un of unsubs) un();
     },
   };
 }

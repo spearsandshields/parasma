@@ -7630,46 +7630,69 @@ impl Viewer {
         JsValue::NULL
     }
 
-    /// Comment display metadata joined to each range's on-screen start position
-    /// Returns a flat JS array of objects
-    /// `{ id, author, date, initials, text, page, anchorY, color }` in document
-    /// order — one per `word/comments.xml` entry whose `commentRangeStart` was
-    /// laid out. `page`/`anchorY` come from resolving the synthetic anchor
-    /// `comment_anchor_name(id)` through the same page-walk as
-    /// `bookmark_position` (positions exist only after `loadComplete`).
-    /// `color` is the per-author suggestion (`author_color`) — the TS layer
-    /// decides final presentation. Empty for docx-only / non-WML / comment-free
-    /// documents. This accessor never touches the geometry hot loop.
+    /// The comments of a document, for a panel to list and a box to show, in their order: a
+    /// flat JS array of `{ id, author, date, initials, text, page, anchorY, color }`. `page`
+    /// and `anchorY` are where the range of one of Word starts, which the layout has to be
+    /// complete for: they come from the synthetic anchor `comment_anchor_name(id)` through the
+    /// same page-walk as `bookmark_position`. `color` is the per-author suggestion
+    /// (`author_color`): the TS layer decides final presentation.
+    ///
+    /// Those of a workbook are its notes and threads. They have `cell: { sheet, ref }` too, an
+    /// answer has `answers`, the id of the one that it answers, and `page` is the first of the
+    /// sheet. Empty for a deck. This accessor never touches the geometry hot loop.
     #[wasm_bindgen(js_name = comments)]
     pub fn comments(&self) -> js_sys::Array {
         let out = js_sys::Array::new();
-        for (meta, page, anchor_y) in self.resolve_comments() {
+        let add = |id: f64, author: &str, date: Option<&str>, initials: Option<&str>, text: &str, page: usize, anchor_y: f64| {
             let o = js_sys::Object::new();
-            let set = |k: &str, v: JsValue| {
-                let _ = js_sys::Reflect::set(&o, &k.into(), &v);
-            };
-            set("id", JsValue::from_f64(meta.id as f64));
-            set("author", JsValue::from_str(&meta.author));
-            set("date", match &meta.date {
-                Some(d) => JsValue::from_str(d),
-                None => JsValue::NULL,
-            });
-            set("initials", match &meta.initials {
-                Some(i) => JsValue::from_str(i),
-                None => JsValue::NULL,
-            });
-            set("text", JsValue::from_str(&meta.text));
-            set("page", JsValue::from_f64(page as f64));
-            set("anchorY", JsValue::from_f64(anchor_y));
-            set("color", JsValue::from_str(author_color(&meta.author)));
+            js_set(&o, "id", &id.into());
+            js_set(&o, "author", &author.into());
+            js_set(&o, "date", &js_opt_str(&date));
+            js_set(&o, "initials", &js_opt_str(&initials));
+            js_set(&o, "text", &text.into());
+            js_set(&o, "page", &(page as f64).into());
+            js_set(&o, "anchorY", &anchor_y.into());
+            js_set(&o, "color", &author_color(author).into());
             out.push(&o);
+            o
+        };
+        #[cfg(feature = "sml")]
+        if let LoadedDoc::Sml(s) = &self.loaded {
+            for sml::notes::Placed { id, answers, sheet, page, note } in s.notes() {
+                let o = add(id as f64, &note.author, note.date.as_deref(), None, &note.text, page, 0.0);
+                let cell = js_sys::Object::new();
+                js_set(&cell, "sheet", &(sheet as f64).into());
+                js_set(&cell, "ref", &format!("{}{}", sml::grid::col_letters(note.cell.1), note.cell.0).into());
+                js_set(&o, "cell", &cell);
+                if let Some(to) = answers {
+                    js_set(&o, "answers", &(to as f64).into());
+                }
+            }
+        }
+        for (meta, page, anchor_y) in self.resolve_comments() {
+            add(meta.id as f64, &meta.author, meta.date.as_deref(), meta.initials.as_deref(), &meta.text, page, anchor_y);
         }
         out
     }
 
-    /// Comment metadata joined to range-start `{page, y}`, in document order.
-    /// The format-agnostic core of the `comments()` accessor (the wasm method is
-    /// the JS-object envelope around this). Comments whose range start never
+    /// The comments at a point of the `loc`-addressed surface, `{ ids, x, y, w, h }`, or null:
+    /// with scroll offsets those of the cell under a point of the view of a grid, and where the
+    /// cell is in that view.
+    #[cfg(feature = "sml")]
+    #[wasm_bindgen(js_name = gridCommentAt)]
+    pub fn grid_comment_at(&self, sheet: u32, x: f64, y: f64, scroll_x: f64, scroll_y: f64) -> JsValue {
+        let LoadedDoc::Sml(s) = &self.loaded else { return JsValue::NULL };
+        let Some((ids, (x, y, w, h))) = s.grid_notes_at(sheet as usize, (x, y), (scroll_x, scroll_y), &self.font_cache) else { return JsValue::NULL };
+        let o = js_sys::Object::new();
+        js_set(&o, "ids", &ids.map(|id| JsValue::from(id as f64)).collect::<js_sys::Array>());
+        for (key, value) in [("x", x), ("y", y), ("w", w), ("h", h)] {
+            js_set(&o, key, &value.into());
+        }
+        o.into()
+    }
+
+    /// Comment metadata joined to range-start `{page, y}`, in document order: what
+    /// `comments()` tells of a Word document. Comments whose range start never
     /// laid out are dropped. Read-only over `pages`; touches no geometry loop.
     pub(crate) fn resolve_comments(&self) -> Vec<(CommentMeta, usize, f64)> {
         let LoadedDoc::Wml(w) = &self.loaded else { return Vec::new(); };

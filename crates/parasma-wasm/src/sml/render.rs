@@ -36,6 +36,7 @@ use super::blank::Alike;
 use super::edges::{dashed_part, has_diagonals, CellEdges, Edges};
 use super::fill::{paint_fills, CellFill};
 use super::filter::Filters;
+use super::notes::Notes;
 use super::fit;
 use super::format::{CellBorders, VAlign};
 use super::grid::{col_letters, gutter_dims, visible_bands, visible_cells, PageCell, SheetPage};
@@ -1552,6 +1553,7 @@ fn paint_grid_region(
     // so per-row occupancy (spill/clip) is exact.
     paint_cells(p, page, ox, oy, &cells, view, page.content_w, font_cache, search)?;
     Filters::paint(p, page, &cells, view, (ox, oy));
+    Notes::paint(p, page, view, (ox, oy));
 
     // ── What is drawn on the sheet, ABOVE the cells and inside the content
     // clip (so it scrolls with the grid and never covers the sticky gutters).

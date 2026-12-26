@@ -10,7 +10,7 @@ these; the pins live in this repository's suite.
 
 | Surface | Authority | Enforcement |
 |---|---|---|
-| `@parasma/snippet/headless` — `createHeadlessViewer(config)` + every top-level `HeadlessViewerHandle` member (incl. `scrollToGridContent` / `scrollToAnchorPos`) | `packages/snippet/src/types.ts` | snippet suite |
+| `@parasma/snippet/headless` — `createHeadlessViewer(config)` + every top-level `HeadlessViewerHandle` member (incl. `scrollToGridContent` / `scrollToAnchorPos` / `goToComment`) | `packages/snippet/src/types.ts` | snippet suite |
 | `SnippetEventMap` names + payload shapes, and their `parasma-*` DOM names | `types.ts`; `SNIPPET_DOM_EVENTS` in `element.ts` | `satisfies` exhaustiveness + name-lock in `element.test.ts` |
 | `.ps-*` classes and `--ps-*` tokens | `docs/theming.md` (pointer, not a copy) | `element.test.ts` class pins; styles-agreement gate step |
 | `@parasma/core` — `sniffKind`, `supportedFormats`, `UnsupportedFormatError` | `packages/parasma-core/src/formats.ts` | core suite |

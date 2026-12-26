@@ -18,7 +18,7 @@
  * unchanged fields keep their identity. Engine objects are held, never
  * copied or proxied.
  */
-import { sniffKind, UnsupportedFormatError, type DocumentKind } from "@parasma/core";
+import { sniffKind, UnsupportedFormatError, type Comment, type DocumentKind } from "@parasma/core";
 import type { SearchScope, SheetInfo, ToolMode } from "@parasma/headless";
 import type { PrintOptions } from "./print";
 import type { FormulaCell, HeadlessViewerHandle } from "./types";
@@ -78,6 +78,9 @@ export interface ParasmaCommands {
    *  Same names as the handle: no translation layer to memorize. */
   scrollToGridContent(contentX: number, contentY: number): void;
   scrollToAnchorPos(page: number, y: number, x?: number): void;
+  /** Bring what one of `comments` is about into view: its line, or its cell, which is
+   *  selected. */
+  goToComment(comment: Pick<Comment, "page" | "anchorY" | "cell">): void;
   /** The select↔hand tool pair (text selection vs drag-to-pan; space-hold
    *  pan works in either mode). */
   setTool(mode: ToolMode): void;
@@ -125,7 +128,9 @@ export interface ViewerSnapshot {
   readonly gridMode: "grid" | "pages" | null;
   /** The formula-bar feed; null when no cell is selected. */
   readonly cell: FormulaCell | null;
-  readonly comments: ReadonlyArray<{ id: number; page: number; anchorY: number }>;
+  /** The comments of a Word document, or the notes and threads of a workbook, each of which
+   *  has a `cell`. */
+  readonly comments: ReadonlyArray<Comment>;
   readonly focusedCommentId: number | null;
   /** Non-null while document fonts are still arriving. */
   readonly fontsLoading: { arrived: number } | null;
@@ -377,6 +382,7 @@ export function createViewerSession(options: ViewerSessionOptions = {}): ViewerS
     setSearchScope: (scope) => void handle?.kernel.exec("search.setScope", scope),
     scrollToGridContent: (x, y) => handle?.scrollToGridContent(x, y),
     scrollToAnchorPos: (page, y, x) => handle?.scrollToAnchorPos(page, y, x),
+    goToComment: (comment) => handle?.goToComment(comment),
     setTool: (m) => void handle?.kernel.exec("tool.setMode", m),
     toggleTool: () => void handle?.kernel.exec("tool.toggle"),
     print: (opts) => (handle ? handle.print(opts) : Promise.reject(new Error("print: not mounted"))),

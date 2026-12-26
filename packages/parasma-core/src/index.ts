@@ -229,27 +229,42 @@ export interface CommentRect {
 }
 
 /**
- * One Word comment (display-only, v1), joined to its range-start position.
- * Engine data only — all presentation (panel, card markup, highlight colour,
- * formatting of `date`) is the consumer's responsibility (`color` is merely a
- * per-author suggestion). Word-only; other formats report no comments.
+ * One comment (display-only): of a Word document, joined to its range-start
+ * position, or of a workbook, where it belongs to a {@link cell} and is a note, a
+ * comment or an answer to one. Engine data only — all presentation (panel, card markup,
+ * highlight colour, formatting of `date`) is the consumer's responsibility (`color` is
+ * merely a per-author suggestion). A deck reports none.
  */
 export interface Comment {
-  /** `w:id` — stable comment id. */
+  /** Stable as long as the document is open (`w:id` in Word). */
   id: number;
   author: string;
-  /** `w:date` ISO-8601 string, or null when absent. */
+  /** `w:date` ISO-8601 string, or null when absent, as with a note of a cell. */
   date: string | null;
   /** `w:initials`, or null when absent. */
   initials: string | null;
   /** Flattened body text (paragraphs joined by `\n`). */
   text: string;
-  /** 0-based page index of the comment range's start. */
+  /** 0-based page index of the comment range's start; the first page of the sheet for a cell. */
   page: number;
   /** Top of the range-start line, in layout px within the page. */
   anchorY: number;
   /** Per-author colour suggestion `#rrggbb`; the consumer decides final paint. */
   color: string;
+  /** The cell that it belongs to: the index of its sheet and its reference, like `B7`. */
+  cell?: { sheet: number; ref: string };
+  /** The id of the comment that it answers. An answer comes right after it. */
+  answers?: number;
+}
+
+/** The comments at a cell, and where that cell is in the view of the grid. */
+export interface CellComments {
+  /** Ids of {@link Comment}s, in their order. */
+  ids: number[];
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 /** One full-text-search highlight rectangle on a page, in layout px. */
@@ -2562,19 +2577,29 @@ export class Viewer {
   }
 
   /**
-   * Word comments (display-only, v1), each joined to its range-start position
-   * in document order. Valid only after `loadComplete` (positions exist only
-   * after layout). Returns `[]` for non-Word documents and for Word documents
-   * with no comments part. The consumer owns all presentation — see
-   * {@link Comment}.
+   * The comments of a Word document or a workbook (display-only), in its order.
+   * Valid only after `loadComplete` (positions exist only after layout). Returns `[]`
+   * where there are none. The consumer owns all presentation — see {@link Comment}.
    *
    * Worker-ready async seam: wraps the synchronous wasm primitive,
    * resolving immediately in-process. `@public`
    */
   async comments(): Promise<Comment[]> {
     this.#assertAlive();
-    if (this.#documentKind !== "word") return [];
+    if (this.#documentKind === "ppt") return [];
     return this.#engine.comments();
+  }
+
+  /**
+   * The comments at the cell under a point of a sheet's grid, or `null`. The point is one
+   * of the view, as {@link gridCellAt} takes it, and so is the box of the cell.
+   *
+   * Worker-ready async seam. A wasm build that does not have it yet answers `null`. `@public`
+   */
+  async gridCommentAt(sheet: number, x: number, y: number, scrollX: number, scrollY: number): Promise<CellComments | null> {
+    this.#assertAlive();
+    if (this.#documentKind !== "excel") return null;
+    return this.#engine.gridCommentAt(sheet, x, y, scrollX, scrollY);
   }
 
   /**

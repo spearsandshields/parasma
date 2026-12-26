@@ -241,8 +241,11 @@ export class DomClipboardAdapter {
     }
   }
 
-  /** Put `text` in the sink, select it, and focus (so a copy targets it). */
+  /** Put `text` in the sink, select it, and focus (so a copy targets it). The focus of one
+   *  who goes by the keyboard stays where it is, and the backstop copies for them. */
   private armSink(text: string): void {
+    const at = this.scope.activeElement();
+    if (at && at !== this.sink && at.matches(":focus-visible")) return;
     this.sink.textContent = text || " ";
     const sel = this.scope.getSelection();
     if (sel) {

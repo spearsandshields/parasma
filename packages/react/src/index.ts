@@ -23,6 +23,7 @@ export {
 export type {
   HeadlessViewerHandle,
   HeadlessViewerConfig,
+  CellHover,
   FormulaCell,
   LinkActivateEvent,
   Theme,

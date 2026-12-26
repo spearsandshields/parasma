@@ -85,6 +85,7 @@ export type {
   AttachDomOptions,
   DevHooks,
   SnippetEvent,
+  CellHover,
   FormulaCell,
   Theme,
   ThemeOption,
@@ -208,6 +209,7 @@ export async function createHeadlessViewer(
     linkActivate: new Set(),
     cellSelect: new Set(),
     commentFocus: new Set(),
+    commentHover: new Set(),
     printProgress: new Set(),
   };
   function emit(ev: SnippetEvent, ...args: unknown[]): void {
@@ -249,6 +251,7 @@ export async function createHeadlessViewer(
   // subscription idiom; the element fan-out carries them to markup consumers).
   coreUnsubs.push(dom.onCellSelect((cell) => emit("cellSelect", cell)));
   coreUnsubs.push(dom.onCommentFocus((id) => emit("commentFocus", id)));
+  coreUnsubs.push(dom.onCommentHover((at) => emit("commentHover", at)));
   // Print pipeline (print.ts owns the memory model; this wires the ports).
   const printer = createPrintPipeline({
     ...domPrintPorts(scope.win, scope.doc),
@@ -452,6 +455,7 @@ export async function createHeadlessViewer(
     // Reveal verbs — thin delegations (see the interface doc).
     scrollToGridContent: (x, y) => dom.adapters.grid.scrollToContent(x, y),
     scrollToAnchorPos: (page, y, x) => dom.scrollToAnchorPos(page, y, x),
+    goToComment: (comment) => dom.goToComment(comment),
     async print(opts) {
       if (!loaded) throw new Error("print: no document loaded");
       if (state.documentKind === "excel")

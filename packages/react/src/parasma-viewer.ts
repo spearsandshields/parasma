@@ -21,7 +21,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import type { FormulaCell, LinkActivateEvent } from "@parasma/snippet/headless";
+import type { CellHover, FormulaCell, LinkActivateEvent } from "@parasma/snippet/headless";
 import { useParasma, type UseParasmaOptions, type UseParasmaResult } from "./use-parasma";
 
 export type ParasmaSource = ArrayBuffer | Uint8Array | Blob;
@@ -50,6 +50,8 @@ export interface ParasmaViewerProps {
   onCellSelect?: (cell: FormulaCell | null) => void;
   /** In-document comment-highlight click. */
   onCommentFocus?: (id: number) => void;
+  /** The pointer is over a cell with comments; null once it left. */
+  onCommentHover?: (at: CellHover | null) => void;
   onPageChange?: (page: number) => void;
   onZoomChange?: (zoom: number) => void;
   className?: string;
@@ -104,6 +106,7 @@ export function ParasmaViewer(props: ParasmaViewerProps): ReactNode {
       handle.on("linkActivate", (e) => latest.current.onLinkActivate?.(e)),
       handle.on("cellSelect", (c) => latest.current.onCellSelect?.(c)),
       handle.on("commentFocus", (id) => latest.current.onCommentFocus?.(id)),
+      handle.on("commentHover", (at) => latest.current.onCommentHover?.(at)),
     ];
     return () => offs.forEach((off) => off());
   }, [handle]);

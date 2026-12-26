@@ -155,6 +155,33 @@ describe("plugin-comments", () => {
     expect(await kernel.exec("comments.at", { page: 0, x: 15, y: 15 })).toEqual([]);
   });
 
+  it("comments.ofCell gives those at a cell of a sheet, and asks only for a sheet that has some", async () => {
+    const at = (sheet: number, id: number): Comment => ({ ...COMMENTS[0]!, id, cell: { sheet, ref: "B2" } });
+    const wasm = Object.assign(new FakeWasm(1), {
+      asked: 0,
+      comments: () => [at(1, 5), at(1, 6), at(2, 7)],
+      gridCommentAt(_sheet: number, x: number) {
+        this.asked++;
+        return x < 100 ? { ids: [5, 6], x: 40, y: 20, w: 60, h: 20 } : null;
+      },
+    });
+    const viewer = makeViewer(wasm);
+    const kernel = createKernel();
+    kernel.use(loaderPlugin(viewer)).use(viewportPlugin(viewer)).use(commentsPlugin(viewer));
+    await kernel.boot();
+    await kernel.exec("loader.open", xlsxBytes());
+    const point = { page: 1, x: 50, y: 25, scrollX: 0, scrollY: 0 };
+
+    const found = await kernel.exec("comments.ofCell", point);
+    expect(found?.comments.map((c) => c.id)).toEqual([5, 6]);
+    expect(found).toMatchObject({ x: 40, y: 20, w: 60, h: 20 });
+    expect(await kernel.exec("comments.at", point)).toEqual([5, 6]);
+    expect(await kernel.exec("comments.ofCell", { ...point, x: 150 })).toBeNull();
+    expect(wasm.asked).toBe(3);
+    expect(await kernel.exec("comments.ofCell", { ...point, page: 0 })).toBeNull();
+    expect(wasm.asked).toBe(3);
+  });
+
   it("comments.focus sets focused and emits 'comments:changed' with the focused id", async () => {
     const { kernel } = await bootKernel(2, COMMENTS, RECTS);
     await kernel.exec("loader.open", docxBytes());

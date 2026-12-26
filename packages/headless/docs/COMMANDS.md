@@ -13,7 +13,8 @@ Plugins never reach each other by import — only through these two channels:
 handler may be a sync or async function — `exec` awaits it either way. Every command that
 **reads** from the core `Viewer` now `await`s a `Promise`-returning Viewer method
 (`pageCount()`, `pageSize()`, `cellAt()`, `sheetInfo()`, `gridExtent()`, `gridCellAt()`,
-`linkRects()`, `linkAt()`, `bookmarkPosition()`, `comments()`, `commentRects()`, `searchPage()`).
+`linkRects()`, `linkAt()`, `bookmarkPosition()`, `comments()`, `commentRects()`,
+`gridCommentAt()`, `searchPage()`).
 These are **worker-ready seams**: in-process they resolve immediately; a worker RPC
 transport slots UNDER the seam, leaving every command shape and every consumer
 call site unchanged. **Consumers must already `await kernel.exec(...)`** — there is no
@@ -87,11 +88,12 @@ same ones.
 |---|---|---|
 | `links.linkAt` | `(q: LinkQuery) => Promise<LinkDecision>` | `{ kind:"url"; href } \| { kind:"anchor"; name; page; y; x?; sheet? } \| null`. The place is resolved internally; `sheet` is there for cells of a workbook. `page` is a page, or with `scrollX` and `scrollY` in the query the sheet whose grid shows. A refused address is `null`. |
 
-### `comments.*` — Word comment model + highlight↔card (empty for non-Word)
+### `comments.*` — comment model + highlight↔card (Word, and the notes and threads of a workbook; empty for a deck)
 | Command | Signature | Notes |
 |---|---|---|
-| `comments.list` | `() => Comment[]` | Built on `loadComplete`. |
-| `comments.at` | `(q: CommentAtQuery) => Promise<number[]>` | Async; comment ids whose rects cover (x,y). |
+| `comments.list` | `() => Comment[]` | Built on `loadComplete`. One of a workbook has a `cell` (`{ sheet, ref }`), and an answer in a thread has the id of the comment it `answers`. |
+| `comments.at` | `(q: CommentAtQuery) => Promise<number[]>` | Async; comment ids whose rects cover (x,y). With `scrollX` and `scrollY` in the query, `page` is the sheet whose grid shows, and the ids are those of the cell there. |
+| `comments.ofCell` | `(q: CommentAtQuery) => Promise<CommentsOfCell \| null>` | Async; the comments of the cell under a point of the grid, and where that cell is in its view. |
 | `comments.focused` | `() => number \| null` | Focused id. |
 | `comments.focus` | `(id: number) => void` | Focus; emits `comments:changed`. |
 

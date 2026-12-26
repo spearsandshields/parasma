@@ -43,6 +43,7 @@ pub(crate) mod links;
 mod look;
 pub(crate) mod merges;
 pub(crate) mod model;
+pub(crate) mod notes;
 pub(crate) mod objects;
 pub(crate) mod pane;
 mod pivot;
@@ -356,6 +357,7 @@ impl SmlRenderer {
             let styles = table_styles::TableStyles::read(wb.styles(), &formats.dxfs, &color_ctx);
             table::read_tables(pkg, &book, styles, &mut indexes);
             CellLinks::read_targets(pkg, &book, &mut indexes);
+            notes::Notes::read(pkg, &book, &mut indexes, &|string| formats.run_fonts.read(string), MAX_REPEATED_BYTES);
         }
         let names: Vec<_> = indexes.iter().map(|index| index.name.clone()).collect();
         for (place, index) in indexes.iter_mut().enumerate() {

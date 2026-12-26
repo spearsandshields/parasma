@@ -82,7 +82,7 @@ export type GridViewer = Pick<Viewer, "gridExtent" | "gridCellAt" | "gridPaneInf
  * @public The Viewer surface {@link commentsPlugin} needs: the comment model
  * read + the per-page comment-rect hit-test.
  */
-export type CommentsViewer = Pick<Viewer, "comments" | "commentRects">;
+export type CommentsViewer = Pick<Viewer, "comments" | "commentRects" | "gridCommentAt">;
 
 /**
  * @public The Viewer surface {@link searchPlugin} needs: the SML/WML iteration

@@ -39,8 +39,9 @@ function Preview({ file }: { file: File }) {
 load another document. `page` and `zoom` push down to the viewer, and the
 viewer's own changes come back through `onPageChange` and `onZoomChange`.
 Other callbacks: `onReady`, `onError`, `onTruncated`, `onLinkActivate`,
-`onCellSelect`, `onCommentFocus`. `children` render beside the viewer, inside
-its root. A `ref` receives the full hook result.
+`onCellSelect`, `onCommentFocus`, and `onCommentHover` for the notes and threads
+of the cell under the pointer. `children` render beside the viewer, inside its
+root. A `ref` receives the full hook result.
 
 `options` (theme, worker, fonts, search, …) is read when the viewer starts.
 To change it, remount the component with a new `key`.

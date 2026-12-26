@@ -57,6 +57,8 @@ export const ParasmaViewer = defineComponent({
     cellSelect: (_c: unknown) => true,
     /** In-document comment-highlight click (`@comment-focus`). */
     commentFocus: (_id: number) => true,
+    /** The pointer is over a cell with comments (`@comment-hover`); null once it left. */
+    commentHover: (_at: unknown) => true,
     "update:page": (_n: number) => true,
     "update:zoom": (_z: number) => true,
   },
@@ -96,6 +98,7 @@ export const ParasmaViewer = defineComponent({
       h.on("linkActivate", (e) => emit("linkActivate", e));
       h.on("cellSelect", (c) => emit("cellSelect", c));
       h.on("commentFocus", (id) => emit("commentFocus", id));
+      h.on("commentHover", (at) => emit("commentHover", at));
     });
 
     // v-model bridges — echo engine state up; push prop changes down (guarded

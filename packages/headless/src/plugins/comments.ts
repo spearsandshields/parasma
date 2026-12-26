@@ -1,10 +1,11 @@
 /**
- * plugin-comments — the Word COMMENT MODEL + highlight↔card linking.
+ * plugin-comments — the COMMENT MODEL (of a Word document, or of the cells of a workbook,
+ * whose notes and threads are comments with a `cell`) + highlight↔card linking.
  *
  * DISPLAY-ONLY + PRESENT-ONLY: comments
  * are read-only display + navigate — NO editing/replying (app/future). This
  * plugin OWNS the comment LIST (viewer.comments()) + the focused-comment id + the
- * highlight HIT-TEST decision (comments.at). Like plugin-sheets / plugin-viewport
+ * HIT-TEST decisions (comments.at, comments.ofCell). Like plugin-sheets / plugin-viewport
  * it is NOT one of the two XState machines: no async cancellable
  * lifecycle, so it is a lightweight `@xstate/store` slice.
  *
@@ -18,10 +19,9 @@
  * BUILD timing: `viewer.comments()` positions (page/anchorY) only exist
  * POST-LAYOUT (the comment range-start lines must be laid out). The ONLY event
  * that guarantees that is the bridged `loadComplete` — the same seam plugin-sheets
- * uses. No documentKind gate is needed: `viewer.comments()` returns `[]` for the
- * docx-only wasm build that lacks comments, for non-word documents, and for a
- * comment-free word doc (core contract), so present-only falls out of the empty
- * event naturally.
+ * uses. No documentKind gate is needed: `viewer.comments()` returns `[]` for a deck
+ * and for a document without comments (core contract), so present-only falls out of
+ * the empty event naturally.
  *
  * A doc switch (loader status → idle/planning/loading) resets the slice to empty
  * then re-emits so a stale card strip
@@ -56,6 +56,7 @@ declare module "../commands" {
     "comments.list": () => Comment[];
     "comments.focused": () => number | null;
     "comments.at": (q: CommentAtQuery) => Promise<number[]>;
+    "comments.ofCell": (q: CommentAtQuery) => Promise<CommentsOfCell | null>;
     "comments.focus": (id: number) => void;
   }
 }
@@ -70,12 +71,12 @@ declare module "../commands" {
 declare module "../bus" {
   interface BusEventMap {
     /**
-     * Comment model changed (plugin-comments). Carries the current Word
-     * comment list (display-only) + the focused comment id. Emitted on build
+     * Comment model changed (plugin-comments). Carries the current comment list
+     * (display-only) + the focused comment id. Emitted on build
      * (loadComplete for a comment-bearing doc), on a doc-switch reset (empty array),
      * and on every `comments.focus`. Sticky ("latest") so a late-attached panel
      * renderer catches the current set. `comments` is empty when the active document
-     * is not a Word doc, has zero comments, or a doc switch reset just fired — the
+     * is a deck, has zero comments, or a doc switch reset just fired — the
      * consumer's present-only N=0 hide falls out of the empty event. The Comment
      * shape is inlined to keep bus typing free of a @parasma/core import.
      */
@@ -89,6 +90,8 @@ declare module "../bus" {
         page: number;
         anchorY: number;
         color: string;
+        cell?: { sheet: number; ref: string };
+        answers?: number;
       }[];
       focused: number | null;
     };
@@ -103,11 +106,23 @@ export interface CommentAtQuery {
   x: number;
   /** Y in layout px within the page. */
   y: number;
+  /** For a point of the view of a sheet's grid: how far that is scrolled. `page` is the sheet. */
+  scrollX?: number;
+  scrollY?: number;
+}
+
+/** The comments at a cell, and where that cell is in the view of the grid. */
+export interface CommentsOfCell {
+  comments: Comment[];
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 /** The comments plugin's store-slice state: comment list + focused id. */
 export interface CommentsState extends Record<string, unknown> {
-  /** The current document's comments (empty for non-word / comment-free / pre-build). */
+  /** The current document's comments (empty for a deck / comment-free / pre-build). */
   comments: Comment[];
   /** The focused comment id, or null. */
   focused: number | null;
@@ -144,6 +159,18 @@ export function commentsPlugin(viewer: CommentsViewer): Plugin {
 
   const state = (): CommentsState => store.get();
 
+  /** Only a sheet that has comments asks the engine, for this is called as the pointer moves. */
+  const ofCell = async ({ page, x, y, scrollX, scrollY }: CommentAtQuery): Promise<CommentsOfCell | null> => {
+    const all = state().comments;
+    if (scrollX === undefined || scrollY === undefined || !all.some((c) => c.cell?.sheet === page)) return null;
+    const at = await viewer.gridCommentAt(page, x, y, scrollX, scrollY);
+    if (!at) return null;
+    const { ids, ...box } = at;
+    const here = new Set(ids);
+    const comments = all.filter((c) => here.has(c.id));
+    return comments.length > 0 ? { comments, ...box } : null;
+  };
+
   const emitChanged = (ctx: KernelContext): void => {
     const s = state();
     ctx.bus.emit("comments:changed", { comments: s.comments, focused: s.focused });
@@ -156,9 +183,8 @@ export function commentsPlugin(viewer: CommentsViewer): Plugin {
     initialize(ctx: KernelContext) {
       unsubs.push(
         // BUILD on loadComplete (the only post-layout seam — comment positions
-        // exist only after layout). No kind gate: viewer.comments() is [] for
-        // non-word / comment-free / docx-only build, so present-only (the empty
-        // event) falls out naturally.
+        // exist only after layout). No kind gate: viewer.comments() is [] where
+        // there are none, so present-only (the empty event) falls out naturally.
         ctx.bus.subscribe("loadComplete", () => {
           // viewer.comments() is a worker-ready async seam; the bus
           // handler can't be async, so await inside a void IIFE (fire-and-forget,
@@ -187,13 +213,17 @@ export function commentsPlugin(viewer: CommentsViewer): Plugin {
 
         // The highlight HIT-TEST (the model move of the inline hitRects + id-flatten
         // from the page interaction wiring). Returns the distinct comment ids whose
-        // commentRects cover (x,y). [] on non-word (commentRects []), miss, or empty.
+        // commentRects cover (x,y), or those of the cell at a point of a sheet's grid.
+        // [] on a page of any other document (commentRects []), miss, or empty.
         ctx.commands.register("comments.at", async (q: CommentAtQuery): Promise<number[]> => {
           const { page, x, y } = q;
+          if (q.scrollX !== undefined) return (await ofCell(q))?.comments.map((c) => c.id) ?? [];
           // commentRects is a worker-ready async seam — awaited internally.
           const hits = (await viewer.commentRects(page)).filter((r) => contains(r, x, y));
           return [...new Set(hits.flatMap((h) => h.ids))];
         }),
+
+        ctx.commands.register("comments.ofCell", ofCell),
 
         // Focus a comment id (the consumer's click applier dispatches this after a
         // comments.at hit). Emits 'comments:changed' so the card renderer can reflect

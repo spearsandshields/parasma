@@ -36,6 +36,7 @@ import type {
   BookmarkPosition,
   Comment,
   CommentRect,
+  CellComments,
   SearchMatch,
   SearchOpts,
   Rect,
@@ -198,6 +199,7 @@ export interface EngineFacade {
   bookmarkPosition(name: string): BookmarkPosition | null | Promise<BookmarkPosition | null>;
   comments(): Comment[] | Promise<Comment[]>;
   commentRects(idx: number): CommentRect[] | Promise<CommentRect[]>;
+  gridCommentAt(sheet: number, x: number, y: number, scrollX: number, scrollY: number): CellComments | null | Promise<CellComments | null>;
   searchPage(idx: number, query: string, opts: SearchOpts, rowStart?: number, rowEnd?: number): SearchMatch[] | Promise<SearchMatch[]>;
   resolveSearchRect(sheet: number, cellRef: string): SearchRectResolved | null | Promise<SearchRectResolved | null>;
   // ── The unified selection verb set (ONE spelling per concept; the
@@ -377,6 +379,11 @@ export class InProcessEngine implements EngineFacade, LocalPaintEngine {
   }
   comments(): Comment[] {
     return this.#wasm.comments() as Comment[];
+  }
+  gridCommentAt(...at: [sheet: number, x: number, y: number, scrollX: number, scrollY: number]): CellComments | null {
+    const fn = this.#w().gridCommentAt;
+    if (typeof fn !== "function") return null; // stale build
+    return (fn.apply(this.#wasm, at) as CellComments | null) ?? null;
   }
   commentRects(idx: number): CommentRect[] {
     const fn = this.#w().commentRects;
@@ -614,6 +621,9 @@ export class RemoteEngine implements EngineFacade {
   }
   async comments(): Promise<Comment[]> {
     return ((await this.#t.request("comments", [])) as Comment[]) ?? [];
+  }
+  async gridCommentAt(...at: [sheet: number, x: number, y: number, scrollX: number, scrollY: number]): Promise<CellComments | null> {
+    return this.#tryReq<CellComments | null>("gridCommentAt", at, null); // null from a stale worker
   }
   async commentRects(idx: number): Promise<CommentRect[]> {
     return ((await this.#t.request("commentRects", [idx])) as CommentRect[]) ?? [];

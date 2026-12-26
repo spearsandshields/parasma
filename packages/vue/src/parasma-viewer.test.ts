@@ -76,6 +76,7 @@ describe("<ParasmaViewer>", () => {
           options: {},
           onCellSelect: (c: unknown) => seen.push(["cell", c]),
           onCommentFocus: (id: number) => seen.push(["comment", id]),
+          onCommentHover: (at: unknown) => seen.push(["hover", at]),
         }),
     });
     app.mount(host);
@@ -96,11 +97,13 @@ describe("<ParasmaViewer>", () => {
     // Handle events forward as component emits (template `@cell-select` etc.).
     fake.emit("cellSelect", { ref: "C3", raw: "", display: "7" });
     fake.emit("commentFocus", 12);
+    fake.emit("commentHover", null);
     await flush();
 
     expect(seen).toEqual([
       ["cell", { ref: "C3", raw: "", display: "7" }],
       ["comment", 12],
+      ["hover", null],
     ]);
 
     app.unmount();

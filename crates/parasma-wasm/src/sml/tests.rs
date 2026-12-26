@@ -31,6 +31,7 @@ mod limit_tests;
 mod link_tests;
 mod look_tests;
 mod mark_tests;
+mod note_tests;
 mod object_tests;
 mod ops_golden_tests;
 mod origin_tests;
@@ -483,6 +484,7 @@ fn gutter_dims_widen_with_row_digit_count() {
     // The left (row-number) gutter grows with the digit count of the largest
     // row number on the page; the top (column-letter) gutter is fixed.
     let mk = |max_row: u32| grid::SheetPage {
+        notes: Default::default(),
         sheet_name: "S".into(),
         col_rails: vec![0.0, 10.0],
         row_rails: vec![0.0, 20.0],
@@ -838,6 +840,7 @@ fn sheet_spans_run_length_groups_contiguous_sheets() {
     // pages, then Notes), so consecutive-run grouping must yield exactly three
     // spans with correct firstPage / pageCount.
     let mk = |name: &str| grid::SheetPage {
+        notes: Default::default(),
         sheet_name: name.into(),
         col_rails: vec![0.0],
         row_rails: vec![0.0],

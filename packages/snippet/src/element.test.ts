@@ -480,6 +480,7 @@ describe("CustomEvent fan-out", () => {
       linkActivate: "parasma-link-activate",
       cellSelect: "parasma-cell-select",
       commentFocus: "parasma-comment-focus",
+      commentHover: "parasma-comment-hover",
       printProgress: "parasma-print-progress",
     });
 
@@ -504,6 +505,7 @@ describe("CustomEvent fan-out", () => {
       linkActivate: { kind: "url", href: "https://example.com", preventDefault() {} },
       cellSelect: { ref: "B2", raw: "=1+1", display: "2" },
       commentFocus: 3,
+      commentHover: { comments: [], left: 0, top: 0, width: 0, height: 0 },
       printProgress: { done: 1, total: 3 },
     };
     for (const [ev, domName] of Object.entries(SNIPPET_DOM_EVENTS)) {

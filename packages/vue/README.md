@@ -110,8 +110,11 @@ Error taxonomy (three classes, three surfaces):
   `p.focusedCommentId` render the panel; `@comment-focus` (or
   `handle.on("commentFocus")`) is the doc→panel click pulse (an event —
   re-clicking the same comment fires again); card click →
-  `p.commands.scrollToAnchorPos(page, anchorY)`; `scrollToGridContent(x, y)`
-  is the grid-mode sibling; `@cell-select` mirrors `p.cell` as an event.
+  `p.commands.goToComment(comment)`. The comments of a workbook are the notes
+  and threads of its cells: each has a `cell` (`{ sheet, ref }`), and
+  `@comment-hover` tells which ones are under the pointer. For other places
+  there are `p.commands.scrollToAnchorPos(page, y)` and, for the grid,
+  `scrollToGridContent(x, y)`; `@cell-select` mirrors `p.cell` as an event.
 
 ## SSR
 

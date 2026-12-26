@@ -9,6 +9,7 @@ import type {
   ContextMenuSeam,
 } from "@parasma/headless";
 import type {
+  Comment,
   Viewer,
   DocumentInfo,
   DocumentKind,
@@ -247,6 +248,13 @@ export interface SnippetEventMap {
    */
   commentFocus: [number];
   /**
+   * The pointer is over a cell with comments (a workbook's notes and threads), or a finger has
+   * touched one; `null` when it has left, and when the sheet has moved. For a consumer with a
+   * box of their own: the viewer shows one with its chrome. A tap selects the cell as well, so
+   * a consumer who opens a menu on `cellSelect` gets both. STABLE.
+   */
+  commentHover: [CellHover | null];
+  /**
    * Print-preparation progress: `done` of `total` pages rasterized (exact —
    * the pipeline is sequential over a known page count; `{0, total}` fires at
    * start). Drives a determinate progress bar; prep runs ~100–300 ms/page, so
@@ -256,6 +264,15 @@ export interface SnippetEventMap {
 }
 
 export type SnippetEvent = keyof SnippetEventMap;
+
+/** The comments of a cell, and where that is in the window: CSS px as in a `DOMRect`. */
+export interface CellHover {
+  comments: Comment[];
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
 
 /**
  * The chrome-free viewer state. Everything a headless consumer can
@@ -358,6 +375,10 @@ export interface DomBinding {
   onCellSelect(cb: (cell: FormulaCell | null) => void): () => void;
   /** Subscribe to comment focus (a comment click) — the comments-panel feed. */
   onCommentFocus(cb: (id: number) => void): () => void;
+  /** Subscribe to the comments of the cell under the pointer. */
+  onCommentHover(cb: (at: CellHover | null) => void): () => void;
+  /** Bring what a comment is about into view: the line of a text, or the cell, which is selected. */
+  goToComment(comment: Pick<Comment, "page" | "anchorY" | "cell">): void;
   /** Capture the current scroll anchor (topmost page + in-page fraction). */
   captureScrollAnchor(): { page: number; frac: number } | null;
   /** Restore a captured scroll anchor. */
@@ -532,6 +553,9 @@ export interface HeadlessViewerHandle {
   scrollToGridContent(contentX: number, contentY: number): void;
   /** Smooth-scroll a page-space anchor into view (paged modes). STABLE. */
   scrollToAnchorPos(page: number, y: number, x?: number): void;
+  /** Bring what a comment of `comments:changed` is about into view: its line in a text, or
+   *  its cell, which is selected. STABLE. */
+  goToComment(comment: Pick<Comment, "page" | "anchorY" | "cell">): void;
   /**
    * Print the document (word/pptx; spreadsheets reject — print ranges are
    * deferred). Rasterizes pages sequentially (one live canvas — the memory

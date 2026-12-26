@@ -60,6 +60,7 @@ function makeFakeHandle() {
     selectSheet: (i: number) => calls.push(`selectSheet:${i}`),
     scrollToGridContent: (x: number, y: number) => calls.push(`scrollToGridContent:${x},${y}`),
     scrollToAnchorPos: (pg: number, y: number) => calls.push(`scrollToAnchorPos:${pg},${y}`),
+    goToComment: (c: { cell?: { ref: string } }) => calls.push(`goToComment:${c.cell?.ref}`),
     load: vi.fn(
       () =>
         new Promise<void>((res, rej) => {
@@ -309,6 +310,7 @@ describe("useParasma", () => {
     p.commands.goToPage(3);
     p.commands.scrollToGridContent(120, 4500);
     p.commands.scrollToAnchorPos(2, 300);
+    p.commands.goToComment({ page: 0, anchorY: 0, cell: { sheet: 1, ref: "B2" } });
     p.applyViewState({ sheet: 2, zoom: 2, page: 5, gridMode: "pages" });
     expect(fake.calls).toEqual(
       expect.arrayContaining([
@@ -316,6 +318,7 @@ describe("useParasma", () => {
         "goToPage:3",
         "scrollToGridContent:120,4500",
         "scrollToAnchorPos:2,300",
+        "goToComment:B2",
         "exec:grid.setMode",
         "selectSheet:2",
         "zoom.set:2",

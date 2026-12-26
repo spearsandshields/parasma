@@ -17,10 +17,10 @@
  * extent (native-scrollbar trick), and the rAF-coalesced scroll/ResizeObserver.
  */
 
-import type { Kernel, LinkDecision, LinkQuery } from "@parasma/headless";
+import type { CommentsOfCell, Kernel, LinkDecision, LinkQuery } from "@parasma/headless";
 import type { SheetPlace, Viewer } from "@parasma/core";
 import { createHoverThrottle } from "../hover-throttle";
-import { followsLink } from "../link-click";
+import { followsLink, isStill } from "../link-click";
 import type { RootScope } from "../root-scope";
 import { snapLenToDevice } from "./device-pixels";
 
@@ -45,6 +45,9 @@ export interface DomGridAdapterOptions {
   viewerEl: HTMLElement;
   /** Single selection source: a grid cell was selected (or null = cleared). */
   onCellSelect?: (cell: GridCell | null) => void;
+  /** The comments of the cell that the pointer is over, or that a finger has touched, and
+   *  where it is in `gridviewEl`, CSS px. `null` when it has left or the sheet has moved. */
+  onComments?: (at: CommentsOfCell | null) => void;
   /** A click: what the link there leads to, which is for the caller to follow. */
   onLink?: (link: LinkDecision) => void;
 }
@@ -59,6 +62,12 @@ export class DomGridAdapter {
   private readonly viewerEl: HTMLElement;
   private readonly onCellSelect?: (cell: GridCell | null) => void;
   private readonly onLink?: (link: LinkDecision) => void;
+  private readonly onComments?: (at: CommentsOfCell | null) => void;
+  /** The number of the last question for comments, so that a late answer is not told. */
+  private asked = 0;
+  /** Whether the comments that {@link onComments} was last told of can still be shown: the
+   *  pointer that has left the canvas can have gone over to them. */
+  private hasComments = false;
 
   /** The current mode (mirrored off 'grid:mode-changed'). */
   private mode: "grid" | "pages" = "pages";
@@ -96,7 +105,10 @@ export class DomGridAdapter {
   private downAt: MouseEvent | null = null;
   /** The cursor over the grid. The point is asked for as the sheet is scrolled then. */
   private readonly hover = createHoverThrottle(
-    (_sheet, cx, cy) => this.kernel.exec("cursor.resolve", this.pointQuery(cx, cy)),
+    (_sheet, cx, cy) => {
+      void this.askComments(cx, cy);
+      return this.kernel.exec("cursor.resolve", this.pointQuery(cx, cy));
+    },
     requestAnimationFrame,
     cancelAnimationFrame,
   );
@@ -124,7 +136,10 @@ export class DomGridAdapter {
   /** Teardown captures: observer + bus/paint unsubs + the scroll listener. */
   private readonly resizeObserver: ResizeObserver;
   private readonly unsubs: Array<() => void> = [];
-  private readonly onScroll = (): void => this.scheduleRepaint();
+  private readonly onScroll = (): void => {
+    this.tellComments(null);
+    this.scheduleRepaint();
+  };
 
   /**
    * Active selection as the ABSOLUTE grid-content rect (logical px incl. the
@@ -239,6 +254,7 @@ export class DomGridAdapter {
    * scroll corner, so the transform carries the scale alone, no scroll term.
    */
   private applyGestureScale(): void {
+    this.tellComments(null);
     const rel = this.zoom / this.gestureBaseScale;
     const a = this.pendingZoomAnchor;
     const cx = a ? a.cx : this.gridviewEl.clientWidth / 2;
@@ -261,6 +277,7 @@ export class DomGridAdapter {
     this.viewerEl = opts.viewerEl;
     this.onCellSelect = opts.onCellSelect;
     this.onLink = opts.onLink;
+    this.onComments = opts.onComments;
 
     this.gridviewEl.addEventListener("scroll", this.onScroll, {
       passive: true,
@@ -285,7 +302,10 @@ export class DomGridAdapter {
         // "grid": spacer and canvas stack in one cell (see .ps-grid-canvas).
         this.gridviewEl.style.display = showGrid ? "grid" : "none";
         this.viewerEl.style.display = showGrid ? "none" : "";
-        if (!showGrid) this.clearSelection();
+        if (!showGrid) {
+          this.tellComments(null);
+          this.clearSelection();
+        }
       }),
       this.kernel.bus.subscribe("sheets:changed", ({ sheets }) => {
         this.chartSheets = new Set(sheets.flatMap(({ kind }, i) => (kind === "chart" ? [i] : [])));
@@ -395,7 +415,35 @@ export class DomGridAdapter {
     this.gridCanvasEl.addEventListener("pointerup", this.onCanvasEnd);
     this.gridCanvasEl.addEventListener("pointercancel", this.onCanvasEnd);
     this.gridCanvasEl.addEventListener("click", this.onCanvasClick);
+    this.gridCanvasEl.addEventListener("pointerleave", this.onCanvasLeave);
   }
+
+  /** Tell of the comments of the cell at a point of the canvas. In a sheet that is being
+   *  zoomed no cell stays where it is. */
+  private async askComments(cx: number, cy: number): Promise<void> {
+    if (!this.onComments || this.gestureBaseScale !== 0) return;
+    const asked = ++this.asked;
+    const at = await this.kernel.exec("comments.ofCell", this.pointQuery(cx, cy));
+    if (asked !== this.asked) return; // the pointer or the sheet has moved on
+    const z = this.zoom;
+    this.tellComments(at && { ...at, x: at.x * z, y: at.y * z, w: at.w * z, h: at.h * z });
+  }
+
+  private tellComments(at: CommentsOfCell | null): void {
+    this.asked++;
+    if (this.destroyed || (!at && !this.hasComments)) return;
+    this.hasComments = at !== null;
+    this.onComments?.(at);
+  }
+
+  /** A finger that is lifted leaves the canvas too, and what it has touched stays. */
+  private readonly onCanvasLeave = (ev: PointerEvent): void => {
+    if (ev.pointerType === "touch") return;
+    const { hasComments } = this;
+    this.tellComments(null);
+    // They hear it once more when the sheet moves.
+    this.hasComments = hasComments;
+  };
 
   /** pointer-down: anchor a cell range (or shift-extend / header select). */
   private readonly onCanvasDown = (ev: PointerEvent): void => {
@@ -416,6 +464,7 @@ export class DomGridAdapter {
       }
       void this.kernel.exec("selection.begin", q);
     }
+    if (ev.pointerType === "touch") void this.askComments(cx, cy);
     // Formula-bar readout for the clicked cell (independent of the range).
     void this.cellAt(cx, cy).then((cell) => this.onCellSelect?.(cell));
   };
@@ -426,6 +475,7 @@ export class DomGridAdapter {
     const cx = ev.clientX - r.left;
     const cy = ev.clientY - r.top;
     if (this.cellDragging && this.toolMode === "select") {
+      if (!isStill(this.downAt, ev)) this.tellComments(null);
       void this.kernel.exec("selection.drag", this.cellQuery(cx, cy));
       return;
     }
@@ -539,6 +589,7 @@ export class DomGridAdapter {
    * keeping its currentScale).
    */
   clear(): void {
+    this.tellComments(null);
     this.selection = null;
     this.cellDragging = false;
     this.onCellSelect?.(null);
@@ -760,6 +811,7 @@ export class DomGridAdapter {
    * content point.
    */
   private async setup(sheet: number): Promise<void> {
+    this.tellComments(null);
     this.sheet = sheet;
     this.settingUp++;
     try {
@@ -876,6 +928,7 @@ export class DomGridAdapter {
     this.gridCanvasEl.removeEventListener("pointerup", this.onCanvasEnd);
     this.gridCanvasEl.removeEventListener("pointercancel", this.onCanvasEnd);
     this.gridCanvasEl.removeEventListener("click", this.onCanvasClick);
+    this.gridCanvasEl.removeEventListener("pointerleave", this.onCanvasLeave);
     this.hover.cancel();
     // The 200ms zoom-anchor debounce (clear() drops it too).
     this.scope.win.clearTimeout(this.zoomAnchorTimer);

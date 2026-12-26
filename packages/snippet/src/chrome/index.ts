@@ -40,6 +40,7 @@ export { createExplorer, type CreateExplorerDeps, type ExplorerHandle } from "./
 export { createSheetTabs, type SheetTabsDeps, type SheetTabsHandle } from "./sheet-tabs";
 // FormulaCell's actual HOME is formula-bar.ts — ../types itself imports it from here.
 export { createFormulaBar, type FormulaBarHandle, type FormulaCell } from "./formula-bar";
+export { createCommentBox, type CommentBoxDeps, type CommentBoxHandle } from "./comment-box";
 export { createCommentsPanel, type CommentsPanelDeps, type CommentsPanelHandle } from "./comments-panel";
 export { icon, type IconName } from "./icons";
 export { installSlots, type InstallSlotsDeps, type InstalledSlots } from "../slots";

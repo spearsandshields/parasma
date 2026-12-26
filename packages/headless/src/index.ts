@@ -68,7 +68,7 @@ export { gridPlugin } from "./plugins/grid";
 export type { GridState, GridMode, GridCellQuery } from "./plugins/grid";
 
 export { commentsPlugin } from "./plugins/comments";
-export type { CommentsState, CommentAtQuery } from "./plugins/comments";
+export type { CommentsState, CommentAtQuery, CommentsOfCell } from "./plugins/comments";
 
 export { searchPlugin } from "./plugins/search";
 export type {

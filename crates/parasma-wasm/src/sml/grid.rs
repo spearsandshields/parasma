@@ -21,6 +21,7 @@ use crate::cull::Rect;
 use super::blank::{format_at, written, Blank, Blanks, Place};
 use super::chart_sheet::ChartPage;
 use super::filter::Filters;
+use super::notes::Notes;
 use super::format::{CellFormat, CellFormats};
 use super::heights::RowHeights;
 use super::look::Looks;
@@ -130,6 +131,8 @@ pub(crate) struct SheetPage {
     pub(crate) rules: Rc<Rules>,
     /// Its filters, whose buttons the painter draws. Paper has none.
     pub(crate) filters: Rc<Filters>,
+    /// Its notes, whose marks the painter draws. Paper has none.
+    pub(crate) notes: Rc<Notes>,
     pub(crate) view: ViewFlags,
     /// Total content width / height used on this page (px).
     pub(crate) content_w: f64,
@@ -386,6 +389,7 @@ impl SheetPlan {
             tables: self.tables.clone(),
             rules: self.rules.clone(),
             filters: Default::default(),
+            notes: Default::default(),
             view: self.view,
             content_w: band.content_w,
             content_h: pp.content_h,

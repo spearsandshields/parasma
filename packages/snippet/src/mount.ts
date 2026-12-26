@@ -24,6 +24,7 @@ import { createToolbar } from "./chrome/toolbar";
 import { createFormulaBar } from "./chrome/formula-bar";
 import { createSheetTabs } from "./chrome/sheet-tabs";
 import { createCommentsPanel } from "./chrome/comments-panel";
+import { createCommentBox } from "./chrome/comment-box";
 import { createSearchBox } from "./chrome/search-box";
 import { createExplorer, type ExplorerHandle } from "./chrome/explorer";
 import { icon } from "./chrome/icons";
@@ -131,7 +132,7 @@ export async function mountViewer(
   // ── Comments panel + search box ─────────────────────────────────────────────
   const commentsPanel = createCommentsPanel({
     kernel,
-    scrollToAnchor: (page, y) => dom.scrollToAnchorPos(page, y),
+    reveal: (comment) => dom.goToComment(comment),
   });
   const searchBox = createSearchBox({
     kernel,
@@ -210,6 +211,7 @@ export async function mountViewer(
   dom.workspace.append(sheetTabs.root);
   root.append(devShell.root);
   stage.append(commentsPanel.root, searchBox.root);
+  const commentBox = createCommentBox({ scope, stage });
 
   // ── Chrome bus subscriptions (the CHROME half — core subs already ran) ───────
   const chromeUnsubs: Array<() => void> = [];
@@ -313,6 +315,7 @@ export async function mountViewer(
   // ── Chrome cell/comment feeds (fan-out from the core hit-test) ───────────────
   chromeUnsubs.push(dom.onCellSelect((cell) => formulaBar.show(cell)));
   chromeUnsubs.push(dom.onCommentFocus((id) => commentsPanel.focusCard(id)));
+  chromeUnsubs.push(dom.onCommentHover((at) => commentBox.show(at)));
 
   // ── Chrome doc-switch clearing (loads + warm unload) ─────────────────────────
   function clearChromeForLoad(): void {
@@ -488,6 +491,7 @@ export async function mountViewer(
         () => toolbar.destroy(),
         () => sheetTabs.destroy(),
         () => commentsPanel.destroy(),
+        () => commentBox.destroy(),
         () => searchBox.destroy(),
         () => explorer?.destroy(),
         () => devShell.destroy(),

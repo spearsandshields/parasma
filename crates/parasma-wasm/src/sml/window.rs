@@ -230,6 +230,7 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
         tables: index.tables.clone(),
         rules: index.rules.clone(),
         filters: index.filters.clone(),
+        notes: index.notes.clone(),
         view: index.view,
         content_h: geom.content_h,
         first_col: min_col,

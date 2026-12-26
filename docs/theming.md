@@ -36,6 +36,11 @@ Chrome renders in light DOM; every element carries a `.ps-*` class
 Ordinary selectors reach everything. Names are contract: renames are breaking
 changes.
 
+A comment is a `.ps-card`, in the comments drawer (`.ps-comments`) as well as in
+the box beside a cell of a spreadsheet (`.ps-comment-box`). `.ps-card-cell` in it
+is the reference of its cell. The card of an answer in a thread has the attribute
+`data-answer`, and the one that was chosen last `data-focused`.
+
 ## 3. Stylesheet ownership
 
 `styles: "auto"` (default): adopted at create time into the mounting root

@@ -92,6 +92,7 @@ function makeEmitter() {
     linkActivate: new Set(),
     cellSelect: new Set(),
     commentFocus: new Set(),
+    commentHover: new Set(),
     printProgress: new Set(),
   };
   function emit(event: SnippetEvent, ...args: unknown[]): void {

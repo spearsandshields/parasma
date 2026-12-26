@@ -128,6 +128,7 @@ export const SNIPPET_DOM_EVENTS = {
   linkActivate: "parasma-link-activate",
   cellSelect: "parasma-cell-select",
   commentFocus: "parasma-comment-focus",
+  commentHover: "parasma-comment-hover",
   printProgress: "parasma-print-progress",
 } as const satisfies Record<SnippetEvent, string>;
 

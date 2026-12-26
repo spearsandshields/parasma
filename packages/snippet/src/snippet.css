@@ -789,13 +789,21 @@
   flex-direction: column;
   transform: translateX(100%);
   opacity: 0;
-  transition: transform 0.24s cubic-bezier(0.2, 0.7, 0.2, 1), opacity 0.24s ease;
+  /* Hidden once it is closed, so that Tab does not go through its cards. */
+  visibility: hidden;
+  transition: transform 0.24s cubic-bezier(0.2, 0.7, 0.2, 1), opacity 0.24s ease, visibility 0.24s;
   z-index: 8;
   box-shadow: var(--ps-shadow);
 }
 .ps-comments[data-open="1"] {
   transform: translateX(0);
   opacity: 1;
+  visibility: visible;
+}
+/* A sheet stands beside the drawer where there is room, so that the cells which that goes to
+ * are not under it. */
+.ps-stage:has(> .ps-comments[data-open="1"]) .ps-gridview {
+  margin-right: clamp(0px, 100% - 400px, 320px);
 }
 .ps-comments-head {
   display: flex;
@@ -829,7 +837,11 @@
 .ps-card:hover {
   border-color: var(--ps-hairline-strong);
 }
-.ps-card[data-focused="1"] {
+.ps-card:focus-visible {
+  outline: 2px solid var(--ps-accent);
+  outline-offset: 1px;
+}
+.ps-card[data-focused] {
   border-color: var(--ps-accent);
   background: var(--ps-accent-soft);
 }
@@ -857,6 +869,38 @@
   line-height: 1.45;
   color: var(--ps-text-muted);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ps-card-cell {
+  font-family: var(--ps-font-mono);
+  font-size: 10px;
+  color: var(--ps-text-muted);
+}
+.ps-card[data-answer] {
+  margin-left: var(--ps-s3);
+}
+
+/* The comments of the cell under the pointer: the same cards, one below the other. It lies
+ * over the drawer, which on a narrow window has no room beside it. */
+.ps-comment-box {
+  position: absolute;
+  z-index: 9;
+  width: max-content;
+  max-width: min(320px, 80%);
+  max-height: min(260px, 60%);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--ps-panel);
+  border: 1px solid var(--ps-hairline-strong);
+  box-shadow: var(--ps-shadow);
+}
+.ps-comment-box[hidden] {
+  display: none;
+}
+.ps-comment-box .ps-card {
+  cursor: auto;
+  border-width: 0 0 0 3px;
+  background: none;
 }
 
 /* ── Search box (find-bar) ───────────────────────────────────────────────── */

@@ -40,6 +40,7 @@ describe("chrome barrel — side-effect freedom", () => {
   it("(c) exact runtime export surface", async () => {
     const mod = await import("./index");
     expect(Object.keys(mod).sort()).toEqual([
+      "createCommentBox",
       "createCommentsPanel",
       "createExplorer",
       "createFormulaBar",

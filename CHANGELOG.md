@@ -25,6 +25,17 @@ are held stable regardless.
   `bookmarkPosition()` finds such places as well. A stand-in for the viewer that a test
   gives to `linksPlugin` or `cursorPlugin` needs `linkAt()` now. `selection.selectCells`
   selects cells by their numbers.
+- Spreadsheets: the viewer has a new event, `commentHover`. It tells which notes and
+  comments the cell under the pointer has and where that cell is, for an app that shows
+  them in its own way. A tap on the cell gives it as well. The Vue adapter has it as
+  `@comment-hover`, the React adapter as `onCommentHover` and `<parasma-viewer>` as
+  `parasma-comment-hover`. `goToComment()` brings the cell or the line of a comment into
+  view. In `@parasma/core`, `comments()` has the notes and threads of a workbook, each
+  with its `cell`, and an answer with the comment that it `answers`. The command
+  `comments.ofCell` has those of a cell at a point of the grid. An app that makes the
+  comments panel by itself gives `createCommentsPanel` a `reveal` function in place of
+  `scrollToAnchor`. A stand-in for the viewer that a test gives to `commentsPlugin` needs
+  `gridCommentAt()` now.
 
 ### Fixed
 
@@ -372,6 +383,16 @@ are held stable regardless.
   click, and the pointer is no hand over a link that is refused.
 - Documents: a web address with several parts after its `?` opens as it was written. The
   `&` between them reached the browser as `&amp;`.
+- Spreadsheets: notes and comments can be read. A cell that has one has a mark in its
+  upper right corner, red for a note and violet for a thread of comments. A box beside
+  the cell shows who wrote what while the pointer is over the cell, and after a tap; it
+  closes with Escape. The comments panel has all of them with their answers, and a click
+  on one goes to its cell. Nothing told that they are there.
+- The comments panel can be used with the keyboard: Tab goes to a comment and Enter to its
+  place, and Tab goes on from there. A panel that is closed no longer takes part in this.
+  The comment that was chosen last has its frame, which never showed, and a panel with
+  thousands of comments opens at once. A sheet stands beside the open panel and not under
+  it where there is room.
 - Spreadsheets: a picture or chart that the author hid does not show, and one that is
   not to be printed is not on a page. One that lies at a point of the sheet, not at a
   cell, shows. Pictures in a group stand at their places in it; there was one, over

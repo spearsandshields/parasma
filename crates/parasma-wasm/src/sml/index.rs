@@ -63,6 +63,7 @@ use super::grid::{
 };
 use super::filter::Filters;
 use super::merges::{parse_merge_ref, Merges};
+use super::notes::Notes;
 use super::objects::{self, PageObject, SheetObject};
 use super::rules::Rules;
 use super::runs::RunFamilies;
@@ -138,6 +139,8 @@ pub(crate) struct SheetIndex {
     /// The targets of them set by [`CellLinks::read_targets`]: they are in the sheet's
     /// relationships.
     pub(crate) links: CellLinks,
+    /// Set by [`Notes::read`]: they are in parts of their own.
+    pub(crate) notes: Rc<Notes>,
     /// The sheet's FROZEN pane (§18.3.1.66; grid view only). `None` for the
     /// overwhelmingly common pane-less sheet AND for `state="split"` — every
     /// pane consumer is gated on this, so pane-less paths are byte-identical.
@@ -282,6 +285,7 @@ impl SheetIndex {
             rules: Default::default(),
             filters: Default::default(),
             links: Default::default(),
+            notes: Default::default(),
             pane,
             col_widths_degraded,
             used_range_v1,
@@ -307,13 +311,14 @@ impl SheetIndex {
     /// (the scrollbar honors the stamp — extent fidelity, NO trimming), the
     /// scanned content bounds (an understating stamp never cuts content off) and
     /// the merged regions, whose cells past the first need not be written
-    /// (§18.3.1.55: a title over empty columns is one cell).
+    /// (§18.3.1.55: a title over empty columns is one cell), and the cells with notes.
     /// If NOTHING bounds the columns, the empty-sheet default width applies.
     pub(crate) fn effective_range(&self) -> (u32, u32, u32, u32) {
         let (_, _, mut max_row, mut max_col) =
             self.used_range_v1.unwrap_or((1, 1, EMPTY_SHEET_DEFAULT_ROWS, EMPTY_SHEET_DEFAULT_COLS));
         let claimed = [self.stamped_dimension, self.content_bounds].into_iter().flatten().map(|(_, _, row, col)| (row, col));
-        for (row, col) in claimed.chain(self.merges.iter().map(|m| (m.max_row, m.max_col))) {
+        let marked = self.notes.list.iter().map(|note| note.cell);
+        for (row, col) in claimed.chain(self.merges.iter().map(|m| (m.max_row, m.max_col))).chain(marked) {
             (max_row, max_col) = (max_row.max(row), max_col.max(col));
         }
         if max_col == 0 {

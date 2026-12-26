@@ -6,6 +6,7 @@ use std::rc::Rc;
 use ooxml_sml::types::RichString;
 
 use crate::engine::numfmt::{cell_text, MAX_CELL_CHARS};
+use crate::engine::raw_xml::decode_char_refs;
 
 use super::format::CellFont;
 use super::index::attr_val;
@@ -154,4 +155,36 @@ pub(super) fn trim(xml: &mut [u8], tag: usize, end: usize) {
     xml[end + before] = b'>';
     xml.copy_within(foot..foot + close, foot - after);
     xml[foot + close - after..foot + close].fill(b' ');
+}
+
+/// Writes out the characters that the text of the element with the start tag `xml[tag..=end]`
+/// names by their numbers (XML 1.0 §4.1), as in `&#10;`: the parser leaves those out. All stays
+/// in its place, as with [`trim`].
+pub(super) fn write_characters(xml: &mut [u8], tag: usize, end: usize) {
+    let len = xml[end + 1..].iter().position(|&b| b == b'<').unwrap_or(0);
+    let foot = end + 1 + len;
+    let Some(text) = std::str::from_utf8(&xml[end + 1..foot]).ok().filter(|text| text.contains("&#")) else { return };
+    if xml[tag..=end].ends_with(b"/>") {
+        return;
+    }
+    let mut written = String::with_capacity(len);
+    let mut rest = text;
+    while let Some(at) = rest.find("&#") {
+        written.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let whole = rest.find(';').map_or(rest.len(), |semicolon| semicolon + 1);
+        // These two would begin a tag or a name.
+        match &*decode_char_refs(&rest[..whole]) {
+            "<" => written.push_str("&lt;"),
+            "&" => written.push_str("&amp;"),
+            character => written.push_str(character),
+        }
+        rest = &rest[whole..];
+    }
+    written.push_str(rest);
+    // No character is longer than its number.
+    let start = foot - written.len();
+    xml[end..start].fill(b' ');
+    xml[start - 1] = b'>';
+    xml[start..foot].copy_from_slice(written.as_bytes());
 }
