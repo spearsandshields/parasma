@@ -34,8 +34,9 @@ const CELL: (f64, f64) = (61.0, 20.0);
 /// The text of format 0 and of the Normal style has the theme's black. Format 1 has a yellow
 /// fill, 2 the same black as a colour of its own, 3 bold text, 4 a thin red box, 5 text of
 /// 14 points, and 6 a font that says it is not bold. 7 and 8 stand at the left with one and two
-/// steps of an indent, 9 wraps its text from the top, and 10 turns it by a quarter. A rule can
-/// give a cell a yellow fill (0) or a thin red line below it (1). `more` stands after them.
+/// steps of an indent, 9 wraps its text from the top, 10 turns it by a quarter, and 11
+/// wraps it in the middle. A rule can give a cell a yellow fill (0) or a thin red line below it
+/// (1). `more` stands after them.
 fn styles(more: &str) -> String {
     let font = |parts: &str| format!(r#"<font>{parts}<name val="Calibri"/></font>"#);
     let black = r#"<sz val="11"/><color theme="1"/>"#;
@@ -44,7 +45,7 @@ fn styles(more: &str) -> String {
         .concat();
     let red = ["left", "right", "top", "bottom"].map(|side| format!(r#"<{side} style="thin"><color rgb="FFFF0000"/></{side}>"#)).concat();
     format!(
-        r#"<styleSheet xmlns="{NS}"><fonts>{fonts}</fonts><fills><fill/><fill/><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><borders><border/><border>{red}</border></borders><cellStyleXfs><xf fontId="0"/></cellStyleXfs><cellXfs><xf/><xf fillId="2"/><xf fontId="1"/><xf fontId="2"/><xf borderId="1"/><xf fontId="3"/><xf fontId="4"/><xf><alignment horizontal="left" indent="1"/></xf><xf><alignment horizontal="left" indent="2"/></xf><xf><alignment wrapText="1" vertical="top"/></xf><xf><alignment textRotation="90"/></xf></cellXfs><dxfs><dxf><fill><patternFill><bgColor rgb="FFFFFF00"/></patternFill></fill></dxf><dxf><border><bottom style="thin"><color rgb="FFFF0000"/></bottom></border></dxf>{more}</styleSheet>"#
+        r#"<styleSheet xmlns="{NS}"><fonts>{fonts}</fonts><fills><fill/><fill/><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><borders><border/><border>{red}</border></borders><cellStyleXfs><xf fontId="0"/></cellStyleXfs><cellXfs><xf/><xf fillId="2"/><xf fontId="1"/><xf fontId="2"/><xf borderId="1"/><xf fontId="3"/><xf fontId="4"/><xf><alignment horizontal="left" indent="1"/></xf><xf><alignment horizontal="left" indent="2"/></xf><xf><alignment wrapText="1" vertical="top"/></xf><xf><alignment textRotation="90"/></xf><xf><alignment wrapText="1" horizontal="center"/></xf></cellXfs><dxfs><dxf><fill><patternFill><bgColor rgb="FFFFFF00"/></patternFill></fill></dxf><dxf><border><bottom style="thin"><color rgb="FFFF0000"/></bottom></border></dxf>{more}</styleSheet>"#
     )
 }
 

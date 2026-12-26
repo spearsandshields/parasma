@@ -161,7 +161,8 @@ fn a_number_stays_where_it_is() {
 /// before its first line.
 #[test]
 fn a_label_that_wraps_goes_round_its_sign() {
-    let cells = [r#"s="9" t="str"><v>one two three</v>"#, r#"t="str"><v>x</v>"#, r#"t="str"><v>y</v>"#];
+    let [cells, centred] = [r#"s="9" t="str"><v>one two three</v>"#, r#"s="11" t="str"><v>one two three</v>"#]
+        .map(|label| [label, r#"t="str"><v>x</v>"#, r#"t="str"><v>y</v>"#]);
     let lines = |view: &Drawn| view.texts.iter().take_while(|text| text.text != "x").map(|text| text.text.clone()).collect::<Vec<_>>();
     for ((with, boxes), (without, _)) in sheet(cells, "", as_it_is).into_iter().zip(sheet(cells, "", without)) {
         assert_eq!([lines(&with), lines(&without)], [vec!["one", "two", "three"], vec!["one two", "three"]]);
@@ -170,6 +171,24 @@ fn a_label_that_wraps_goes_round_its_sign() {
         let first = &with.texts[0];
         assert!((first.y - 10.0 - boxes[0].1).abs() < 1.0, "{boxes:?} before {first:?}");
     }
+    for (view, boxes) in sheet(centred, "", as_it_is) {
+        assert!((view.texts[0].x - 13.0 - boxes[0].0).abs() < 1.0, "{boxes:?} before the first line, not the longest: {:?}", view.texts);
+    }
+}
+
+/// The rows are as high as that in each table of a sheet, whichever the file has first.
+#[test]
+fn labels_wrap_alike_in_two_tables() {
+    let part = |rows: [u32; 2]| {
+        let at = format!(r#"ref="B{}:C{}" firstHeaderRow="1" firstDataRow="1" firstDataCol="1""#, rows[0], rows[1]);
+        pivot(&at, COMPACT, (&[0, 1], "i01 i11 g"), (&[], "i00"), "")
+    };
+    let row = |n: u32| format!(r#"<row r="{n}"><c r="B{n}" s="9" t="str"><v>one two three</v></c></row>"#);
+    let sheet = format!("<sheetData>{}{}{}</sheetData>", row(3), row(10), row(14));
+    let r = open_related("</dxfs>", &sheet, &[("pivotTable", &part([9, 12])), ("pivotTable", &part([2, 5]))]);
+    let rails = r.window_page(0, &calibri_font_cache(), 1, 14, 0.0).expect("a window").row_rails;
+    let height = |row: usize| rails[row] - rails[row - 1];
+    assert_eq!([3, 10, 14].map(|row| height(row) - height(14)), [19.0, 19.0, 0.0], "one line more than in no table");
 }
 
 #[test]
@@ -195,6 +214,9 @@ fn a_box_lies_in_its_own_cell_or_does_not_show() {
     let of_rows = |points: f64| format!(r#"<sheetFormatPr defaultRowHeight="{points}" customHeight="1"/>"#);
     assert_eq!(count(of_rows(9.0), cells), [2; 2], "rows of 12 pixels");
     assert_eq!(count(of_rows(6.0), cells), [0; 2], "and of 8");
+    let wrapped = |format: &'static str| [format, r#"t="str"><v>x</v>"#, r#"t="str"><v>y</v>"#];
+    assert_eq!(count(of_rows(9.0), wrapped(r#"s="9" t="str"><v>one two three</v>"#)), [1; 2], "its first line goes on below the row");
+    assert_eq!(count(of_rows(9.0), wrapped(r#"s="11" t="str"><v>one two three</v>"#)), [1; 2], "its first line is above the row");
 }
 
 /// A merged label is one cell, with its text at the foot.
