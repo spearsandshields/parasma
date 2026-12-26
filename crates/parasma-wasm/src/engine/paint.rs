@@ -405,6 +405,7 @@ pub(crate) trait Painter {
     fn fill(&self);
     /// `fill` by the even-odd rule. Only a metafile asks for it, which is drawn on a canvas and
     /// never recorded.
+    #[allow(dead_code)]
     fn fill_alternate(&self) {
         self.fill();
     }

@@ -61,8 +61,8 @@ engine and the fonts, both of which you can host yourself.
 
 - Paginated Word layout: sections and columns, tables, floating objects with
   text wrap, headers and footers, footnotes, numbering, fields, page borders,
-  watermarks, Office Math, charts, EMF pictures, East Asian and right-to-left
-  text.
+  watermarks, Office Math, charts, EMF and WMF pictures, East Asian and
+  right-to-left text.
 - Spreadsheets as a continuous, windowed grid with sheet tabs, frozen panes,
   hidden rows and columns, and charts, plus a paginated view.
 - Slides with master and layout inheritance, theme colours, shapes, tables,

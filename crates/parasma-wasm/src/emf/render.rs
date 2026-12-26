@@ -1,4 +1,4 @@
-//! Walk an [`EmfPicture`]'s records against a live [`DcStack`], compose the
+//! Walk a [`Metafile`]'s records against a live [`DcStack`], compose the
 //! per-primitive matrix, and emit `Painter` calls. All geometry is transformed
 //! in Rust before it reaches the `Painter` (see [`super::transform`]).
 
@@ -12,7 +12,7 @@ use crate::engine::transform::Mat;
 
 use super::dc::{sides, Dc, DcStack};
 use super::records::{pen_dash, Arc, BlitHeader, EmrRecord, PointL, RectL, BS_NULL, PS_NULL, PS_STYLE_MASK};
-use super::EmfPicture;
+use super::Metafile;
 
 /// Raster ops used for DIB-less BITBLT floods (MS-WMF ternary rasterops).
 const ROP_BLACKNESS: u32 = 0x0000_0042;
@@ -22,7 +22,7 @@ const ROP_PATCOPY: u32 = 0x00F0_0021;
 /// Paint `pic` into the inline destination rect `(dx,dy,dw,dh)` in page px, its text with the
 /// loaded `fonts`.
 pub(crate) fn paint(
-    pic: &EmfPicture,
+    pic: &Metafile,
     p: &dyn Painter,
     fonts: &FontCache,
     dx: f64,
@@ -240,7 +240,7 @@ fn stroke(p: &dyn Painter, dc: &Dc, m: &Mat) {
 
 fn paint_blit(
     p: &dyn Painter,
-    pic: &EmfPicture,
+    pic: &Metafile,
     dc: &Dc,
     m: &Mat,
     hdr: &BlitHeader,

@@ -2,13 +2,13 @@
 
 use wasm_bindgen::JsValue;
 
-use crate::engine::fonts::{font_metrics, resolve_font_with_fallbacks, FontCache};
+use crate::engine::fonts::{font_metrics, resolve_font_with_fallbacks, FontCache, MATH_FAMILY};
 use crate::engine::paint::Painter;
 use crate::engine::transform::Mat;
 use crate::wml::symbol_font::SymbolFont;
 
-use super::dc::{BkMode, Dc, HAlign, VBaseline};
-use super::records::{EmrText, LogFont, PointL, ETO_GLYPH_INDEX, ETO_OPAQUE};
+use super::dc::{Dc, HAlign, VBaseline};
+use super::records::{EmrText, LogFont, PointL, ETO_CLIPPED, ETO_GLYPH_INDEX, ETO_OPAQUE};
 
 /// The face for those characters of a symbol font that any text face has: its letters are Greek
 /// ones, with serifs.
@@ -17,15 +17,79 @@ const SERIF: &str = "Tinos";
 /// Points in a pixel, the unit that the size of a font is given in and the one that is drawn in.
 const PT_PER_PX: f64 = 0.75;
 
-/// The characters that `font` draws for `text`, and for a symbol font the loaded face that has
-/// them. Where such a font has nothing there is a space.
-pub(super) fn characters<'a>(font: &LogFont, text: &'a str) -> impl Iterator<Item = (char, Option<&'static str>)> + 'a {
-    // The equation editor has a font of its own that is Symbol but for its name.
-    let symbol = SymbolFont::from_family(font.face.trim_start_matches("MT "));
-    text.chars().map(move |c| match symbol.map(|font| font.map(c)) {
-        Some(Some((c, face))) => (c, Some(face.family().unwrap_or(SERIF))),
-        Some(None) => (' ', Some(SERIF)),
-        None => (c, None),
+/// The symbol font that `font` is, if it is one: its text is codes of that and not characters. The
+/// equation editor has a font of its own that is Symbol but for its name.
+pub(super) fn symbol_font(font: &LogFont) -> Option<SymbolFont> {
+    SymbolFont::from_family(font.face.trim_start_matches("MT "))
+}
+
+/// A character as it is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Sign {
+    pub c: char,
+    /// The loaded face that has it, where that of the file has other characters.
+    pub face: Option<&'static str>,
+    /// Its size as a part of that of the text.
+    pub size: f64,
+}
+
+impl Sign {
+    fn is_set_as(&self, other: &Sign) -> bool {
+        (self.face, self.size) == (other.face, other.size)
+    }
+
+    /// Whether it is one of the equation editor's brackets, which end where their step does. An
+    /// integral goes beyond its own.
+    fn is_bracket(&self) -> bool {
+        self.size != 1.0 && self.c != '∫'
+    }
+}
+
+/// What the equation editor has in two more fonts of its own: signs that go with letters, and
+/// brackets, whole or as the parts of tall ones. No table of them is at hand. They are read off
+/// the equations that are set in them, but for the dots of `L` and `O`, which are a guess.
+/// Declared: any other sign of these fonts is drawn as the letter that it is stored as.
+fn equation_sign(face: &str, c: char) -> Option<Sign> {
+    let (c, size) = match (face, c) {
+        ("MT Extra", '$') => ('ˆ', 1.0),
+        ("MT Extra", 'K') => ('…', 1.0),
+        ("MT Extra", 'L') => ('⋯', 1.0),
+        ("MT Extra", 'M') => ('⋮', 1.0),
+        ("MT Extra", 'O') => ('⋱', 1.0),
+        // These are smaller and narrower in their font than in ours.
+        ("Fences", 'a' | 'c') => ('(', 0.8),
+        ("Fences", 'f' | 'h') => (')', 0.8),
+        ("Fences", 'n') => ('{', 0.8),
+        ("Fences", 's') => ('}', 0.8),
+        ("Fences", 'z') => ('∫', 0.5),
+        ("Fences", 'L') => ('⎡', 0.5),
+        ("Fences", 'M') => ('⎢', 0.5),
+        ("Fences", 'N') => ('⎣', 0.5),
+        ("Fences", 'O') => ('⎤', 0.5),
+        ("Fences", 'P') => ('⎥', 0.5),
+        ("Fences", 'Q') => ('⎦', 0.5),
+        _ => return None,
+    };
+    Some(Sign { c, face: Some(MATH_FAMILY), size })
+}
+
+/// Signs of one face and size, and how wide they are together.
+struct Piece {
+    text: String,
+    of: Sign,
+    width: f64,
+}
+
+/// What `font` draws for each character of `text`. Where a symbol font has nothing there is a
+/// space.
+pub(super) fn signs<'a>(font: &'a LogFont, text: &'a str) -> impl Iterator<Item = Sign> + 'a {
+    let symbol = symbol_font(font);
+    text.chars().map(move |c| match symbol {
+        Some(symbol) => {
+            let (c, face) = symbol.map(c).map_or((' ', None), |(c, face)| (c, face.family()));
+            Sign { c, face: Some(face.unwrap_or(SERIF)), size: 1.0 }
+        }
+        None => equation_sign(&font.face, c).unwrap_or(Sign { c, face: None, size: 1.0 }),
     })
 }
 
@@ -48,13 +112,13 @@ fn css(font: &LogFont, face: Option<&str>, px: f64, fonts: &FontCache) -> String
 /// ends at if the state asks for that. The letters are `stretch` times as wide as their font has
 /// them, as a picture is that a document makes wider and not higher.
 ///
-/// Declared: a line under or through the text is left out, and so is the ground of a text that
-/// asks for one and has no rectangle. A text is not cut off at its rectangle.
+/// Declared: a line under or through the text is left out, and so is the ground that the mode of
+/// the background (MS-EMF §2.1.4) gives the text itself and not its rectangle.
 pub(super) fn paint(p: &dyn Painter, fonts: &FontCache, dc: &mut Dc, m: &Mat, stretch: f64, t: &EmrText) -> Result<(), JsValue> {
     let (left, top) = m.apply(t.bounds.left.into(), t.bounds.top.into());
     let (right, bottom) = m.apply(t.bounds.right.into(), t.bounds.bottom.into());
-    let is_opaque = t.options & ETO_OPAQUE != 0 || dc.bk_mode == BkMode::Opaque;
-    if is_opaque && right > left && bottom > top {
+    let has_rect = right > left && bottom > top;
+    if has_rect && t.options & ETO_OPAQUE != 0 {
         p.set_fill_style_str(&dc.bk_color);
         p.fill_rect(left, top, right - left, bottom - top);
     }
@@ -74,27 +138,27 @@ pub(super) fn paint(p: &dyn Painter, fonts: &FontCache, dc: &mut Dc, m: &Mat, st
     // Each glyph stands where the file says (MS-EMF §2.2.5), a character past the first 65536
     // being two of the file's, each with its step. Without steps the font says how wide they are.
     let mut steps = t.dx.iter().map(|&step| f64::from(step) * m.x_scale() / stretch);
-    let mut pieces: Vec<(String, Option<&'static str>, f64)> = Vec::new();
-    for ((c, face), of_file) in characters(font, &t.text).zip(t.text.chars()) {
+    let mut pieces: Vec<Piece> = Vec::new();
+    for (sign, of_file) in signs(font, &t.text).zip(t.text.chars()) {
         match pieces.last_mut() {
-            Some((text, last, _)) if t.dx.is_empty() && *last == face => text.push(c),
-            _ => pieces.push((c.into(), face, steps.by_ref().take(of_file.len_utf16()).sum())),
+            Some(piece) if t.dx.is_empty() && piece.of.is_set_as(&sign) => piece.text.push(sign.c),
+            _ => pieces.push(Piece { text: sign.c.into(), of: sign, width: steps.by_ref().take(of_file.len_utf16()).sum() }),
         }
     }
-    let mut last = None;
-    let mut set_face = |face| {
-        if last != Some(face) {
-            p.set_font(&css(font, face, px, fonts));
-            last = Some(face);
+    let mut last: Option<Sign> = None;
+    let mut set_font = |of: Sign| {
+        if !last.is_some_and(|last| last.is_set_as(&of)) {
+            p.set_font(&css(font, of.face, px * of.size, fonts));
+            last = Some(of);
         }
     };
     if t.dx.is_empty() {
-        for (text, face, width) in &mut pieces {
-            set_face(*face);
-            *width = p.measure_text_width(text);
+        for piece in &mut pieces {
+            set_font(piece.of);
+            piece.width = p.measure_text_width(&piece.text);
         }
     }
-    let width: f64 = pieces.iter().map(|(.., width)| width).sum();
+    let width: f64 = pieces.iter().map(|piece| piece.width).sum();
     let before = match dc.h_align {
         HAlign::Left => 0.0,
         HAlign::Center => width / 2.0,
@@ -113,18 +177,35 @@ pub(super) fn paint(p: &dyn Painter, fonts: &FontCache, dc: &mut Dc, m: &Mat, st
     let is_plain = turn == 0.0 && (stretch - 1.0).abs() < 0.01;
     // The place of the text on its line is that before the turn, which goes round its point.
     let (mut x_on_line, y_on_line) = if is_plain { (x - before, y + below) } else { (-before, below) };
-    if !is_plain {
+    let is_cut = has_rect && t.options & ETO_CLIPPED != 0;
+    if is_cut || !is_plain {
         p.save();
+    }
+    if is_cut {
+        p.begin_path();
+        p.rect(left, top, right - left, bottom - top);
+        p.clip();
+    }
+    if !is_plain {
         p.translate(x, y)?;
         p.scale(stretch, 1.0)?;
         p.rotate(turn)?;
     }
-    for (text, face, width) in &pieces {
-        set_face(*face);
-        p.fill_text(text, x_on_line, y_on_line)?;
-        x_on_line += width;
+    for piece in &pieces {
+        set_font(piece.of);
+        let ours = if piece.of.is_bracket() { p.measure_text_width(&piece.text) } else { 0.0 };
+        if ours > piece.width && piece.width > 0.0 {
+            p.save();
+            p.translate(x_on_line, y_on_line)?;
+            p.scale(piece.width / ours, 1.0)?;
+            p.fill_text(&piece.text, 0.0, 0.0)?;
+            p.restore();
+        } else {
+            p.fill_text(&piece.text, x_on_line, y_on_line)?;
+        }
+        x_on_line += piece.width;
     }
-    if !is_plain {
+    if is_cut || !is_plain {
         p.restore();
     }
 

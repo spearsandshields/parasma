@@ -54,7 +54,7 @@ sml = ["ooxml-sml/sml-styling", "ooxml-sml/sml-structure", "ooxml-sml/sml-layout
 # crate only links when armed — docx-only (--no-default-features) stays
 # byte-identical (verified by check-wasm-identity.sh).
 pml = ["dep:ooxml-pml", "dep:ooxml-opc", "ooxml-dml/dml-text", "ooxml-dml/dml-tables"]
-# Enhanced Metafile (EMF, MS-EMF) vector renderer for inline `image/x-emf`
+# Metafile vector renderer for `image/x-emf` (MS-EMF) and `image/x-wmf` (MS-WMF)
 # picture parts. OFF by default and HAND-ROLLED (no new deps — the DIB decode is
 # a byte loop and the RGBA handoff reuses the existing ImageBitmap pipeline), so
 # it enters no lockfile entry and adds ZERO code to a docx-only build. The
@@ -173,4 +173,6 @@ features = [
   # crate and no lockfile change.
   "MessageChannel",
   "MessagePort",
+  # The code pages of the text in WMF pictures.
+  "TextDecoder",
 ]

@@ -24,7 +24,6 @@ pub(crate) const EMR_SETBRUSHORGEX: u32 = 13;
 pub(crate) const EMR_EOF: u32 = 14;
 pub(crate) const EMR_SETPIXELV: u32 = 15;
 pub(crate) const EMR_SETMAPMODE: u32 = 17;
-pub(crate) const EMR_SETBKMODE: u32 = 18;
 pub(crate) const EMR_SETPOLYFILLMODE: u32 = 19;
 pub(crate) const EMR_SETROP2: u32 = 20;
 pub(crate) const EMR_SETSTRETCHBLTMODE: u32 = 21;
@@ -75,6 +74,7 @@ pub(crate) const TA_UPDATECP: u32 = 0x0001;
 
 // ── ETO_* ExtTextOut option flags (MS-EMF §2.1.11) ──────────────────────────
 pub(crate) const ETO_OPAQUE: u32 = 0x0002;
+pub(crate) const ETO_CLIPPED: u32 = 0x0004;
 pub(crate) const ETO_GLYPH_INDEX: u32 = 0x0010;
 pub(crate) const ETO_PDY: u32 = 0x2000;
 
@@ -183,7 +183,7 @@ pub(crate) struct Source {
 }
 
 /// Common source-blit header — the fields the renderer needs, unified across
-/// the records that draw a bitmap. `blit` is the index into `EmfPicture::blits` filled
+/// the records that draw a bitmap. `blit` is the index into `Metafile::blits` filled
 /// in by the parse loop after the DIB is decoded (`None` = unsupported DIB).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct BlitHeader {
@@ -243,7 +243,6 @@ pub(crate) enum EmrRecord {
     ModifyWorldTransform(XForm, u32),
     SetTextColor(String),
     SetBkColor(String),
-    SetBkMode(u32),
     SetTextAlign(u32),
     SetPolyFillMode(u32),
     ExtTextOut(EmrText),
@@ -260,6 +259,18 @@ pub(crate) enum EmrRecord {
     Blit(BlitHeader),
     Eof,
     Skip,
+}
+
+impl EmrRecord {
+    /// About how many bytes it has besides its own: its points, text and steps.
+    pub(super) fn heap_bytes(&self) -> usize {
+        match self {
+            EmrRecord::Poly { points, .. } | EmrRecord::Bezier { points, .. } => size_of_val(&points[..]),
+            EmrRecord::PolyPoly { polys, .. } => polys.iter().map(|points| size_of_val(points) + size_of_val(&points[..])).sum(),
+            EmrRecord::ExtTextOut(text) => text.text.len() + size_of_val(&text.dx[..]),
+            _ => 0,
+        }
+    }
 }
 
 pub(super) fn colorref(v: u32) -> String {
@@ -302,7 +313,7 @@ fn read_points_l(b: &Body, off: usize, n: usize) -> Option<Vec<PointL>> {
     )
 }
 
-fn read_points_s(b: &Body, off: usize, n: usize) -> Option<Vec<PointL>> {
+pub(super) fn read_points_s(b: &Body, off: usize, n: usize) -> Option<Vec<PointL>> {
     let bytes = b.slice(off, n.checked_mul(4)?)?;
     Some(
         bytes
@@ -496,7 +507,6 @@ fn decode_inner(itype: u32, b: &Body) -> Option<EmrRecord> {
 
         EMR_SETTEXTCOLOR => EmrRecord::SetTextColor(colorref(b.u32(0)?)),
         EMR_SETBKCOLOR => EmrRecord::SetBkColor(colorref(b.u32(0)?)),
-        EMR_SETBKMODE => EmrRecord::SetBkMode(b.u32(0)?),
         EMR_SETTEXTALIGN => EmrRecord::SetTextAlign(b.u32(0)?),
         EMR_SETPOLYFILLMODE => EmrRecord::SetPolyFillMode(b.u32(0)?),
 

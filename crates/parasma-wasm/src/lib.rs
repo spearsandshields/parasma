@@ -49,7 +49,7 @@ mod sml;
 // builds never link ooxml-pml (verified by check-wasm-identity.sh).
 #[cfg(feature = "pml")]
 mod pml;
-// Enhanced Metafile (MS-EMF) vector renderer for inline `image/x-emf` pictures.
+// Metafile vector renderer, for `image/x-emf` (MS-EMF) and `image/x-wmf` (MS-WMF) pictures.
 // Gated behind the `emf` feature so docx-only builds never compile emf/ — a
 // build WITHOUT the feature is byte-identical (verified by check-wasm-identity.sh).
 #[cfg(feature = "emf")]
@@ -1897,15 +1897,15 @@ pub struct Viewer {
     /// Chart XML bytes keyed by "chart::<chartRelId>". Stored during load_docx
     /// so render_page can parse and render charts directly from the XML.
     chart_xml: RefCell<HashMap<String, PartBytes>>,
-    /// Parsed EMF drawing programs keyed by image rel-id, one for all the ids of
+    /// Parsed EMF and WMF drawing programs keyed by image rel-id, one for all the ids of
     /// a part. Populated ONCE in the
     /// image-extraction loop (parse-once, not per repaint/zoom) when the picture
-    /// part is `image/x-emf`; cleared alongside `chart_xml`. `Rc` so the
+    /// part is a metafile; cleared alongside `chart_xml`. `Rc` so the
     /// per-page render registry (`emf::set_active`) takes cheap pointer clones.
     /// Feature-gated: absent (no field, no branch) in a docx-only build, keeping
     /// the compiled wasm byte-identical.
     #[cfg(feature = "emf")]
-    emf_pics: RefCell<HashMap<String, std::rc::Rc<emf::EmfPicture>>>,
+    emf_pics: RefCell<HashMap<String, std::rc::Rc<emf::Metafile>>>,
     /// Document-level dates for field evaluation. `created`/`modified` come
     /// from core properties (set in `load_docx`); `now` is supplied by JS via
     /// `setNow`. Optional → unset date fields fall back to cached result.
@@ -2679,7 +2679,7 @@ impl Viewer {
     /// testable and callable from other exports.
     fn families_used_native(&self) -> Vec<String> {
         let mut families = HashSet::new();
-        // The fonts that EMF pictures set text in. Those for East Asian text are left out:
+        // The fonts that EMF and WMF pictures set text in. Those for East Asian text are left out:
         // nothing is measured in them, a browser has one of its own for such text, and ours is
         // 16 MB, for which the first page would wait.
         #[cfg(feature = "emf")]
@@ -2784,14 +2784,14 @@ impl Viewer {
         let array = js_sys::Array::new();
         let mut copied: HashMap<String, JsValue> = HashMap::new();
         for (rel_id, img) in self.images.borrow().iter() {
-            // A raw EMF part is a vector metafile, not a decodable bitmap —
+            // A raw EMF or WMF part is a vector metafile, not a decodable bitmap —
             // `createImageBitmap` would reject it. When the `emf` feature is on we
             // route it through `emf::render::paint` and emit its DECODED DIB blits
             // below instead; skip the raw bytes here so JS never fires a
             // guaranteed-failing decode + console warn. (Feature-off: this cfg
             // block vanishes, so the loop is byte-identical to today.)
             #[cfg(feature = "emf")]
-            if img.mime == "image/x-emf" {
+            if img.is_metafile() {
                 continue;
             }
             let obj = js_sys::Object::new();
@@ -5974,7 +5974,7 @@ impl Viewer {
     }
 
     /// The EMF RASTER seam (mirrors `renderChartToCanvas`): paint the cached
-    /// EMF drawing program for `rel_key` (the synthetic `"emf-pic:{rel}"` the
+    /// drawing program of an EMF or WMF picture for `rel_key` (the synthetic `"emf-pic:{rel}"` the
     /// page display list emits — a bare rel is tolerated) into a TS-provided 2D
     /// context at `(w_px, h_px)` canvas px with a uniform `scale`. Resolves from
     /// the PERSISTENT `emf_pics` map (never the per-page-paint `emf::set_active`
@@ -6049,7 +6049,7 @@ impl Viewer {
         array.into()
     }
 
-    /// The loaded fonts that the EMF pictures of the document set text in, `[{ family, weight,
+    /// The loaded fonts that the EMF and WMF pictures of the document set text in, `[{ family, weight,
     /// italic, bytes }]`. The WORKER gives them to its canvases, which do not see the page's.
     #[cfg(feature = "emf")]
     #[wasm_bindgen(js_name = emfFonts)]
@@ -6441,17 +6441,17 @@ impl Viewer {
         }
     }
 
-    /// Decodes every EMF picture of the document once into the drawing program that the painter
-    /// replays (not per repaint or zoom).
+    /// Decodes every EMF and WMF picture of the document once into the drawing program that the
+    /// painter replays (not per repaint or zoom).
     #[cfg(feature = "emf")]
     fn read_metafiles(&self) {
         let mut pics = self.emf_pics.borrow_mut();
         let images = self.images.borrow();
-        let metafiles = || images.iter().filter(|(_, img)| img.mime == "image/x-emf");
-        let mut left = emf::MAX_BITMAP_BYTES;
+        let metafiles = || images.iter().filter(|(_, img)| img.is_metafile());
+        let mut left = emf::MAX_BYTES;
         for (key, img) in metafiles().filter(|(key, img)| **key == img.data.first) {
             if let Some(pic) = emf::parse(&img.data, &mut left) {
-                pics.insert(key.clone(), std::rc::Rc::new(emf::EmfPicture { rel: key.clone(), ..pic }));
+                pics.insert(key.clone(), std::rc::Rc::new(emf::Metafile { rel: key.clone(), ..pic }));
             }
         }
         for (key, img) in metafiles() {
@@ -6565,7 +6565,7 @@ impl Viewer {
         p.set_text_baseline("alphabetic");
 
         let charts = self.chart_xml.borrow();
-        // Make this page's EMF pictures reachable to the WML render path's image
+        // Make this page's EMF and WMF pictures reachable to the WML render path's image
         // dispatch (parse-once cache → cheap Rc clones). Feature-off: no field,
         // no call — byte-identical.
         #[cfg(feature = "emf")]

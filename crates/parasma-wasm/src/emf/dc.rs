@@ -6,19 +6,13 @@ use super::records::{
     NULL_BRUSH, NULL_PEN, STOCK_FLAG, TA_BASELINE, TA_BOTTOM, TA_CENTER, TA_RIGHT, TA_UPDATECP,
     WHITE_BRUSH,
 };
-use super::transform::{xform_to_mat, MapState};
+use super::transform::{xform_to_mat, MapState, MM_ISOTROPIC};
 use crate::engine::transform::Mat;
 
 /// MODIFYWORLDTRANSFORM modes (MS-EMF §2.1.24 ModifyWorldTransformMode).
 const MWT_IDENTITY: u32 = 1;
 const MWT_LEFTMULTIPLY: u32 = 2;
 const MWT_RIGHTMULTIPLY: u32 = 4;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum BkMode {
-    Transparent,
-    Opaque,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum HAlign {
@@ -53,7 +47,6 @@ pub(crate) struct Dc {
     pub font: LogFont,
     pub text_color: String,
     pub bk_color: String,
-    pub bk_mode: BkMode,
     pub h_align: HAlign,
     pub v_baseline: VBaseline,
     pub update_cp: bool,
@@ -75,9 +68,6 @@ impl Default for Dc {
             font: LogFont { height: -12, escapement: 0, weight: 400, italic: false, charset: 0, face: String::new() },
             text_color: "#000000".into(),
             bk_color: "#ffffff".into(),
-            // GDI default is OPAQUE, but the renderer only draws an opaque box
-            // when ETO_OPAQUE is set OR bk_mode==Opaque with a real bounds rect.
-            bk_mode: BkMode::Opaque,
             h_align: HAlign::Left,
             v_baseline: VBaseline::Top,
             update_cp: false,
@@ -145,7 +135,15 @@ impl DcStack {
             EmrRecord::SetWindowOrgEx(x, y) => dc.map.win_org = (*x, *y),
             EmrRecord::SetViewportExtEx(cx, cy) => dc.map.vp_ext = (*cx, *cy),
             EmrRecord::SetViewportOrgEx(x, y) => dc.map.vp_org = (*x, *y),
-            EmrRecord::SetMapMode(mode) => dc.map.mode = *mode,
+            EmrRecord::SetMapMode(mode) => {
+                // This mode begins with the whole device, on which y goes up.
+                if *mode == MM_ISOTROPIC && dc.map.mode != MM_ISOTROPIC {
+                    let ((w, h), (mm_w, mm_h)) = (dc.map.szl_device, dc.map.szl_mm);
+                    dc.map.vp_ext = (w, h.saturating_neg());
+                    dc.map.win_ext = (mm_w.saturating_mul(10), mm_h.saturating_mul(10));
+                }
+                dc.map.mode = *mode;
+            }
             EmrRecord::SetWorldTransform(x) => dc.world = xform_to_mat(x),
             EmrRecord::ModifyWorldTransform(x, mode) => {
                 let xf = xform_to_mat(x);
@@ -160,7 +158,6 @@ impl DcStack {
             }
             EmrRecord::SetTextColor(c) => dc.text_color.clone_from(c),
             EmrRecord::SetBkColor(c) => dc.bk_color.clone_from(c),
-            EmrRecord::SetBkMode(m) => dc.bk_mode = if *m == 1 { BkMode::Transparent } else { BkMode::Opaque },
             EmrRecord::SetTextAlign(flags) => dc.align_text(*flags),
             EmrRecord::SetPolyFillMode(mode) => dc.is_alternate = *mode == ALTERNATE,
             EmrRecord::CreatePen(ih, pen) => self.create(*ih, GdiObject::Pen(pen.clone())),

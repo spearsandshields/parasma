@@ -1,6 +1,8 @@
 /**
  * EMF raster resolution policy — the PURE decision core of the EMF raster
- * cache (no timers, no debounce: paint-driven only). Each paint of an EMF
+ * cache (no timers, no debounce: paint-driven only). A WMF picture is an EMF
+ * here and in all that has the name: the engine reads both into the same
+ * records and gives both the same keys. Each paint of an EMF
  * reports its requested device-pixel footprint (drawn CSS px × zoom × dpr);
  * {@link planEmfRaster} decides whether that paint warrants a (re-)raster.
  *

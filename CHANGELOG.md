@@ -443,8 +443,8 @@ are held stable regardless.
   where the file puts it, in its colours and with the fonts of its text. What the box has
   no room for is cut off; the comments panel has all of it. On paper such boxes are only if
   the page setup of the sheet asks for them where they lie. They did not show.
-- Spreadsheets: EMF pictures are drawn, on the grid and on paper, and are as sharp as the
-  zoom asks for. A placeholder stood in their place.
+- Spreadsheets: EMF and WMF pictures are drawn, on the grid and on paper, and are as sharp as
+  the zoom asks for. A placeholder stood in their place.
 - Spreadsheets: the picture of an embedded object, such as a document or another workbook,
   shows where the object lies, and so does that of an ActiveX control. Nothing was there.
   An object does not open.
@@ -806,19 +806,16 @@ are held stable regardless.
   footers. They drew nothing and took no room. An object is shown at its
   preview's size, as Word shows it, not at the size it was first inserted
   at. A legacy group or warped WordArt set in the line takes its room
-  there, though it is not drawn yet. A WMF preview shows the placeholder of
-  a picture that cannot be drawn: there is no WMF renderer yet. A legacy
-  picture turns as its document turns it, and one washed out by its
-  document, as Word's picture watermarks are, draws as light as the washout
-  asks; a picture watermark drew darker.
+  there, though it is not drawn yet. A legacy picture turns as its document
+  turns it, and one washed out by its document, as Word's picture watermarks
+  are, draws as light as the washout asks; a picture watermark drew darker.
 - Documents: a chart in a legacy (VML) text box is drawn, as one in a Word
   text box is. It drew nothing.
 - Documents: picture bullets draw their picture, as tall as the bullet's
   text, in place of the bullet character they drew, in the body and in
-  headers and footers. A bullet whose picture cannot be drawn, such as a
-  WMF picture, shows the placeholder there; one that holds no picture keeps
-  its character. Like the character, the picture is not selectable as a
-  picture of the document.
+  headers and footers. A bullet whose picture cannot be drawn shows the
+  placeholder there; one that holds no picture keeps its character. Like the
+  character, the picture is not selectable as a picture of the document.
 - Documents: watermarks stand where their document places them, as any
   other picture or shape in a header does. Word's gallery centres them on
   the margins, not the page, so on a page whose margins differ they stood
@@ -882,7 +879,15 @@ are held stable regardless.
   show as such, and turned text is turned. Text stands at its height, where it was a little
   too high, and in a picture that is made narrower its letters are narrower too. A shape
   with holes has them, arcs, pies and round corners are drawn, lines around shapes are
-  dashed, and nothing is drawn outside the area that the file sets for it.
+  dashed, and nothing is drawn outside the area that the file sets for it. A text that is to
+  end at a rectangle, such as that of a text box, does.
+- Documents and spreadsheets: WMF pictures are drawn, such as older clip art and logos,
+  equations of older versions of Word, and the pictures of embedded files and of ActiveX
+  controls. A placeholder stood in their place. They are drawn in the text, in headers and
+  footers, on sheets and as picture bullets, and are as sharp as the zoom asks for. The signs
+  and brackets of equations show too, though the fonts that the equation editor had for them
+  are not at hand. A few things that such pictures seldom have are left out, such as patterns
+  in a fill.
 - Documents: text after a right tab stop at the right margin stays on its
   line, flush with the margin. Depending on the exact text widths, a rounding
   error could wrap it to a line of its own, as with the right-hand part of a

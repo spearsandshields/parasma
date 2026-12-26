@@ -81,6 +81,7 @@ export async function decodePictures(
   const waiting: Array<{ ref: ImageRef; pixels: number | undefined }> = [];
   for (const ref of refs) {
     const pixels = pixelsOf(ref);
+    // An engine that is built with the `emf` feature draws these and does not send them.
     if (ref.mime === "image/x-wmf") failed(ref, new Error("no browser reads this kind"));
     else if (pixels !== undefined && pixels > limits.picture) failed(ref, new Error(`${pixels} pixels are too many`));
     else waiting.push({ ref, pixels });

@@ -57,12 +57,16 @@ impl<'a> Body<'a> {
     }
 
     pub(crate) fn u16(&self, off: usize) -> Option<u16> {
-        let s = self.bytes.get(off..off + 2)?;
+        let s = self.bytes.get(off..)?.get(..2)?;
         Some(u16::from_le_bytes([s[0], s[1]]))
     }
 
+    pub(crate) fn i16(&self, off: usize) -> Option<i32> {
+        Some(i32::from(self.u16(off)? as i16))
+    }
+
     pub(crate) fn u32(&self, off: usize) -> Option<u32> {
-        let s = self.bytes.get(off..off + 4)?;
+        let s = self.bytes.get(off..)?.get(..4)?;
         Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
     }
 

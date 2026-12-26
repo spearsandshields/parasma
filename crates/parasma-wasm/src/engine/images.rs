@@ -85,6 +85,15 @@ pub(crate) struct ImageBytes {
     pub(crate) data: PartBytes,
 }
 
+impl ImageBytes {
+    /// Whether it is a drawing in one of the two formats that `crate::emf` reads, which no
+    /// browser decodes.
+    #[cfg(feature = "emf")]
+    pub(crate) fn is_metafile(&self) -> bool {
+        matches!(self.mime.as_str(), "image/x-emf" | "image/x-wmf")
+    }
+}
+
 /// The picture and chart parts of a package by their paths, each read once. Any
 /// number of relationships can name one: a logo that is on each slide of a
 /// presentation has a relationship on each.

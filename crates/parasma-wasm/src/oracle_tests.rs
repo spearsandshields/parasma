@@ -28661,22 +28661,25 @@ fn a_picture_frame_draws_a_line_only_when_stroked() {
     assert!(matches!(line[..], [DrawCmd::StrokeRect { w, h, .. }] if (w - 48.0).abs() < 0.01 && (h - 48.0).abs() < 0.01), "the frame's line: {line:?}");
 }
 
-/// Declared: a WMF picture has no renderer here. An object whose preview is
-/// one takes its room in the line and is drawn there as any picture is: it
-/// never decodes, so it shows the placeholder of a picture that cannot be
-/// drawn (`engine::images::draw_image_placeholder`), as a DrawingML WMF
-/// picture does, and is never blank.
+/// An object whose preview is a WMF takes its room in the line and is drawn there as any
+/// picture is, whether the file can be read or not: one that cannot shows the placeholder of a
+/// picture that cannot be drawn (`engine::images::draw_image_placeholder`), and is never blank.
 #[test]
-fn an_object_whose_preview_is_wmf_takes_its_room_and_shows_the_placeholder() {
+fn an_object_whose_preview_is_wmf_takes_its_room_and_is_drawn_there() {
     let object = vml_object(2880, "width:72pt;height:72pt", "rId42");
     let docx = band_docx("<w:p/>", "<w:p/>", &p("", &format!("{}{object}", r("", "Lorem "))), "");
     let docx = unzip_replace(docx, "word/_rels/document.xml.rels", "</Relationships>",
         r#"<Relationship Id="rId42" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/preview.wmf"/></Relationships>"#);
-    let v = layout(unzip_add(docx, "word/media/preview.wmf", "W"));
-    let frames = picture_frames(&page_ops(&v, 0, None), "rId42");
-    assert!(matches!(frames[..], [(_, _, w, h)] if (w - 96.0).abs() < 0.01 && (h - 96.0).abs() < 0.01), "drawn at its size: {frames:?}");
-    let line = body_lines(&v).into_iter().next().expect("a line");
-    assert!(line.line_height >= 96.0, "its room: {}", line.line_height);
+    // The header, a window of 9 by 9 units and a line.
+    let wmf = [&[1, 0, 9, 0, 0, 3][..], &[0; 12], &[5, 0, 0, 0, 0x0C, 2, 9, 0, 9, 0], &[5, 0, 0, 0, 0x13, 2, 9, 0, 9, 0]].concat();
+    for (preview, is_read) in [(b"W".to_vec(), false), (wmf, true)] {
+        let v = layout(unzip_add(docx.clone(), "word/media/preview.wmf", preview));
+        let key = if is_read { "emf-pic:rId42" } else { "rId42" };
+        let frames = picture_frames(&page_ops(&v, 0, None), key);
+        assert!(matches!(frames[..], [(_, _, w, h)] if (w - 96.0).abs() < 0.01 && (h - 96.0).abs() < 0.01), "drawn at its size: {frames:?}");
+        let line = body_lines(&v).into_iter().next().expect("a line");
+        assert!(line.line_height >= 96.0, "its room: {}", line.line_height);
+    }
 }
 
 /// Part 4 §19.1.2.11: `cropleft`, `croptop`, `cropright` and `cropbottom`
@@ -28962,7 +28965,7 @@ fn a_picture_bullet_draws_one_picture_for_each_character() {
 }
 
 /// A picture bullet whose relationship names a part the package does not
-/// hold, or a picture there is no renderer for (WMF), is still drawn at its
+/// hold, or a picture that cannot be read, is still drawn at its
 /// frame: the painter shows the placeholder of a picture that cannot be
 /// drawn there, as it does for any such picture.
 #[test]
@@ -28970,8 +28973,8 @@ fn a_picture_bullet_that_cannot_be_drawn_stands_at_its_frame() {
     let bullet = vml_bullet("width:9pt;height:18pt");
     let missing = layout(pic_bullet_docx("o", &bullet, true, "media/missing.png"));
     assert_one_em_bullet("a part not in the package", bullet_draws(&missing, BULLET_PIC));
-    let wmf = unzip_add(pic_bullet_docx("o", &bullet, true, "media/bullet.wmf"), "word/media/bullet.wmf", "W");
-    assert_one_em_bullet("wmf", bullet_draws(&layout(wmf), BULLET_PIC));
+    let broken = unzip_add(pic_bullet_docx("o", &bullet, true, "media/bullet.wmf"), "word/media/bullet.wmf", "W");
+    assert_one_em_bullet("a part that is no picture", bullet_draws(&layout(broken), BULLET_PIC));
 }
 
 /// A level that names no picture bullet, and one whose bullet holds no

@@ -11,9 +11,11 @@ use crate::engine::fonts::FontCache;
 use crate::engine::paint::Painter;
 
 use super::records::{self, EmrRecord};
-use super::{dc, dib, render, EmfPicture};
+use super::{dc, dib, render, Metafile};
 
-fn parse(bytes: &[u8]) -> Option<EmfPicture> {
+mod wmf;
+
+fn parse(bytes: &[u8]) -> Option<Metafile> {
     super::parse(bytes, &mut usize::MAX.clone())
 }
 
@@ -381,7 +383,6 @@ fn parses_synthetic_emf_records() {
     assert_eq!(txt.reference.y, 5);
 
     assert!(pic.records.iter().any(|r| matches!(r, EmrRecord::LineTo(p) if p.x == 90 && p.y == 40)));
-    assert!(pic.records.iter().any(|r| matches!(r, EmrRecord::Eof)));
 }
 
 // ── (3) Painter-op mapping (placement scaling + record→Painter) ─────────────
@@ -438,6 +439,19 @@ fn a_picture_fills_its_place_with_its_frame() {
     // Without the size of a device unit, or without a frame, by what is drawn.
     assert_eq!(place([10, 10, 19, 19], [0, 0, 400, 200], 0), ((0.0, 0.0), (200.0, 100.0)));
     assert_eq!(place([10, 10, 19, 19], [0; 4], 192), ((0.0, 0.0), (200.0, 100.0)));
+}
+
+/// The mode whose units are as high as wide has a viewport before the file gives one: the
+/// device, which is 1920 by 1080 pixels here, with y going up.
+#[test]
+fn an_isotropic_picture_can_do_without_a_viewport() {
+    let ops = drawn(|w| {
+        w.record(records::EMR_SETMAPMODE, &b_u32(7));
+        w.record(records::EMR_SETWINDOWEXTEX, &[2160, 2160].map(b_i32).concat());
+        w.record(records::EMR_SETWINDOWORGEX, &[-20, 40].map(b_i32).concat());
+        w.record(records::EMR_LINETO, &[60, -10].map(b_i32).concat());
+    }, &FontCache::new());
+    assert!(ops.contains(&Op::LineTo(80.0, 50.0)), "{ops:?}");
 }
 
 fn idx(ops: &[Op], target: &Op) -> usize {
@@ -605,7 +619,7 @@ fn image_line(rel: &str) -> crate::wml::page::PagedLine {
 }
 
 /// The synthetic picture as the Viewer caches it for the image `rel`.
-fn named(rel: &str) -> std::rc::Rc<EmfPicture> {
+fn named(rel: &str) -> std::rc::Rc<Metafile> {
     let mut pic = parse(&synth_emf()).expect("parse");
     pic.rel = rel.to_string();
     std::rc::Rc::new(pic)
@@ -1072,14 +1086,37 @@ fn a_bitmap_at_the_end_of_the_plane_does_no_harm() {
     }
 }
 
+/// The bytes that the records of a picture take.
+fn record_bytes(pic: &Metafile) -> usize {
+    pic.records.iter().map(|record| size_of::<EmrRecord>() + record.heap_bytes()).sum()
+}
+
 /// One bit of a file is four bytes of memory.
 #[test]
 fn the_bitmaps_of_a_document_take_only_so_much_memory() {
     let itype = records::EMR_BITBLT;
     let one = emf_with(itype, &bitmap_body(itype, COPY, (64, 64, 1), &[0; 8], &[0; 8 * 64]));
-    let mut left = 64 * 64 * 4 * 2 + 1;
+    let records = record_bytes(&parse(&one).expect("a picture"));
+    let mut left = 64 * 64 * 4 * 2 + 3 * records;
     let has = |left: &mut usize| super::parse(&one, left).expect("a picture").blits.len();
     assert_eq!([has(&mut left), has(&mut left), has(&mut left)], [1, 1, 0]);
+    assert_eq!(left, 0);
+}
+
+/// A record of eight bytes is over a hundred in memory.
+#[test]
+fn the_records_of_a_document_take_only_so_much_memory() {
+    let mut w = EmfWriter::new();
+    w.record(records::EMR_HEADER, &header_body((0, 0, 10, 10)));
+    w.record(records::EMR_LINETO, &[b_i32(5), b_i32(5)].concat());
+    for _ in 0..1000 {
+        w.record(records::EMR_SAVEDC, &[]);
+    }
+    let emf = w.finish();
+    let mut left = 100 * size_of::<EmrRecord>() + 1;
+    assert_eq!(super::parse(&emf, &mut left).expect("a picture").records.len(), 100);
+    assert_eq!(left, 1);
+    assert!(super::parse(&emf, &mut left).is_none(), "nothing of the next one");
 }
 
 /// Where the characters of `text` stand that is aligned by `align` to x = 100, with the steps `dx`.
@@ -1268,6 +1305,42 @@ fn a_text_in_a_symbol_font_has_the_characters_of_that_font() {
     w.record(records::EMR_EOF, &[0u8; 12]);
     let fonts = parse(&w.finish()).expect("a picture").text_fonts();
     assert!(!fonts.is_empty() && fonts.iter().all(|font| font.face != "Symbol"), "{fonts:?}");
+}
+
+/// Signs of the two fonts that only the equation editor has: brackets with a letter, dots and a
+/// hat, whose size is not that of their text.
+#[test]
+fn an_equation_has_its_brackets_and_dots() {
+    let signs = |face: &str, text: &str| {
+        let ops = drawn(|w| {
+            font_in(w, face, 0);
+            w.record(records::EMR_EXTTEXTOUTW, &ext_text_out_w_body(0, 0, text));
+        }, &FontCache::new());
+        let sizes: Vec<String> = ops.iter().filter_map(|op| if let Op::Font(font) = op { font.split("px").next().map(str::to_owned) } else { None }).collect();
+        (texts(&ops).iter().map(|(text, ..)| *text).collect::<String>(), sizes)
+    };
+    assert_eq!(signs("Fences", "afLN"), ("()⎡⎣".into(), ["italic bold 32", "italic bold 20", "italic bold 32", "italic bold 20"].map(String::from).to_vec()));
+    assert_eq!(signs("MT Extra", "$KM").0, "ˆ…⋮");
+    assert_eq!(signs("MT Symbol", "a").0, "α");
+    assert_eq!(signs("Arial", "a$K").0, "a$K");
+}
+
+/// The text of a text box ends at the box.
+#[test]
+fn a_text_is_cut_off_at_its_rectangle_if_it_asks_for_that() {
+    let clips = |options: u32| {
+        let mut body = ext_text_out_w_body(0, 0, "long");
+        body[44..48].copy_from_slice(&b_u32(options));
+        body[48..64].copy_from_slice(&[10, 20, 30, 60].map(b_i32).concat());
+        let ops = drawn(|w| {
+            w.record(records::EMR_EXTTEXTOUTW, &body);
+        }, &FontCache::new());
+        let at = |of: &Op| ops.iter().position(|op| op == of);
+        let is_open = at(&Op::Clip) < at(&Op::FillText("long".into(), 0.0, 0.0)) && at(&Op::Restore) == Some(ops.len() - 1);
+        (at(&Op::Rect(20.0, 40.0, 40.0, 80.0)).is_some() && is_open, ops.contains(&Op::Clip))
+    };
+    assert_eq!(clips(records::ETO_CLIPPED), (true, true));
+    assert_eq!(clips(0), (false, false));
 }
 
 /// The top of a line is the ascent of the font above its letters' foot, and its bottom the
