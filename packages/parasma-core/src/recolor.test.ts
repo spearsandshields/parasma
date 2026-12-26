@@ -72,38 +72,51 @@ describe("a picture in other colours", () => {
   it("is drawn in place of the picture, with the same part of it", () => {
     const own = picture(40, 20);
     const drawn: unknown[][] = [];
-    const ctx = { drawImage: (...args: unknown[]) => drawn.push(args) } as unknown as CanvasRenderingContext2D;
+    const ctx = { drawImage: (...args: unknown[]) => drawn.push(args), getTransform: () => ({ a: 1, b: 0, c: 0, d: 1 }) } as unknown as CanvasRenderingContext2D;
     const stream = Float64Array.from([OP_DRAW_IMAGE_RECOLORED, 0, 1, 0.5, 0, 0.5, 1, 7, 8, 90, 100]);
     replayDisplayList(ctx, stream, ["rId7", GRAY], new Map([["rId7", own]]));
-    expect(drawn).toEqual([[recolored(own, GRAY, {}), 20, 0, 20, 20, 7, 8, 90, 100]]);
+    expect(drawn).toEqual([[recolored(own, GRAY, 5, {}), 20, 0, 20, 20, 7, 8, 90, 100]]);
     expect(drawn[0]![0]).not.toBe(own);
   });
 
   it("is made once for each picture and change, until the picture is closed", () => {
     const [one, two] = [picture(40, 20), picture(40, 20)];
-    const first = recolored(one, GRAY, {});
-    expect(recolored(one, GRAY, {})).toBe(first);
-    expect(recolored(two, GRAY, {})).not.toBe(first);
-    expect(recolored(one, '{"threshold":0.5}', {})).not.toBe(first);
+    const first = recolored(one, GRAY, 1, {});
+    expect(recolored(one, GRAY, 1, {})).toBe(first);
+    expect(recolored(two, GRAY, 1, {})).not.toBe(first);
+    expect(recolored(one, '{"threshold":0.5}', 1, {})).not.toBe(first);
     (one as { width: number }).width = 0; // what `close()` does to a bitmap
     forgetClosedPictures();
     expect(first.width).toBe(0);
-    expect(recolored(two, GRAY, {}).width).toBe(40);
+    expect(recolored(two, GRAY, 1, {}).width).toBe(40);
   });
 
   it("has a bounded size, and all that are kept have too", () => {
-    const huge = recolored(picture(20_000, 5_000), GRAY, {});
+    const huge = recolored(picture(20_000, 5_000), GRAY, 1, {});
     expect(huge.width / huge.height).toBeCloseTo(4, 2);
     expect(huge.width * huge.height).toBeLessThanOrEqual(2 ** 23);
-    for (let i = 0; i < 40; i++) recolored(picture(20_000, 5_000), GRAY, {});
+    for (let i = 0; i < 40; i++) recolored(picture(20_000, 5_000), GRAY, 1, {});
     expect(made.reduce((sum, { width, height }) => sum + width * height, 0)).toBeLessThanOrEqual(2 ** 26);
+  });
+
+  it("is made as large as it is shown, and again only where that doubles", () => {
+    const large = picture(4000, 2000);
+    const shown = (at: number) => recolored(large, GRAY, at, {});
+    expect([1, 0.5, 0.3, 0.05].map((at) => shown(at).width)).toEqual([4000, 2000, 2000, 250]);
+    expect(shown(0.26)).toBe(shown(0.5));
+    // A page of many photographs, each of 24 megapixels, has them all.
+    const allowance = {};
+    const photos = Array.from({ length: 40 }, () => picture(6000, 4000));
+    expect(photos.filter((photo) => recolored(photo, GRAY, 0.05, allowance) === photo)).toEqual([]);
+    // One colour of a picture is looked for before that is made smaller.
+    expect(recolored(large, '{"from":[0,0,0],"to":[0,0,0,0]}', 0.05, {}).width).toBe(4000);
   });
 
   it("stays as it was once a paint has made too many of them", () => {
     const allowance = { pixels: 1 };
     const [one, two] = [picture(40, 20), picture(40, 20)];
-    expect(recolored(one, GRAY, allowance)).not.toBe(one);
-    expect(recolored(two, GRAY, allowance)).toBe(two);
-    expect(recolored(one, GRAY, allowance)).not.toBe(one);
+    expect(recolored(one, GRAY, 1, allowance)).not.toBe(one);
+    expect(recolored(two, GRAY, 1, allowance)).toBe(two);
+    expect(recolored(one, GRAY, 1, allowance)).not.toBe(one);
   });
 });

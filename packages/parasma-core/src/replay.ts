@@ -89,6 +89,12 @@ export const OP_DRAW_WITH_EFFECTS = 47;
 export const TILE_LINE = 0;
 export const TILE_DOT = 1;
 
+/** How many device px a pixel of a picture takes that is drawn `x` by `y` large: the more of both sides. */
+function magnified(ctx: CanvasRenderingContext2D, x: number, y: number): number {
+  const { a, b, c, d } = ctx.getTransform();
+  return Math.max(Math.hypot(a, b) * x, Math.hypot(c, d) * y);
+}
+
 /** One rasterisable pattern-tile primitive (mirrors the Rust `TilePrim`). */
 type TilePrim =
   | { tag: typeof TILE_LINE; x1: number; y1: number; x2: number; y2: number; lw: number }
@@ -497,7 +503,7 @@ export function replayDisplayList(
         // engine never records an empty source, so `sw`, `sh` are above 0.
         if (onImageDraw && key.startsWith("emf-pic:")) onImageDraw(key, dw / sw, dh / sh);
         const own = images.get(key);
-        const bm = own && recolor ? recolored(own, recolor, allowance) : own;
+        const bm = own && recolor ? recolored(own, recolor, magnified(ctx, dw / (sw * own.width), dh / (sh * own.height)), allowance) : own;
         if (bm) ctx.drawImage(bm, sx * bm.width, sy * bm.height, sw * bm.width, sh * bm.height, dx, dy, dw, dh);
         else if (!leavesMissing) drawImagePlaceholder(ctx, dx, dy, dw, dh);
         break;

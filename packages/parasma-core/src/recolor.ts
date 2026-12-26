@@ -80,7 +80,7 @@ export function spend(allowance: Allowance, pixels: number): boolean {
 
 /**
  * The most pixels of one picture whose colours are changed: those of a slide on a screen
- * of four thousand a side. A larger one is made smaller first.
+ * of four thousand a side. What would have more is made smaller first.
  */
 const PICTURE_PIXELS = 2 ** 23;
 /** The most pixels that are kept of all of them, 256 MiB. */
@@ -90,7 +90,7 @@ interface Kept {
   source: ImageBitmap;
   canvas: HTMLCanvasElement;
 }
-/** By the number of the bitmap and the change, the one drawn last at the end. */
+/** By the number of the bitmap, how often it is halved, and the change, the one drawn last at the end. */
 const kept = new Map<string, Kept>();
 const numbers = new WeakMap<ImageBitmap, number>();
 let nextNumber = 0;
@@ -109,19 +109,24 @@ export function forgetClosedPictures(): void {
 
 /**
  * `source` in the colours that the text `recolor` says, or itself where `allowance` is
- * used up or the page has no canvas for it.
+ * used up or the page has no canvas for it. Each of its pixels takes `shown` of the page's.
  */
-export function recolored(source: ImageBitmap, recolor: string, allowance: Allowance): ImageBitmap | HTMLCanvasElement {
+export function recolored(source: ImageBitmap, recolor: string, shown: number, allowance: Allowance): ImageBitmap | HTMLCanvasElement {
   let number = numbers.get(source);
   if (number === undefined) numbers.set(source, (number = nextNumber++));
-  const key = `${number} ${recolor}`;
+  const change = JSON.parse(recolor) as Recolor;
+  // As large as it is shown, by halves, so that a zoom makes few of them. Not where single
+  // colours count: an edge that is made smaller has others.
+  const whole = change.from || change.threshold !== undefined || !(shown > 0);
+  const halves = whole ? 0 : Math.max(0, Math.floor(-Math.log2(shown)));
+  const key = `${number} ${halves} ${recolor}`;
   const known = kept.get(key);
   if (known) {
     kept.delete(key);
     kept.set(key, known);
     return known.canvas;
   }
-  const scale = Math.min(1, Math.sqrt(PICTURE_PIXELS / (source.width * source.height)));
+  const scale = Math.min(2 ** -halves, Math.sqrt(PICTURE_PIXELS / (source.width * source.height)));
   const [width, height] = [source.width, source.height].map((side) => Math.max(1, Math.floor(side * scale))) as [number, number];
   if (!spend(allowance, width * height)) return source;
   // The pixels are read back from one in memory. The one that is kept is not.
@@ -130,10 +135,11 @@ export function recolored(source: ImageBitmap, recolor: string, allowance: Allow
   canvas.height = work.height = height;
   const [to, from] = [canvas.getContext("2d"), work.getContext("2d", { willReadFrequently: true })];
   if (!to || !from) return source;
+  from.imageSmoothingQuality = "high";
   from.drawImage(source, 0, 0, width, height);
   const image = from.getImageData(0, 0, width, height);
   work.width = work.height = 0;
-  recolorPixels(image.data, JSON.parse(recolor) as Recolor);
+  recolorPixels(image.data, change);
   to.putImageData(image, 0, 0);
   kept.set(key, { source, canvas });
   keptPixels += width * height;
