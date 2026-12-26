@@ -22,7 +22,7 @@ use crate::engine::fonts::FontCache;
 use crate::engine::geom::{connector_path, open_path_ends, Insets, PathCmd};
 use crate::engine::images::PictureStyle;
 use crate::engine::shape::{
-    blip_alpha_mod_fix, blip_fill_crop, outer_shadow, preset_geometry, shape_line, LineEnds,
+    blip_alpha_mod_fix, blip_fill_crop, preset_geometry, shape_line, shape_shadow, LineEnds,
     ShapeFill, ShapeOutline, ShapePaint,
 };
 use crate::engine::text_body::{
@@ -53,7 +53,7 @@ pub(crate) struct SlidePage {
     pub width: f64,
     /// Page height in CSS px (from `p:sldSz@cy`, §19.2.1.39, EMU → px).
     pub height: f64,
-    /// The fill of the background (`p:bgPr`, §19.3.1.2) of the slide, else of its
+    /// The fill of the background (`p:bg`, §19.3.1.1) of the slide, else of its
     /// layout, else of its master. The page is white under it.
     pub bg: Option<ShapeFill>,
     /// The pictures to paint (§19.3.1.x `p:pic`), drawn first (behind shapes).
@@ -513,7 +513,7 @@ pub(super) fn build_slide_page(slide: &Slide, size: (i64, i64), table_styles: &T
     for item in &slide.items {
         match &item.what {
             What::Shape(sp) => page.shapes.extend(build_shape(sp, item.group, slide, size, font_cache)),
-            What::Line(line) => page.connectors.extend(build_slide_connector(line, theme)),
+            What::Line(line) => page.connectors.extend(build_slide_connector(line, slide)),
             What::Picture(pic) => {
                 let (x, y, w, h) = px_box(pic.own);
                 page.pictures.push(SlidePicture { x, y, w, h, image_key: pic.key.clone(), style: picture_style(pic, theme), link: pic.link.clone() });
@@ -569,13 +569,8 @@ fn build_shape(sp: &Sp, group: GroupTransform, slide: &Slide, (sld_cx, sld_cy): 
     let (x, y, w, h) = frame;
     // The shadow turns with the shape's own `a:xfrm`; a group's turn of it
     // is not read (see `OuterShadow::of`).
-    //
-    // Deviation, declared: a deck's format scheme (`a:fmtScheme`,
-    // §20.1.4.1.14) is not read, so a shape or connector styled by its
-    // theme draws `ShapePaint`'s approximations: a solid fill, Office
-    // 2013's line widths, and no shadow.
     let own_turn = Transform::of_xfrm(sp.props.typed.transform.as_deref());
-    let paint = ShapePaint::of(&sp.props, sp.style.as_ref(), None, (w, h), own_turn, &|v| resolve_scheme_color(v, &slide.theme));
+    let paint = ShapePaint::of(&sp.props, sp.style.as_ref(), slide.layout.master.format.as_deref(), (w, h), own_turn, &|v| resolve_scheme_color(v, &slide.theme));
     // Skip shapes contributing nothing: no text, no fill, no outline, AND
     // neither a geometry nor a `<p:style>` ref (a style-matrix shape always
     // renders, and a geometry-only shape is kept so a later fill source
@@ -607,10 +602,10 @@ fn build_shape(sp: &Sp, group: GroupTransform, slide: &Slide, (sld_cx, sld_cy): 
 /// the connector's `a:xfrm` box (off/ext/rot/flipH/flipV), its `prstGeom` preset
 /// (`line`/`straightConnector1`/`bentConnector*`/`curvedConnector*`), its `a:ln`
 /// outline (colour → its own line fill → `<p:style>` lnRef, width, dash), the
-/// shadow its `a:effectLst` casts, and
+/// shadow that its effects or those of its style cast, and
 /// its `a:headEnd`/`a:tailEnd` arrowheads. Returns `None` when no line colour
 /// resolves (nothing to stroke) or the box has zero extent (no segment).
-fn build_slide_connector(c: &Sp, theme: &BodyTheme) -> Option<SlideConnector> {
+fn build_slide_connector(c: &Sp, slide: &Slide) -> Option<SlideConnector> {
     let spr = &c.props.typed;
     let (x, y, w_px, h_px) = px_box(c.own?);
     // A zero-area box is still a valid connector IF one axis is non-zero (a
@@ -628,8 +623,9 @@ fn build_slide_connector(c: &Sp, theme: &BodyTheme) -> Option<SlideConnector> {
     let path = connector_path(&preset, &adjs, (w_px, h_px), (flip_h, flip_v));
 
     // No line → no connector (a connector is its line).
-    let scheme = |v: &ooxml_dml::types::STSchemeColorVal| resolve_scheme_color(v, theme);
-    let line = shape_line(spr, c.style.as_ref(), None, &scheme)?;
+    let scheme = |v: &ooxml_dml::types::STSchemeColorVal| resolve_scheme_color(v, &slide.theme);
+    let format = slide.layout.master.format.as_deref();
+    let line = shape_line(spr, c.style.as_ref(), format, &scheme)?;
     let LineEnds { head: head_arrow, tail: tail_arrow } = open_path_ends(&path).map(|at| line.ends(at)).unwrap_or_default();
 
     Some(SlideConnector {
@@ -642,7 +638,7 @@ fn build_slide_connector(c: &Sp, theme: &BodyTheme) -> Option<SlideConnector> {
         outline: line.outline,
         head_arrow,
         tail_arrow,
-        shadow: spr.effect_properties.as_deref().and_then(|e| outer_shadow(e, &scheme, Transform { rot, ..Transform::default() })),
+        shadow: shape_shadow(spr, c.style.as_ref(), format, &scheme, Transform { rot, ..Transform::default() }),
     })
 }
 

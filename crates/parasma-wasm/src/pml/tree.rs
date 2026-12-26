@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use ooxml_dml::types::{
-    BlipFillProperties, CTShapeProperties, CTTable, CTTextBodyProperties, CTTextListStyle, EGFillProperties, ShapeStyle, TextParagraph,
+    BlipFillProperties, CTShapeProperties, CTStyleMatrixReference, CTTable, CTTextBodyProperties, CTTextListStyle, EGFillProperties, ShapeStyle, TextParagraph,
 };
 use ooxml_opc::Relationships;
 use ooxml_xml::RawXmlElement;
@@ -117,11 +117,18 @@ pub(crate) struct Item {
     pub(crate) what: What,
 }
 
+/// The background of a slide, a layout or a master (`p:bg`, §19.3.1.1).
+pub(super) enum Bg {
+    /// The fill in `p:bgPr` (§19.3.1.2).
+    Own(EGFillProperties),
+    /// The fill of the theme that `p:bgRef` names, and its colour (§19.3.1.3).
+    Style(CTStyleMatrixReference),
+}
+
 /// What a slide, a layout or a master has besides its objects.
 #[derive(Default)]
 pub(super) struct Part {
-    /// The fill of its background (`p:bg/p:bgPr`, §19.3.1.2).
-    pub(super) bg: Option<EGFillProperties>,
+    pub(super) bg: Option<Bg>,
     /// `p:clrMap` (§19.3.1.6) of a master.
     pub(super) clr_map: Option<RawXmlElement>,
     /// `p:clrMapOvr` (§19.3.1.7) of a layout or a slide.
@@ -211,10 +218,7 @@ impl<'b> Reader<'_, 'b> {
         let mut part = Part::default();
         let on_slide = Held { holder: Holder::Slide, group: GroupTransform::IDENTITY, fill: None };
         each_element(xml, &["sld", "sldLayout", "sldMaster"], &["cSld", "spTree"], &mut |element| match xml_local_name(&element.name) {
-            "bg" => part.bg = child(&element, "bgPr").and_then(fill_of).and_then(parse_as).map(|mut fill| {
-                key_picture(Some(&mut fill), &mut |id| Some(self.picture(id)));
-                fill
-            }),
+            "bg" => part.bg = self.background(&element),
             "clrMap" => part.clr_map = Some(element),
             "clrMapOvr" => part.clr_map_ovr = Some(element),
             "txStyles" => part.tx_styles = Some(element),
@@ -228,8 +232,17 @@ impl<'b> Reader<'_, 'b> {
         Some(part)
     }
 
+    fn background(&mut self, element: &RawXmlElement) -> Option<Bg> {
+        if let Some(style) = child(element, "bgRef") {
+            return parse_as(style).map(Bg::Style);
+        }
+        let mut fill = parse_as(fill_of(child(element, "bgPr")?)?)?;
+        key_picture(Some(&mut fill), &mut |id| Some(self.picture(id)));
+        Some(Bg::Own(fill))
+    }
+
     /// The key of the picture `id`, whose bytes are kept. One without a file draws nothing.
-    fn picture(&mut self, id: &str) -> String {
+    pub(super) fn picture(&mut self, id: &str) -> String {
         let key = image_key(&self.keys, id);
         let Files { pkg, media, images, keys, .. } = &mut *self.files;
         if let Some(rel) = self.rels.get(id).filter(|_| keys.insert(key.clone())) {

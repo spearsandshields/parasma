@@ -5,19 +5,19 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use ooxml_dml::types::{CTTextListStyle, EGFillProperties};
+use ooxml_dml::types::{CTStyleMatrix, CTTextListStyle};
 use ooxml_pml::types::CTSlideMasterTextStyles;
 use ooxml_xml::RawXmlElement;
 
 use super::shape::{layout_placeholder_geom, LayoutGeom, MasterTextStyles};
 use super::table::{parse_table_styles, TableStyles};
-use super::tree::{each_element, Files, Item, Part, Reader, What};
+use super::tree::{each_element, Bg, Files, Item, Part, Reader, What};
 use super::{DEFAULT_SLD_CX_EMU, DEFAULT_SLD_CY_EMU, REL_SLIDE};
-use crate::engine::fonts::theme_colors;
+use crate::engine::fonts::{format_scheme, theme_colors};
 use crate::engine::images::{ImageBytes, PartBytes};
 use crate::engine::opc::{rel_type, resolve_target, OpcPackage};
 use crate::engine::raw_xml::{child, raw_attr, xml_local_name};
-use crate::engine::shape::{explicit_fill, ShapeFill};
+use crate::engine::shape::{explicit_fill, style_fill, ShapeFill};
 use crate::engine::text_body::{list_style_from, resolve_scheme_color, BodyTheme, ThemeFontScheme};
 use crate::engine::typed_xml::parse_as;
 
@@ -47,7 +47,9 @@ pub(super) struct Master {
     pub(super) theme: Rc<BodyTheme>,
     pub(super) places: LayoutGeom,
     pub(super) text: MasterTextStyles,
-    bg: Option<EGFillProperties>,
+    /// The fills, lines and effects of the theme (`a:fmtScheme`, §20.1.4.1.14).
+    pub(super) format: Option<Box<CTStyleMatrix>>,
+    bg: Option<Bg>,
 }
 
 /// A layout (`p:sldLayout`, §19.3.1.39), the same.
@@ -56,7 +58,7 @@ pub(super) struct Layout {
     pub(super) master: Rc<Master>,
     pub(super) places: LayoutGeom,
     theme: Rc<BodyTheme>,
-    bg: Option<EGFillProperties>,
+    bg: Option<Bg>,
 }
 
 /// A slide (`p:sld`, §19.3.1.38). One that cannot be read is blank, so that those after it
@@ -143,8 +145,14 @@ impl Made {
         let part = Reader::of(files, path, Some(place)).part(&xml)?;
         let layout = first(files, path, REL_SLIDE_LAYOUT).map(|path| self.layout(files, path)).unwrap_or_default();
         let theme = mapped(&layout.theme, &part);
-        let bg = [&part.bg, &layout.bg, &layout.master.bg].into_iter().flatten().next();
-        let bg = bg.and_then(|fill| explicit_fill(fill, &|color| resolve_scheme_color(color, &theme)));
+        // Its own background, else that of its layout, else that of its master (§19.3.1.1).
+        // Guessed: that of a layout or a master has the colours of the slide's mapping, too.
+        let scheme = |color: &_| resolve_scheme_color(color, &theme);
+        let bg = match [&part.bg, &layout.bg, &layout.master.bg].into_iter().flatten().next() {
+            Some(Bg::Own(fill)) => explicit_fill(fill, &scheme),
+            Some(Bg::Style(style)) => style_fill(style, layout.master.format.as_deref(), &scheme),
+            None => None,
+        };
         Some(Slide { items: part.items, theme, bg, layout })
     }
 
@@ -164,14 +172,16 @@ impl Made {
             return master.clone();
         }
         let part = shared_part(files, &path);
-        let theme = first(files, &path, rel_type::THEME).and_then(|path| files.read(&path));
-        let theme = theme.and_then(|xml| String::from_utf8(xml).ok()).unwrap_or_default();
+        let theme_part = first(files, &path, rel_type::THEME).unwrap_or_default();
+        let theme = files.read(&theme_part).and_then(|xml| String::from_utf8(xml).ok()).unwrap_or_default();
+        let mut pictures = Reader::of(files, &theme_part, None);
+        let format = format_scheme(&theme, &mut |id| Some(pictures.picture(id)));
         let clrmap = part.clr_map.as_ref().map(mapping).unwrap_or_default();
         let theme = Rc::new(BodyTheme { scheme: theme_colors(&theme), clrmap, fonts: ThemeFontScheme::read(&theme) });
         let styles: CTSlideMasterTextStyles = part.tx_styles.as_ref().and_then(parse_as).unwrap_or_default();
         let read = |styles: Option<Box<CTTextListStyle>>| styles.map(|styles| list_style_from(&styles, None));
         let text = MasterTextStyles { title: read(styles.title_style), body: read(styles.body_style), other: read(styles.other_style) };
-        let master = Rc::new(Master { theme, places: places(&part), text, bg: part.bg });
+        let master = Rc::new(Master { theme, places: places(&part), text, format, bg: part.bg });
         self.masters.insert(path, master.clone());
         master
     }

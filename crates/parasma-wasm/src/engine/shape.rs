@@ -504,7 +504,7 @@ pub(crate) fn explicit_fill(fill: &EGFillProperties, scheme: SchemeColor) -> Opt
     }
 }
 
-/// An explicit `spPr/blipFill` (§20.1.8.14) on a SHAPE: its blip's picture,
+/// A picture that fills (`a:blipFill`, §20.1.8.14): its blip's picture,
 /// crop and opacity. `None` for a fill with no embedded picture (a linked
 /// one, `r:link`, is not read).
 fn picture_fill(bf: &BlipFillProperties) -> Option<PictureFill> {
@@ -556,24 +556,31 @@ pub(crate) fn blip_alpha_mod_fix(bf: &BlipFillProperties) -> impl Iterator<Item 
 /// styles of `format` and 1001 and above its background fill styles.
 ///
 /// Deviations, declared: with no format scheme every idx but 0 is a solid of
-/// the reference's colour, and so is an idx past the end of its list, which
-/// the spec gives no meaning. So is a theme fill that is a picture, whose
-/// relationship is the theme part's and names no bitmap of the document's.
-fn style_fill(r: &CTStyleMatrixReference, format: Option<&CTStyleMatrix>, scheme: SchemeColor) -> Option<ShapeFill> {
+/// the reference's colour, and so is, guessed, an idx past the end of its list, which
+/// the spec gives no meaning. So is a theme fill that is a picture if the host does not
+/// draw those ([`format_scheme`](crate::engine::fonts::format_scheme)), and one in two
+/// tones (`a:duotone`, §20.1.8.23) made from that colour, which are not applied: a text
+/// is made to be read on the colour, and the bare picture can be as light as the text.
+pub(crate) fn style_fill(r: &CTStyleMatrixReference, format: Option<&CTStyleMatrix>, scheme: SchemeColor) -> Option<ShapeFill> {
     let entry = match (r.idx as usize, format) {
         (0, _) | (1000, Some(_)) => return None,
         (_, None) => None,
         (idx @ 1..1000, Some(f)) => f.fill_style_lst.fill_properties.get(idx - 1),
         (idx, Some(f)) => f.bg_fill_style_lst.fill_properties.get(idx - 1001),
     };
+    let color = || color_css(r.color_choice.as_deref(), scheme).map(ShapeFill::Solid);
     match entry {
-        None | Some(EGFillProperties::BlipFill(_)) => color_css(r.color_choice.as_deref(), scheme).map(ShapeFill::Solid),
+        None => color(),
+        Some(EGFillProperties::BlipFill(picture)) => {
+            let is_dyed = picture.blip.as_deref().is_some_and(|blip| !blip.duotone.is_empty());
+            picture_fill(picture).filter(|_| !is_dyed).map(ShapeFill::Picture).or_else(color)
+        }
         Some(fill) => explicit_fill(fill, &with_placeholder(r, scheme)),
     }
 }
 
 /// The most stops of a gradient that are read. Declared: those after them are left out, as
-/// each shape that takes its fill from a theme has a copy of them.
+/// each draw hands them all to the canvas.
 const MAX_STOPS: usize = 256;
 
 /// A gradient fill (§20.1.8.33): every `gsLst/gs`
@@ -857,7 +864,7 @@ fn shape_geometry(sp_pr: &CTShapeProperties, w_px: f64, h_px: f64, custgeom_xml:
 ///
 /// Deviation, declared: the outer shadow alone is read of an effect style
 /// (§20.1.4.1.11); its other effects, its scene and its bevel are not drawn.
-fn shape_shadow(
+pub(crate) fn shape_shadow(
     sp_pr: &CTShapeProperties,
     style: Option<&ShapeStyle>,
     format: Option<&CTStyleMatrix>,

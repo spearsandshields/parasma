@@ -35,10 +35,9 @@ use super::units::{emu_to_px, pt_to_px};
 /// What a text takes from its theme, and slides for all they draw: the 12-slot `clrScheme`
 /// (§20.1.6.2 — `dk1 lt1 dk2 lt2 accent1-6 hlink folHlink`, each already a
 /// `#rrggbb`/`RRGGBB` hex with `dk1/lt1` sysClr resolved via `lastClr`) plus the
-/// colour mapping, on slides `<p:clrMap>` (§19.3.1.6), of the placeholder names
-/// `bg1/tx1/bg2/tx2` to scheme slots (possibly SWAPPED). A `<a:schemeClr>`
-/// resolves against this: `bg1/tx1/bg2/tx2` go through `clrmap` first, every
-/// other slot (and `dk1/lt1/dk2/lt2`) reads `scheme` directly. A workbook has one, and
+/// colour mapping, on slides `<p:clrMap>` (§19.3.1.6), of the names
+/// `bg1`, `tx1`, `accent1` and so on to scheme slots (possibly SWAPPED). A `<a:schemeClr>`
+/// resolves against this ([`resolve_scheme_color`]). A workbook has one, and
 /// in a presentation each master has one, whose mapping a layout or a slide can change.
 /// An empty theme (parse miss) yields `None` for every
 /// `schemeClr` (scheme colours then drop out).
@@ -46,7 +45,7 @@ use super::units::{emu_to_px, pt_to_px};
 pub(crate) struct BodyTheme {
     /// slot name (`dk1`/`lt1`/`accent1`/…) → `RRGGBB` (no `#`).
     pub scheme: HashMap<String, String>,
-    /// placeholder name (`bg1`/`tx1`/`bg2`/`tx2`/…) → scheme slot name.
+    /// name of the mapping (`bg1`/`tx1`/`bg2`/`tx2`/…) → scheme slot name.
     pub clrmap: HashMap<String, String>,
     /// The theme `<a:fontScheme>` typefaces (§20.1.4.1.18). Runs whose
     /// `rPr` names a `+mj-…`/`+mn-…` theme ref (or no font at all) resolve

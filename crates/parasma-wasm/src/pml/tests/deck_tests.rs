@@ -3,10 +3,12 @@
 
 use std::cell::RefCell;
 
+use ooxml_dml::types::{EGFillProperties, EGLineDashProperties};
+
 use super::{build_pptx, CHART_PART, CONTENT_TYPES, TINY_PNG};
 use crate::engine::displaylist::{DrawCmd, RecordingPainter};
-use crate::engine::fonts::FontCache;
-use crate::engine::shape::ShapeFill;
+use crate::engine::fonts::{format_scheme, FontCache, MAX_OF_A_STYLE};
+use crate::engine::shape::{ShapeFill, Spread};
 use crate::pml::deck::{Deck, MAX_SLIDES};
 use crate::pml::shape::{chart_key, slide_of_chart, SlidePage};
 use crate::pml::tree::MAX_OBJECTS;
@@ -142,12 +144,12 @@ fn a_slide_and_a_layout_have_colour_maps_of_their_own() {
     let of_the_master = "<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>";
     let with = |on_layout: &str, on_slide: &str| {
         let deck = Parts::default().presentation(&["slide1"], &["slide1"]).master(1, "112233", MAP, on_layout);
-        let xml = slide(&shape(&scheme("bg1"), "x"), on_slide).replace("<p:spTree>", &format!("<p:bg><p:bgPr>{}</p:bgPr></p:bg><p:spTree>", scheme("tx1")));
+        let xml = with_background(&slide(&shape(&scheme("bg1"), "x"), on_slide), &format!("<p:bg><p:bgPr>{}</p:bgPr></p:bg>", scheme("tx1")));
         let page = deck.part("ppt/slides/slide1.xml", &xml, &[("l", "slideLayout", "../slideLayouts/slideLayout1.xml")]).pages().remove(0);
         (page.bg.clone(), page.shapes[0].paint.solid_fill_hex().map(str::to_owned))
     };
-    let dark = (Some(ShapeFill::Solid("#ffffff".to_string())), Some("#000000".to_string()));
-    let light = (Some(ShapeFill::Solid("#000000".to_string())), Some("#ffffff".to_string()));
+    let dark = (solid("#ffffff"), Some("#000000".to_string()));
+    let light = (solid("#000000"), Some("#ffffff".to_string()));
     assert_eq!(with("", of_the_master), light);
     assert_eq!(with("", &anew(DARK)), dark);
     assert_eq!(with(&anew(DARK), ""), dark);
@@ -189,6 +191,123 @@ fn a_chart_has_the_theme_of_its_slide() {
     assert_eq!([has(0, "#112233"), has(0, "#ed7d31")], [true, false]);
     assert_eq!([has(1, "#445566"), has(1, "#ed7d31")], [false, true], "through the mapping of its master");
     assert_eq!((slide_of_chart(&chart_key(12, "rId3")), slide_of_chart("chart::rId3")), (Some(12), None));
+}
+
+// ─── The styles of a theme ──────────────────────────────────────────────────
+
+/// `deck` with the format scheme `styles` in its first theme, whose relationship `p` is a
+/// picture.
+fn styled(mut deck: Parts, styles: &str) -> Parts {
+    let theme = "ppt/theme/theme1.xml";
+    let at = deck.0.iter().position(|(name, _)| name == theme).expect("a theme");
+    let xml = deck.0.remove(at).1.replace("</a:themeElements>", &format!("<a:fmtScheme>{styles}</a:fmtScheme></a:themeElements>"));
+    deck.0.retain(|(name, _)| !name.contains("theme/_rels/theme1"));
+    deck.part(theme, &xml, &[("p", "image", "../media/theme.png")]).part("ppt/media/theme.png", "", &[])
+}
+
+/// Three fills, three lines, two effects and four fills for backgrounds, in the colour of
+/// the reference.
+const STYLES: &str = r#"<a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:gradFill><a:gsLst><a:gs pos="0"><a:schemeClr val="phClr"/></a:gs><a:gs pos="100000"><a:srgbClr val="00FF00"/></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill><a:blipFill><a:blip r:embed="p"/><a:tile/></a:blipFill></a:fillStyleLst><a:lnStyleLst><a:ln w="9525"/><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="38100"/></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst><a:outerShdw dist="9525" dir="0"><a:schemeClr val="phClr"/></a:outerShdw></a:effectLst></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:gradFill><a:gsLst><a:gs pos="0"><a:schemeClr val="phClr"/></a:gs><a:gs pos="100000"><a:srgbClr val="00FF00"/></a:gs></a:gsLst><a:path path="circle"><a:fillToRect l="100000" t="100000"/></a:path></a:gradFill><a:blipFill><a:blip r:embed="p"/></a:blipFill><a:blipFill><a:blip r:embed="p"><a:duotone><a:schemeClr val="phClr"/><a:srgbClr val="FFFFFF"/></a:duotone></a:blip></a:blipFill></a:bgFillStyleLst>"#;
+
+/// `p:bg` with the fill `idx` of the theme in the colour `color`.
+fn by_reference(idx: u32, color: &str) -> String {
+    format!(r#"<p:bg><p:bgRef idx="{idx}"><a:schemeClr val="{color}"/></p:bgRef></p:bg>"#)
+}
+
+fn with_background(xml: &str, bg: &str) -> String {
+    xml.replace("<p:spTree", &format!("{bg}<p:spTree"))
+}
+
+fn solid(hex: &str) -> Option<ShapeFill> {
+    Some(ShapeFill::Solid(hex.to_string()))
+}
+
+/// §19.3.1.3: 0 and 1000 are no background, 1 to 999 a fill of the theme and 1001 on one of
+/// its background fills, in the colour of the reference.
+#[test]
+fn a_background_by_reference_is_a_fill_of_the_theme() {
+    let background = |idx: u32| {
+        let deck = styled(Parts::default().presentation(&["slide1"], &["slide1"]).master(1, "112233", MAP, ""), STYLES);
+        let xml = with_background(&slide("", ""), &by_reference(idx, "accent1"));
+        deck.part("ppt/slides/slide1.xml", &xml, &[("l", "slideLayout", "../slideLayouts/slideLayout1.xml")]).pages().remove(0).bg
+    };
+    let gradient = |spread: Spread| Some(ShapeFill::Gradient { stops: [(0.0, "#112233".to_string()), (1.0, "#00ff00".to_string())].into(), spread });
+    let is_picture = |fill: Option<ShapeFill>| matches!(fill, Some(ShapeFill::Picture(picture)) if picture.key == "pml::ppt/theme/theme1.xml::p");
+    assert_eq!([0, 1000].map(background), [None, None]);
+    assert_eq!([1, 1001].map(background), [solid("#112233"), solid("#112233")]);
+    assert_eq!(background(2), gradient(Spread::Line(90.0)));
+    assert_eq!(background(1002), gradient(Spread::Point(1.0, 1.0)));
+    assert!([3, 1003].map(background).into_iter().all(is_picture));
+    assert_eq!(background(1004), solid("#112233"), "a picture in tones of the colour");
+    assert_eq!([4, 999, 1005].map(background), [(); 3].map(|()| solid("#112233")), "past the end of a list");
+}
+
+/// §19.3.1.1: a slide without a background has that of its layout, else that of its master,
+/// in the colours of its own mapping.
+#[test]
+fn a_background_comes_from_the_layout_or_the_master() {
+    let shown = |own: &str, on_layout: &str, map: &str| {
+        let mut deck = Parts::default().presentation(&["slide1"], &["slide1"]).master(1, "112233", MAP, &format!("<p:cSld>{on_layout}<p:spTree/></p:cSld>"));
+        let master = deck.0.iter_mut().find(|(name, _)| name == "ppt/slideMasters/slideMaster1.xml").expect("a master");
+        master.1 = with_background(&master.1, &by_reference(1001, "bg1"));
+        let xml = with_background(&slide("", map), own);
+        styled(deck, STYLES).part("ppt/slides/slide1.xml", &xml, &[("l", "slideLayout", "../slideLayouts/slideLayout1.xml")]).pages().remove(0).bg
+    };
+    let accents = [by_reference(1001, "accent1"), by_reference(1001, "accent2")];
+    assert_eq!(shown("", "", ""), solid("#ffffff"));
+    assert_eq!(shown("", &accents[0], ""), solid("#112233"));
+    assert_eq!(shown(&accents[1], &accents[0], ""), solid("#ed7d31"));
+    assert_eq!(shown(&by_reference(0, "bg1"), &accents[0], ""), None, "no background is one, too");
+    assert_eq!(shown("", "", &format!("<p:clrMapOvr><a:overrideClrMapping {DARK}/></p:clrMapOvr>")), solid("#000000"));
+}
+
+/// §20.1.4.1.14: the style of a shape names a fill, a line and an effect of the theme.
+#[test]
+fn a_shape_has_the_styles_of_the_theme() {
+    let style = |fill: u32| {
+        let r = |name: &str, idx: u32, color: &str| format!(r#"<a:{name} idx="{idx}"><a:schemeClr val="{color}"/></a:{name}>"#);
+        format!("<p:style>{}{}{}{}</p:style>", r("lnRef", 2, "accent2"), r("fillRef", fill, "accent1"), r("effectRef", 2, "accent1"), r#"<a:fontRef idx="minor"/>"#)
+    };
+    let object = |fill: u32| shape(r#"<a:prstGeom prst="rect"/>"#, "").replace("<p:txBody>", &(style(fill) + "<p:txBody>"));
+    let line = format!(r#"<p:cxnSp><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="0"/></a:xfrm><a:prstGeom prst="line"/></p:spPr>{}</p:cxnSp>"#, style(0));
+    let deck = Parts::default().presentation(&["slide1"], &["slide1"]).master(1, "112233", MAP, "").slide("slide1", 1, &(object(2) + &object(3) + &line));
+    let page = styled(deck, STYLES).pages().remove(0);
+    let [gradient, picture] = &page.shapes[..] else { panic!("two shapes") };
+    assert!(matches!(&gradient.paint.fill, Some(ShapeFill::Gradient { stops, .. }) if stops[0].1 == "#112233"));
+    assert!(matches!(&picture.paint.fill, Some(ShapeFill::Picture(_))));
+    let outline = gradient.paint.outline.as_ref().expect("a line");
+    assert_eq!((outline.color.as_str(), outline.width_px), ("#ed7d31", 2.0));
+    assert_eq!(gradient.paint.shadow.as_ref().map(|shadow| (shadow.dx, shadow.color.as_str())), Some((1.0, "#112233")));
+    let line = &page.connectors[0];
+    assert_eq!((line.outline.color.as_str(), line.outline.width_px, line.shadow.is_some()), ("#ed7d31", 2.0, true));
+}
+
+/// §20.1.8.46: a gradient that runs from a corner is a circle about it, over white, as far
+/// as the corner across.
+#[test]
+fn a_gradient_from_a_corner_paints_the_whole_slide() {
+    let deck = Parts::default().presentation(&["slide1"], &["slide1"]).master(1, "112233", MAP, "");
+    let xml = with_background(&slide("", ""), &by_reference(1002, "accent1"));
+    let deck = styled(deck, STYLES).part("ppt/slides/slide1.xml", &xml, &[("l", "slideLayout", "../slideLayouts/slideLayout1.xml")]);
+    let all = DrawCmd::FillRect { x: 0.0, y: 0.0, w: 960.0, h: 720.0 };
+    let gradient = DrawCmd::SetRadialGradient { x0: 960.0, y0: 720.0, r0: 0.0, x1: 960.0, y1: 720.0, r1: 1200.0, stops: vec![(0.0, "#112233".to_string()), (1.0, "#00ff00".to_string())] };
+    assert_eq!(drawn(&deck)[0][..4], [DrawCmd::SetFillStyle("#ffffff".to_string()), all.clone(), gradient, all]);
+}
+
+/// Each shape with a style has a copy of its gradient and of its dashes.
+#[test]
+fn a_style_of_a_theme_has_so_many_colours_and_dashes_at_most() {
+    let stops: String = (0..MAX_OF_A_STYLE + 9).map(|i| format!(r#"<a:gs pos="{i}"><a:schemeClr val="phClr"/></a:gs>"#)).collect();
+    let dashes = r#"<a:ds d="100000" sp="100000"/>"#.repeat(MAX_OF_A_STYLE + 9);
+    let styles = format!(
+        r#"<a:fillStyleLst><a:gradFill><a:gsLst>{stops}</a:gsLst></a:gradFill></a:fillStyleLst><a:lnStyleLst><a:ln w="9525"><a:custDash>{dashes}</a:custDash></a:ln></a:lnStyleLst><a:effectStyleLst/><a:bgFillStyleLst/>"#
+    );
+    let theme = format!("<a:theme><a:themeElements><a:fmtScheme>{styles}</a:fmtScheme></a:themeElements></a:theme>");
+    let format = format_scheme(&theme, &mut |_| None).expect("a format scheme");
+    let Some(EGFillProperties::GradFill(gradient)) = format.fill_style_lst.fill_properties.first() else { panic!("a gradient") };
+    assert_eq!(gradient.gs_lst.as_ref().map(|stops| stops.gs.len()), Some(MAX_OF_A_STYLE));
+    let Some(EGLineDashProperties::CustDash(dashes)) = format.ln_style_lst.line[0].line_dash_properties.as_deref() else { panic!("dashes") };
+    assert_eq!(dashes.ds.len(), MAX_OF_A_STYLE);
 }
 
 // ─── Which slides there are ─────────────────────────────────────────────────
@@ -268,7 +387,7 @@ fn a_strict_deck_opens() {
 #[test]
 fn a_picture_fills_a_shape_and_a_background() {
     let fill = r#"<a:blipFill><a:blip r:embed="i"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>"#;
-    let xml = slide(&shape(&format!(r#"<a:prstGeom prst="rect"/>{fill}"#), ""), "").replace("<p:spTree>", &format!("<p:bg><p:bgPr>{fill}</p:bgPr></p:bg><p:spTree>"));
+    let xml = with_background(&slide(&shape(&format!(r#"<a:prstGeom prst="rect"/>{fill}"#), ""), ""), &format!("<p:bg><p:bgPr>{fill}</p:bgPr></p:bg>"));
     let deck = Parts::default()
         .presentation(&["slide1"], &["slide1"])
         .part("ppt/slides/slide1.xml", &xml, &[("i", "image", "../media/image1.png")])

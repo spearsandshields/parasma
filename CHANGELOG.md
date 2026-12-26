@@ -95,7 +95,8 @@ are held stable regardless.
   link's address 8,192 characters. Text in more than 64 comments at once is
   shaded for 64. A picture of more than 268 megapixels shows as a grey box, and
   where the pictures of a file come to more than 536 megapixels, the largest
-  are shown at a lower resolution. A gradient has at most 256 colours.
+  are shown at a lower resolution. A gradient has at most 256 colours, and one of
+  a theme 32, as many as a line of a theme has dashes.
 - Charts: a small file could use up the memory of the browser through a chart
   that claims to be larger than it is. A series now has at most 1,048,576
   points, one for each row of a sheet, and the series of a chart together four
@@ -396,6 +397,11 @@ are held stable regardless.
   and the members of a group that take the fill of their group have it. Nothing was there.
   A picture that repeats as tiles is stretched. The pictures and links in a diagram are
   its own; it could show those of the slide.
+- Presentations: a shape, a line or a background that takes its look from a style of the
+  theme has that look: the gradient or the picture, the width and the dashes of the line,
+  and the shadow. A shape had one plain colour and no shadow, a line had the width that
+  Office gives it, and such a background was white. A theme picture that is made from two
+  tones of a colour shows as that colour.
 - Presentations: the fonts of the text in tables are loaded, so it no longer stands in
   another font than the same text in a shape.
 - Presentations: links on shapes, pictures and words work, those to a web or mail address

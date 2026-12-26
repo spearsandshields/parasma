@@ -2,9 +2,10 @@
 
 use std::collections::HashMap;
 
-use ooxml_dml::types::CTStyleMatrix;
+use ooxml_dml::types::{CTStyleMatrix, EGFillProperties, EGLineDashProperties};
 
 use super::color::extract_theme_color_hex;
+use super::raw_shape::key_picture;
 use super::typed_xml::{read_element, xml_reader};
 use super::units::pt_to_px;
 
@@ -332,7 +333,7 @@ pub(crate) fn parse_theme_fonts(xml: &str, bidi_language: Option<&str>) -> Theme
     let colors = theme_colors(xml);
     ThemeFonts {
         major_latin, minor_latin, major_bidi, minor_bidi,
-        colors, mapping: HashMap::new(), format_scheme: parse_format_scheme(xml),
+        colors, mapping: HashMap::new(), format_scheme: format_scheme(xml, &mut |_| None),
     }
 }
 
@@ -358,10 +359,29 @@ pub(crate) fn theme_colors(xml: &str) -> HashMap<String, String> {
     colors
 }
 
+/// The most colours of a gradient and the most dashes of a line that a style of a theme
+/// has. Declared: those after them are left out, as each shape with the style has a copy.
+pub(crate) const MAX_OF_A_STYLE: usize = 32;
+
 /// The `a:fmtScheme` of a theme part (§20.1.4.1.14), `None` when it has none
-/// or it does not parse: the typed parser wants all four of its lists.
-fn parse_format_scheme(theme_xml: &str) -> Option<Box<CTStyleMatrix>> {
-    read_element(xml_reader(theme_xml.as_bytes()), b"fmtScheme").map(Box::new)
+/// or it does not parse: the typed parser wants all four of its lists. `key` gives the
+/// pictures of its fills the keys that the host draws them by ([`key_picture`]), from the
+/// relationships of the theme.
+pub(crate) fn format_scheme(theme_xml: &str, key: &mut dyn FnMut(&str) -> Option<String>) -> Option<Box<CTStyleMatrix>> {
+    let mut scheme: Box<CTStyleMatrix> = read_element(xml_reader(theme_xml.as_bytes()), b"fmtScheme").map(Box::new)?;
+    let lists = [&mut scheme.fill_style_lst.fill_properties, &mut scheme.bg_fill_style_lst.fill_properties];
+    for fill in lists.into_iter().flatten() {
+        if let EGFillProperties::GradFill(gradient) = &mut *fill {
+            gradient.gs_lst.iter_mut().for_each(|stops| stops.gs.truncate(MAX_OF_A_STYLE));
+        }
+        key_picture(Some(fill), key);
+    }
+    for line in &mut scheme.ln_style_lst.line {
+        if let Some(EGLineDashProperties::CustDash(dashes)) = line.line_dash_properties.as_deref_mut() {
+            dashes.ds.truncate(MAX_OF_A_STYLE);
+        }
+    }
+    Some(scheme)
 }
 
 // ─── Font storage ───────────────────────────────────────────────────────────
