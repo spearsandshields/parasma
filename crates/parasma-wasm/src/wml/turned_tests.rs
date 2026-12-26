@@ -6,6 +6,7 @@ use super::select::{hit_test_impl, selection_rects_impl, TextPos, ANY_TEXT};
 use super::size_tests::{first_page, open};
 use crate::engine::displaylist::DrawCmd;
 use crate::engine::transform::{Mat, Xywh};
+use crate::test_clock::processor_seconds;
 use crate::{SearchOpts, Viewer};
 
 /// Each text that `cmds` draws, without the marks that keep its letters apart,
@@ -371,10 +372,11 @@ fn a_document_of_many_turned_cells_in_one_another_stays_small() {
         let direction = ["btLr", "tbRl", "tbLrV"][depth % 3];
         inner = format!(r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>{}</w:tbl><w:p/>"#, row("", &[cell(4000, direction, "", &(inner + &text("x")))]));
     }
-    let started = std::time::Instant::now();
+    let started = processor_seconds();
     let viewer = laid(&inner);
     assert!(!viewer.pages.borrow().is_empty());
-    assert!(started.elapsed().as_secs() < 20, "took {:?}", started.elapsed());
+    let took = processor_seconds() - started;
+    assert!(took < 20.0, "{took} s");
 }
 
 #[test]

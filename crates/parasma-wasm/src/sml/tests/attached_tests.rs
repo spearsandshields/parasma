@@ -2,13 +2,13 @@
 //! and whether paper has them too.
 
 use std::collections::HashMap;
-use std::time::Instant;
 
 use crate::engine::displaylist::{DrawCmd, RecordingPainter};
 use crate::engine::opc::OpcPackage;
 use crate::sml::attached::MAX_ATTACHED;
 use crate::sml::objects::Common;
 use crate::sml::{render, SmlRenderer};
+use crate::test_clock::processor_seconds;
 
 use super::note_tests::{at, file, notes_on, notes_part, opened, sheet, threads_part, Sheet, COMMENTS, THREADS};
 use super::object_tests::{grid_cmds, marks, Mark, COL, ROW};
@@ -301,13 +301,14 @@ fn the_pictures_of_both_drawings_of_a_sheet_are_apart() {
 /// Each case would take minutes if the rest of the part were read again for each shape in it.
 #[test]
 fn a_part_with_very_many_shapes_takes_little_time() {
-    let started = Instant::now();
+    let started = processor_seconds();
     let open = [r#"<v:shapetype id="a">"#, r#"<v:shape id="b">"#, r#"<x:ClientData ObjectType="Note">"#];
     // The elements of a part do not nest so deep, but its end tags can have other names.
     let shapes: String = open.iter().map(|tag| format!("{tag}</x>").repeat(100_000)).collect();
     let mut r = book("B2", "", &format!("{shapes}{}", note_box("#ffffe1", (1, 1), (3, 4), "<x:Visible/>")));
     assert_eq!(on_grid(&mut r).0, []);
-    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    let took = processor_seconds() - started;
+    assert!(took < 20.0, "{took} s");
 }
 
 #[test]

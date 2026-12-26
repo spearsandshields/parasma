@@ -8,6 +8,7 @@ use crate::field::DateTime;
 use crate::sml::model::CellValue;
 use crate::sml::reads::Found;
 use crate::sml::{window, SmlRenderer};
+use crate::test_clock::processor_seconds;
 
 use super::calibri_font_cache;
 use super::look_tests::views;
@@ -330,7 +331,7 @@ fn many(count: usize, sqref: &str, points: &[(&str, &str)]) -> String {
 fn a_pass_looks_at_only_so_many_numbers() {
     // A scale takes 11,000: a row and ten cells for each of a thousand.
     let most = (1 << 26) / 11_000;
-    let before = std::time::Instant::now();
+    let before = processor_seconds();
     let found = known(&block_of_numbers(&many(most + 100, "A1:XFD1048576", &ENDS)));
     assert_eq!((found.len(), found.iter().take_while(|known| **known).count()), (most + 100, most));
     assert!(found[most..].iter().all(|known| !known));
@@ -338,7 +339,8 @@ fn a_pass_looks_at_only_so_many_numbers() {
     let small = many(10, "A5000:J90000 A1:J2", &ENDS);
     let found = known(&block_of_numbers(&(many(most, "A1:J1000", &ENDS) + &small)));
     assert_eq!(found.iter().filter(|known| **known).count(), most + 10);
-    assert!(before.elapsed().as_secs() < 60, "{:?}", before.elapsed());
+    let took = processor_seconds() - before;
+    assert!(took < 60.0, "{took} s");
     // The last one in the file is the strongest here, and the others show nothing in its place.
     let r = block_of_numbers(&(many(most, "A1:J1000", &ENDS) + &grey("A1:J1000", &ENDS).replace(r#"priority="1""#, r#"priority="0""#)));
     assert!(filled(&r, &calibri_font_cache(), 1, 20).is_empty());

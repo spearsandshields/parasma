@@ -5,6 +5,7 @@ use crate::engine::fonts::FontCache;
 use crate::field::DateTime;
 use crate::sml::model::{self, CellValue};
 use crate::sml::{window, SmlRenderer};
+use crate::test_clock::processor_seconds;
 
 use super::calibri_font_cache;
 use super::color_ctx_tests::THEME1;
@@ -270,9 +271,10 @@ fn a_page_works_out_only_so_many_formulas() {
     let rules: String = (1..=100).map(|n| format!(r#"<cfRule type="expression" dxfId="2" priority="{n}" stopIfTrue="1"><formula>{costly}</formula></cfRule>"#)).collect();
     let blocks = format!(r#"<conditionalFormatting sqref="A1:J60">{rules}</conditionalFormatting>"#) + &rule("A1:J60", r#"type="expression" dxfId="0" priority="999""#, &["TRUE"]);
     let r = workbook("", &[sheet(&numbers, &blocks)]);
-    let before = std::time::Instant::now();
+    let before = processor_seconds();
     let page = r.window_page(0, &fc, 1, 60, 0.0).expect("a window");
-    assert!(before.elapsed().as_secs() < 20, "{:?}", before.elapsed());
+    let took = processor_seconds() - before;
+    assert!(took < 20.0, "{took} s");
     let met = page.cells.iter().filter(|cell| cell.look.fill.is_some()).count();
     assert!(met < 60, "{met}");
     // A formula that is not kept for all of them is not known, and that stops the others.

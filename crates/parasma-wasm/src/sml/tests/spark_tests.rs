@@ -1,10 +1,9 @@
 //! Sparklines: which cells have one, the numbers that it goes by, its scale, its colours, and
 //! where in the cell it is drawn.
 
-use std::time::Instant;
-
 use crate::engine::displaylist::{DrawCmd, RecordingPainter};
 use crate::sml::SmlRenderer;
+use crate::test_clock::processor_seconds;
 
 use super::calibri_font_cache;
 use super::look_tests::{painted, views, Drawn};
@@ -524,7 +523,7 @@ fn a_view_with_too_many_points() {
 /// Sheets that are made to take all of a program's time and memory.
 #[test]
 fn a_sheet_with_too_many() {
-    let start = Instant::now();
+    let start = processor_seconds();
     let row = numbers(["1", "2"]);
     let group_of = |attributes: &str, sparks: &[(&str, String)]| group(attributes, &sparks.iter().map(|(data, cell)| (*data, &**cell)).collect::<Vec<_>>());
     let small = || ("S1!A1:B1", "B2".to_string());
@@ -550,5 +549,6 @@ fn a_sheet_with_too_many() {
     let names: String = (0..20_000).map(|n| format!(r#"<definedName name="Name{n}">S1!$A$1</definedName>"#)).collect();
     r.book.after_sheets = format!("<definedNames>{names}</definedNames>").into_bytes().into();
     assert_eq!(columns(&views(&r, &calibri_font_cache())[1], (2, 2)).len(), 2);
-    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+    let took = processor_seconds() - start;
+    assert!(took < 30.0, "{took} s");
 }

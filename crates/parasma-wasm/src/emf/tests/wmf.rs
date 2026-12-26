@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::emf::MAX_BYTES;
+use crate::test_clock::processor_seconds;
 
 /// The bytes of a record of `function`: its size in words, then its parameters.
 fn record(function: u16, parameters: &[u8]) -> Vec<u8> {
@@ -367,9 +368,10 @@ fn a_picture_of_many_records_takes_only_so_much() {
     // One object dropped and made again, over and over, with all the others there.
     let again = [short(0x01F0, &[0]), pen.clone()].concat();
     let busy = file(placeable([0, 0, 100, 50]), &[vec![pen; 65_536].concat(), again.repeat(200_000)]);
-    let started = std::time::Instant::now();
+    let started = processor_seconds();
     assert_eq!(parse(&busy).expect("a picture").records.len(), 465_536);
-    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    let took = processor_seconds() - started;
+    assert!(took < 5.0, "{took} s");
     // What each record of a file is at most.
     assert!(size_of::<EmrRecord>() * 1_000_000 < MAX_BYTES);
 }

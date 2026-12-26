@@ -2,7 +2,6 @@
 //! has, and the cells that a list shows.
 
 use std::collections::HashMap;
-use std::time::Instant;
 
 use crate::engine::displaylist::{landed, transform_at_each_cmd, DrawCmd, RecordingPainter};
 use crate::engine::fonts::FontCache;
@@ -11,6 +10,7 @@ use crate::sml::attached::MAX_ITEMS;
 use crate::sml::controls::{BUTTON, CHOSEN, LINE, PAPER, SIGN, THUMB};
 use crate::sml::{render, SmlRenderer};
 use crate::SearchOpts;
+use crate::test_clock::processor_seconds;
 
 use super::attached_tests::{legacy, DRAWING, PARTS};
 use super::note_tests::{notes_on, opened, sheet};
@@ -400,7 +400,7 @@ fn numbers_that_make_no_sense_do_no_harm() {
 /// Every list can name a million cells, and there can be a list for each shape.
 #[test]
 fn the_lists_of_a_workbook_show_only_so_many_cells() {
-    let started = Instant::now();
+    let started = processor_seconds();
     let list = control("List", "<x:FmlaRange>S2!$A$1:$A$1048576</x:FmlaRange><x:Val>0</x:Val>", "");
     let drop = control("Drop", "<x:FmlaRange>S2!$A$1:$A$1048576</x:FmlaRange><x:Sel>1</x:Sel>", "");
     let shown = |lists: usize| {
@@ -409,5 +409,6 @@ fn the_lists_of_a_workbook_show_only_so_many_cells() {
     };
     assert_eq!(shown(2), 3);
     assert_eq!(shown(MAX_ITEMS / 100), MAX_ITEMS / 100, "the last one is empty");
-    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    let took = processor_seconds() - started;
+    assert!(took < 20.0, "{took} s");
 }

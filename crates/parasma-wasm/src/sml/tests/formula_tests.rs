@@ -8,6 +8,7 @@ use crate::sml::formula::{Cells, Formula, Totals};
 use crate::sml::merges::MergeRegion;
 use crate::sml::model::CellValue::{self, Bool, Empty, Error, Number, Text, Unknown};
 use crate::sml::names::Names;
+use crate::test_clock::processor_seconds;
 
 /// Two sheets. The first is called `One`, the other `It's 2`.
 struct Book {
@@ -220,12 +221,13 @@ fn a_formula_has_an_end() {
 
     // Every place in it is one where what is sought could begin.
     let searches = "ISERROR(SEARCH(\"a*a*a*a*a*a*b\",A2))&".repeat(100) + "1=\"\"";
-    let before = std::time::Instant::now();
+    let before = processor_seconds();
     for _ in 0..100 {
         book.ask_at(&searches, (2, 2)).expect("a formula");
     }
     assert_eq!(book.ask_at(&searches, (2, 2)), NOT_KNOWN);
-    assert!(before.elapsed().as_secs() < 20, "{:?}", before.elapsed());
+    let took = processor_seconds() - before;
+    assert!(took < 20.0, "{took} s");
 }
 
 /// Whatever stands in a file, it is read or not, and nothing breaks.

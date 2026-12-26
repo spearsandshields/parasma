@@ -3,12 +3,12 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::time::Instant;
 
 use crate::engine::displaylist::{DrawCmd, RecordingPainter};
 use crate::engine::opc::OpcPackage;
 use crate::sml::model::parse_a1;
 use crate::sml::{grid, index_sheets, notes, render, SmlRenderer, WorkbookPart};
+use crate::test_clock::processor_seconds;
 use crate::{LoadedDoc, Viewer};
 
 use super::calibri_font_cache;
@@ -318,10 +318,11 @@ fn a_point_of_a_frozen_cell_finds_what_shows_there() {
 fn a_part_with_very_many_notes_takes_little_time() {
     let open = r#"<comment ref="A1">"#.repeat(200_000);
     let texts = r#"<comment ref="A1"><text>"#.repeat(200_000);
-    let started = Instant::now();
+    let started = processor_seconds();
     assert_eq!(said(&noted("", "", &notes_part("", &open))), ["0 0!A1 : "]);
     assert_eq!(said(&noted("", "", &notes_part("", &texts))).len(), 1);
-    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    let took = processor_seconds() - started;
+    assert!(took < 20.0, "{took} s");
 }
 
 #[test]
