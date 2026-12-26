@@ -473,12 +473,15 @@ are held stable regardless.
   So do lines under and through letters, capitals, raised and lowered letters, letters that
   stand further apart or closer together, tabs, and the number of the slide. Text that runs
   up or down its box does so. One that is too high runs over its box where PowerPoint lets
-  it. Not yet: text that runs from right to left.
+  it.
 - Presentations and spreadsheets: a word in a shape that is wider than its box goes on in
   the next line, broken between two letters. It ran out of the box. Justified and
   distributed lines reach from one side to the other, and a tab holds what follows it by
   its right end, its middle or its decimal sign where the file says so. A text in columns
-  fills one after the other.
+  fills one after the other. Hebrew and Arabic text runs from right to left, on its own and
+  between English words. A paragraph that is set so begins at the right, with its bullet,
+  its indents and its tabs. A click, a selection and a search find the letters where they
+  stand, and a copy has them in the order in which they are read.
 - Presentations: bullets have their own sign, size and colour, and stand at their distance
   from the text. Signs of Wingdings and Symbol show as those signs, in the text too. The
   numbers of a list go on after a blank paragraph and begin again where a new list does.

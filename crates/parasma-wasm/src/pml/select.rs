@@ -323,7 +323,7 @@ pub(crate) fn extract_range(page: &SlidePage, sel: &PmlSelection) -> DocFragment
         });
         let runs: Vec<FragRun> = runs.collect();
         let list = frag_list(p).filter(|_| covered.start == 0 && !runs.is_empty());
-        Some(Block::Para(FragPara { runs, alignment: align_str(p.align), dir: "ltr", list }))
+        Some(Block::Para(FragPara { runs, alignment: align_str(p.align), dir: if p.is_rtl { "rtl" } else { "ltr" }, list }))
     });
     DocFragment { blocks: copied.collect() }
 }

@@ -23,6 +23,7 @@ fn paragraph(runs: Vec<BodyRun>) -> BodyParagraph {
         line: Height::Share(1.0),
         before: Height::Px(0.0),
         after: Height::Px(0.0),
+        is_rtl: false,
         tabs: Vec::new(),
         tab_every: 96.0,
     }
@@ -433,6 +434,124 @@ fn a_stretched_line_is_selected_as_it_stands() {
     assert_eq!(boxes(0, 5), [(0.0, 96.0)]);
     assert_eq!(boxes(0, 3), [(0.0, 64.0)], "the blank is as wide as its gap");
     assert_eq!([40.0, 60.0].map(|x| laid.byte_at((x, 10.0), &fonts)), [(0, 2), (0, 3)]);
+}
+
+// ─── From right to left ────────────────────────────────────────────────────────
+
+fn rtl(text: &str) -> BodyParagraph {
+    BodyParagraph { is_rtl: true, align: ParaAlign::Right, ..of(text) }
+}
+
+/// The words that are drawn, without the marks for the canvas, from left to right in each line.
+fn seen(paragraphs: &[BodyParagraph], room: &Room) -> Vec<(f64, String)> {
+    let fonts = FontCache::new();
+    let mut words = drawn(&lay(paragraphs, room, &fonts), &fonts);
+    words.sort_by(|a, b| (a.1, a.0).partial_cmp(&(b.1, b.0)).unwrap());
+    let plain = |text: &str| text.replace(|c| matches!(c, '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'), "");
+    words.into_iter().map(|word| (word.0, plain(&word.3))).collect()
+}
+
+fn word(x: f64, text: &str) -> (f64, String) {
+    (x, text.to_string())
+}
+
+/// UAX #9: a Hebrew sentence with an English word in it, and the other way round.
+#[test]
+fn words_stand_in_the_order_of_their_direction() {
+    let room = room(400.0, 500.0);
+    assert_eq!(seen(&[of("ab אב גד cd")], &room), [word(0.0, "ab"), word(48.0, "גד"), word(96.0, "אב"), word(144.0, "cd")]);
+    // 352 = 400 less three words and the blanks between them.
+    assert_eq!(seen(&[rtl("אב ab cd גד")], &room), [word(224.0, "גד"), word(272.0, "ab"), word(320.0, "cd"), word(368.0, "אב")]);
+    // A full stop ends the sentence at its left, and a number runs from the left.
+    assert_eq!(seen(&[rtl("אב 12.5.")], &room), [word(272.0, "."), word(288.0, "12.5"), word(368.0, "אב")]);
+    // The blank at the end of a line hangs out of it, on the side where the line ends.
+    let two = [rtl("אבגד הוזח")];
+    let laid = lay(&two, &self::room(80.0, 500.0), &FontCache::new());
+    assert_eq!(laid.paragraphs[0].lines.iter().map(LaidLine::ends).collect::<Vec<_>>(), [(0.0, 80.0), (16.0, 80.0)]);
+}
+
+/// The canvas is told the direction of each word, so that a parenthesis does not turn round.
+#[test]
+fn a_word_is_drawn_in_its_direction() {
+    let fonts = FontCache::new();
+    let all = [of("a (אב) b")];
+    let texts: Vec<String> = drawn(&lay(&all, &room(400.0, 500.0), &fonts), &fonts).into_iter().map(|word| word.3).collect();
+    assert_eq!(texts, ["\u{202d}a\u{202c}", "\u{202d}(\u{202c}", "\u{202e}אב\u{200f}\u{202c}", "\u{202d})\u{202c}", "\u{202d}b\u{202c}"]);
+    // Plain text is drawn as it is.
+    let plain = [of("a (b) é")];
+    assert_eq!(drawn(&lay(&plain, &room(400.0, 500.0), &fonts), &fonts).into_iter().map(|word| word.3).collect::<String>(), "a (b) é");
+}
+
+/// §20.1.10.59: `l` and `r` are the margins, whichever way the text runs. §21.1.2.2.7: its
+/// indents count from the right.
+#[test]
+fn a_paragraph_from_right_to_left_begins_at_the_right() {
+    let left = |p: BodyParagraph| seen(&[p], &room(400.0, 500.0))[0].0;
+    assert_eq!(left(rtl("אב")), 368.0);
+    assert_eq!(left(BodyParagraph { align: ParaAlign::Left, ..rtl("אב") }), 0.0);
+    assert_eq!(left(BodyParagraph { align: ParaAlign::Center, ..rtl("אב") }), 184.0);
+    assert_eq!(left(BodyParagraph { align: ParaAlign::Justify, ..rtl("אב") }), 368.0);
+    assert_eq!(left(BodyParagraph { indent_first_px: 40.0, ..rtl("אב") }), 328.0);
+    // From side to side as any other.
+    let just = [BodyParagraph { align: ParaAlign::Justify, ..rtl("אב גד הו זחטיכ") }];
+    assert_eq!(seen(&just, &room(160.0, 500.0)), [word(0.0, "הו"), word(64.0, "גד"), word(128.0, "אב"), word(80.0, "זחטיכ")]);
+}
+
+#[test]
+fn a_bullet_stands_at_the_right_of_text_from_right_to_left() {
+    let bullet = |text: &str| Some(Box::new(Bullet { run: run(text), level: 0, number: None }));
+    let p = |text: &str| BodyParagraph { bullet: bullet(text), indent_rest_px: 40.0, ..rtl("אב") };
+    assert_eq!(seen(&[p("•")], &room(400.0, 500.0)), [word(328.0, "אב"), word(384.0, "•")]);
+    let fonts = FontCache::new();
+    let all = [p("1.")];
+    let number = drawn(&lay(&all, &room(400.0, 500.0), &fonts), &fonts).remove(0);
+    assert_eq!((number.0, &number.3[..]), (368.0, "\u{2067}1.\u{2069}"));
+}
+
+/// Tabs count from the right too, and one that ends its text ends it on the other side.
+#[test]
+fn tabs_go_the_way_of_their_paragraph() {
+    let stop = |at, align| BodyParagraph { tabs: vec![TabStop { at, align }], ..rtl("אב\tגד") };
+    let at = |align| seen(&[stop(100.0, align)], &room(400.0, 500.0))[0].0;
+    assert_eq!([TabAlign::L, TabAlign::Ctr, TabAlign::R].map(at), [268.0, 284.0, 300.0]);
+    // 12.5 with its full stop 100 px from the right.
+    let number = BodyParagraph { tabs: vec![TabStop { at: 100.0, align: TabAlign::Dec }], ..rtl("אב\t12.5") };
+    assert_eq!(seen(&[number], &room(400.0, 500.0))[0], word(268.0, "12.5"));
+}
+
+/// A point on a letter is that letter, whichever way it runs, and what is selected of a line is
+/// where its letters are.
+#[test]
+fn letters_of_both_directions_are_found_where_they_stand() {
+    let fonts = FontCache::new();
+    let texts = ["ab אב גד cd", "אב ab cd גד 12", "(אב) \"cd\"\tגד ef."];
+    for (all, wide) in texts.iter().flat_map(|text| [([of(text)], 500.0), ([rtl(text)], 500.0), ([rtl(text)], 120.0)]) {
+        let laid = lay(&all, &room(wide, 500.0), &fonts);
+        for (at, c) in all[0].text().char_indices().filter(|(_, c)| !c.is_whitespace()) {
+            let boxes = laid.boxes(0, &(at..at + c.len_utf8()), &fonts);
+            let [(x, y, w, h)] = boxes[..] else { panic!("{c:?}: {boxes:?}") };
+            let near = |share: f64| laid.byte_at((x + w * share, y + h / 2.0), &fonts).1;
+            let (before, after) = (near(0.2).min(near(0.8)), near(0.2).max(near(0.8)));
+            assert_eq!((before, after), (at, at + c.len_utf8()), "{c:?} in {:?}", all[0].text());
+        }
+    }
+    // From the English word into the Hebrew one: two parts of the line.
+    let all = [of("ab אב cd")];
+    let laid = lay(&all, &room(400.0, 500.0), &fonts);
+    assert_eq!(laid.boxes(0, &(1..5), &fonts).iter().map(|b| (b.0, b.2)).collect::<Vec<_>>(), [(16.0, 32.0), (64.0, 16.0)]);
+    assert_eq!(laid.boxes(0, &(0..10), &fonts).len(), 1);
+    // The ends of a line are where it is read from and to.
+    let all = [rtl("אב גד")];
+    let laid = lay(&all, &room(400.0, 500.0), &fonts);
+    assert_eq!([999.0, -9.0].map(|x| laid.byte_at((x, 5.0), &fonts)), [(0, 0), (0, 9)]);
+}
+
+#[test]
+fn a_line_under_text_of_both_directions_has_no_gap() {
+    let under = BodyRun { lines_under: 1, ..run("ab אב גד cd") };
+    let (p, fonts) = ([paragraph(vec![under])], FontCache::new());
+    let laid = lay(&p, &room(400.0, 500.0), &fonts);
+    assert_eq!(Letters::of(&laid, &fonts).lines.iter().map(|line| (line.x, line.w)).collect::<Vec<_>>(), [(0.0, 176.0)]);
 }
 
 // ─── Letters ───────────────────────────────────────────────────────────────────

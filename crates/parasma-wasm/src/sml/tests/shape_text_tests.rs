@@ -179,7 +179,8 @@ fn the_fonts_of_a_text_are_asked_for() {
     assert_eq!(asked(&text(&own)), ["Own"]);
     assert_eq!(asked(&text(&paragraphs(&["word"]))), ["Minor"]);
     assert_eq!(asked(&text(&paragraphs(&["\u{6587}\u{5b57}"]))), ["East", "Minor"]);
-    assert_eq!(asked(&text(&paragraphs(&["\u{645}"]))), ["Complex", "Minor"]);
+    // The last one is for an Arabic letter that the theme's face does not have.
+    assert_eq!(asked(&text(&paragraphs(&["\u{645}"]))), ["Complex", "Minor", "Noto Sans Arabic"]);
     assert!(asked(&holds("")).is_empty() && asked(&text(&paragraphs(&[" "]))).is_empty(), "nothing to see, nothing to ask for");
 }
 

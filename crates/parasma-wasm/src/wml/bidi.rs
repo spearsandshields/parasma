@@ -4,7 +4,7 @@
 
 use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level};
 
-use crate::engine::bidi::visual_order;
+use crate::engine::bidi::{is_right_to_left, visual_order};
 use crate::Item;
 
 /// An explicit directional code of UAX #9, what a `w:dir` (§17.3.2.8) or a
@@ -166,15 +166,6 @@ pub(crate) fn may_reorder(items: &[Item], base_rtl: bool) -> bool {
         || items
             .iter()
             .any(|it| it.rtl_run || !it.explicit.is_empty() || it.text.chars().any(is_right_to_left))
-}
-
-/// Whether a character sets text right to left: a letter or a mark (U+200F)
-/// that is strong right to left, an Arabic number, or a code that opens a
-/// right-to-left embedding, override or isolate. None is below the Hebrew
-/// block, which spares most text the class lookup.
-fn is_right_to_left(c: char) -> bool {
-    use BidiClass::*;
-    c >= '\u{0590}' && matches!(bidi_class(c), R | AL | AN | RLE | RLO | RLI)
 }
 
 /// Which characters a run's `rtl` mark (§17.3.2.30) turns right to left,

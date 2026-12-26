@@ -192,6 +192,47 @@ fn a_text_has_the_columns_of_its_layout() {
     assert_eq!(begins(r#"numCol="1""#)[3], 0.0);
 }
 
+/// §21.1.2.2.7: a list from right to left, as the master of an Arabic deck has it. It is copied
+/// as it was typed, with its direction.
+#[test]
+fn a_list_from_right_to_left_begins_at_the_right() {
+    let master = text(BODY, "", "", &level(1, r#"marL="342900" indent="-342900" algn="r" rtl="1""#, "", ""), "<a:p/>");
+    let slide = wide("", "", "", &paragraph(r#"><a:buChar char="•"/>"#, &run("", "אחת שתיים two"))).replace("<p:nvPr>", &format!("<p:nvPr><p:ph {BODY}/>"));
+    let page = Texts { master: &master, slide: &slide, ..Default::default() }.page();
+    let (shape, fonts) = (page.shapes()[0], FontCache::new());
+    let laid = lay(&shape.paragraphs, &shape.room, &fonts);
+    let first = laid.boxes(0, &(0..6), &fonts)[0];
+    assert!(close(first.0 + first.2, 960.0 - emu_to_px(342_900)), "{first:?}");
+    let hit = select::hit_test(&page, 0, first.0 + first.2 - 2.0, first.1 + 5.0, None, &fonts).expect("the first letter");
+    assert_eq!((hit.para, hit.byte), (0, 0));
+    let all = &copied(&page, &part((0, 0), (0, 21)))[0];
+    assert_eq!((all.dir, &all.alignment[..], &all.runs[0].text[..]), ("rtl", "right", "אחת שתיים two"));
+}
+
+/// §21.1.2.3.1: Hebrew, Arabic and Thai letters have the face for complex scripts, or one that
+/// has them where that has none.
+#[test]
+fn a_complex_script_has_a_face_of_its_own() {
+    let face = |cs: &str, letters: &str, loaded: &[(&str, &str)]| {
+        let mut fonts = FontCache::new();
+        for (family, file) in loaded {
+            let bytes = std::fs::read(format!("{}/test-fonts/{file}-Regular.ttf", env!("CARGO_MANIFEST_DIR"))).expect("a font");
+            fonts.insert(family, bytes, 400, false).expect("a font");
+        }
+        let run = format!(r#"<a:r><a:rPr><a:latin typeface="Carlito"/><a:cs typeface="{cs}"/></a:rPr><a:t>{letters}</a:t></a:r>"#);
+        let slide = text("", "", "", "", &format!("<a:p>{run}</a:p>"));
+        let pages = Texts { slide: &slide, ..Default::default() }.parts().load().build_pages_for_test(&fonts);
+        let run = &pages[0].shapes()[0].paragraphs[0].runs[0];
+        run.look(letters.chars().next().expect("a letter")).0.to_string()
+    };
+    let loaded = [("Carlito", "Carlito"), ("Tinos", "Tinos"), ("Arimo", "Arimo")];
+    assert_eq!(face("Tinos", "אחת", &loaded), "Tinos");
+    assert_eq!(face("Tinos", "ไทย", &loaded), "Tinos");
+    assert_eq!(face("Tinos", "one", &loaded), "Carlito");
+    assert_eq!(face("Carlito", "אחת", &loaded), "Arimo", "Carlito has no Hebrew letters");
+    assert_eq!(face("Carlito", "אחת", &loaded[..2]), "Carlito", "there is no other");
+}
+
 /// §20.1.4.1.17: the style of a shape names a font and a colour for its text. They go over the
 /// style of the presentation and under its own list style.
 #[test]

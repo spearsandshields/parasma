@@ -24,7 +24,7 @@ use std::rc::Rc;
 use ooxml_sml::types::UnderlineStyle;
 use unicode_bidi::{BidiInfo, Level};
 
-use crate::engine::bidi::visual_order;
+use crate::engine::bidi::{directed, visual_order};
 use crate::engine::fonts::{
     font_metrics, font_slot_class, resolve_font_with_fallbacks, text_has_complex, FaceCache, FontCache, FontSlot, LoadedFont,
 };
@@ -308,16 +308,10 @@ pub(super) struct Part {
 }
 
 impl Part {
-    /// This part of `text` as the canvas gets it. The marks make it stand as it does in its
-    /// line, whatever comes first in it: a parenthesis in Hebrew, a blank at its end.
+    /// This part of `text` as the canvas gets it, which is to stand as it does in its line.
     pub(super) fn drawn(&self, text: &str) -> String {
         let text = drawn(&text[self.text.clone()]);
-        match self.rtl {
-            None => text,
-            Some(false) => format!("\u{202d}{text}\u{202c}"),
-            // A blank at the very end would go to the right of it (UAX #9, L1).
-            Some(true) => format!("\u{202e}{text}\u{200f}\u{202c}"),
-        }
+        self.rtl.map_or_else(|| text.clone(), |is_rtl| directed(&text, is_rtl))
     }
 }
 

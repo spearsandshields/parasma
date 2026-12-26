@@ -14,7 +14,7 @@
 //!   broken only if they are wider than a line ([`Fill::put`]).
 //! - `@eaLnBrk` and `@hangingPunct` are not read. East Asian text ends its lines by UAX #14,
 //!   which knows the signs that begin none and end none, and a full stop does not hang out.
-//! - Text runs from left to right.
+//! - `a:rtl` in a run (§21.1.2.2.8) is not read. Its letters say which way they run.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -25,6 +25,7 @@ use unicode_linebreak::{break_property, linebreaks, BreakClass};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 use wasm_bindgen::JsValue;
 
+use super::bidi;
 use super::fonts::{css_font, font_metrics, font_slot_class, text_has_complex, FaceCache, FontCache, FontMetrics, FontSlot, LoadedFont, DEFAULT_FONT_FAMILY};
 use super::paint::{GlyphFeatures, Kerning, Painter, SECOND_LINE_PX, STRIKE_RISE, UNDERLINE_DROP};
 use super::text_body::{slot_of, BodyParagraph, BodyRun, Flow, ParaAlign, TabStop, VAnchor, WrapMode, BREAK};
@@ -73,7 +74,8 @@ pub(crate) struct LaidLine {
     pub(crate) top: f64,
     pub(crate) height: f64,
     pub(crate) baseline: f64,
-    /// Its pieces from left to right, at least one. Each begins where the one before it ends.
+    /// Its pieces in the order in which they are read, at least one. In a text from left to
+    /// right each begins where the one before it ends.
     pub(crate) pieces: Vec<Piece>,
     /// Where its column begins and ends. The only one has no sides.
     column: (f64, f64),
@@ -90,6 +92,9 @@ pub(crate) struct Piece {
     /// How wide it is without the blanks after its last letter, which hang over the end of a
     /// line that goes on in the next one.
     solid: f64,
+    /// Which way it runs, by its level: from the right if that is odd (UAX #9). `None` in a
+    /// text that all runs from the left. A piece that has one is a word or the blanks after it.
+    level: Option<u8>,
     /// What is after each of its letters besides [`BodyRun::spacing`], where they are spread
     /// over their line.
     apart: f64,
@@ -98,7 +103,7 @@ pub(crate) struct Piece {
 impl Piece {
     /// The letters `bytes` of the run `run`, `wide` px wide, at the beginning of a line.
     fn of(run: usize, bytes: Range<usize>, slot: FontSlot, wide: f64, solid: f64) -> Self {
-        Piece { run, bytes, slot, x0: 0.0, x1: wide, solid, apart: 0.0 }
+        Piece { run, bytes, slot, x0: 0.0, x1: wide, solid, level: None, apart: 0.0 }
     }
 
     fn wide(&self) -> f64 {
@@ -108,6 +113,15 @@ impl Piece {
     fn move_by(&mut self, right: f64) {
         self.x0 += right;
         self.x1 += right;
+    }
+
+    fn is_rtl(&self) -> bool {
+        self.level.is_some_and(|level| level % 2 == 1)
+    }
+
+    /// Where a letter stands that is `ahead` px after the first one.
+    fn x_of(&self, ahead: f64) -> f64 {
+        if self.is_rtl() { self.x1 - ahead } else { self.x0 + ahead }
     }
 
     /// Its run, in `of`, with its letters as far apart as they are in it.
@@ -122,8 +136,9 @@ impl LaidLine {
         self.pieces.first().map_or(0, |piece| piece.bytes.start)..self.pieces.last().map_or(0, |piece| piece.bytes.end)
     }
 
+    /// How far to the left and to the right it goes.
     fn ends(&self) -> (f64, f64) {
-        (self.pieces.first().map_or(0.0, |piece| piece.x0), self.pieces.last().map_or(0.0, |piece| piece.x1))
+        self.pieces.iter().map(|piece| (piece.x0, piece.x1)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).unwrap_or_default()
     }
 
     fn band(&self, (x0, x1): (f64, f64)) -> Xywh {
@@ -392,7 +407,9 @@ impl Columns {
     }
 }
 
-/// Fills the lines of a paragraph, from its first word to its last.
+/// Fills the lines of a paragraph, from its first word to its last. Until a line is full its
+/// letters are measured from the side where it begins, one after the other as they are read.
+/// [`Self::end_line`] puts them where they stand.
 struct Fill<'p, 'r, 'f> {
     of: &'p BodyParagraph,
     /// All of its letters.
@@ -404,10 +421,13 @@ struct Fill<'p, 'r, 'f> {
     /// Where the next line begins, and how high the last one is before `a:lnSpc`.
     at: f64,
     full: f64,
-    /// How far from the left of the box the lines after the first one begin, and where the next
-    /// letter goes.
+    /// How far into the box the lines after the first one begin, and where the next letter goes.
     rest: f64,
     pen: f64,
+    /// How wide the bullet is.
+    bullet: f64,
+    /// The level of each byte of `text` ([`Piece::level`]).
+    levels: Option<Vec<u8>>,
     pieces: Vec<Piece>,
     /// The place in `pieces` of a tab whose text is not at its stop yet ([`Self::close_tab`]).
     open: Option<(usize, TabStop)>,
@@ -431,13 +451,17 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
         let (first, rest) = (inside(of.indent_first_px), inside(of.indent_rest_px));
         // A bullet stands where the line would begin, and the text at the further of the two
         // (measured in PowerPoint). Guessed: one that does not end before that pushes it on.
-        let (first, bullet) = match &of.bullet {
-            Some(bullet) => (first.max(rest).max(first.min(rest) + ruler.width(&bullet.run)), first.min(rest)),
-            None => (first, first),
+        let (first, begin, bullet) = match &of.bullet {
+            Some(bullet) => {
+                let (wide, begin) = (ruler.width(&bullet.run), first.min(rest));
+                (first.max(rest).max(begin + wide), begin, wide)
+            }
+            None => (first, first, 0.0),
         };
         // The way from the bullet to the text, until the first line has its place.
-        let laid = LaidParagraph { of, bullet_x: bullet - first, lines: Vec::new() };
-        Fill { of, text, room, ruler, wraps, has_space_before: false, at, full: 0.0, rest, pen: first, pieces: Vec::new(), open: None, laid }
+        let laid = LaidParagraph { of, bullet_x: begin - first, lines: Vec::new() };
+        let levels = bidi::levels(text, of.is_rtl);
+        Fill { of, text, room, ruler, wraps, has_space_before: false, at, full: 0.0, rest, pen: first, bullet, levels, pieces: Vec::new(), open: None, laid }
     }
 
     /// The paragraph in lines, where it ends, and how high its last line is before `a:lnSpc`.
@@ -473,7 +497,9 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
                     while may_end.next_if(|&end| end <= from).is_some() {}
                     let end = may_end.peek().copied().unwrap_or(run_end).min(run_end);
                     let look = run.look(c);
-                    let other = letters.find(|&(at, c)| from + at >= end || matches!(c, '\t' | BREAK) || run.look(c) != look);
+                    // Where text runs both ways, a word and the blanks after it can part.
+                    let turns = |at, other| self.levels.as_ref().is_some_and(|levels| levels[at] != levels[from] || is_blank(other) != is_blank(c));
+                    let other = letters.find(|&(at, c)| from + at >= end || matches!(c, '\t' | BREAK) || run.look(c) != look || turns(from + at, c));
                     let to = other.map_or(end, |(at, _)| from + at);
                     word.push(self.piece(n, from..to, slot_of(c)));
                     if may_end.peek() == Some(&to) {
@@ -501,7 +527,8 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
         let text = &self.text[bytes.clone()];
         let shown = self.ruler.show(&self.of.runs[run], text);
         let solid = shown.x_at(text.trim_end_matches(is_blank).len());
-        Piece::of(run, bytes, slot, shown.width(), solid)
+        let level = self.levels.as_ref().map(|levels| levels[bytes.start]);
+        Piece { level, ..Piece::of(run, bytes, slot, shown.width(), solid) }
     }
 
     /// Add `piece` at the end of the line.
@@ -567,7 +594,8 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
 
     /// Put a tab: up to the next stop of the paragraph, then to where the text of its other
     /// lines begins, then to the next of the stops that all paragraphs have. They are counted
-    /// from the left of the box (`a:tab@pos`, §21.1.2.2.13, and `pPr@defTabSz`, §21.1.2.2.7).
+    /// from the side of the box where the line begins (`a:tab@pos`, §21.1.2.2.13, and
+    /// `pPr@defTabSz`, §21.1.2.2.7).
     ///
     /// Guessed: where that is past the end of the line, the tab goes to the next one if
     /// letters follow it. One whose text ends or has its middle at the stop does not.
@@ -594,7 +622,8 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
 
     /// Move what follows the last tab to its stop, if that is not a left one
     /// (§20.1.10.80). Up to here it stands right behind the tab, which is as wide as it has to
-    /// be once all of its text is there.
+    /// be once all of its text is there. In a text from right to left, left and right are
+    /// guessed to change sides, as in Word.
     ///
     /// Guessed: text that has no room before the stop goes past it. Text that would end after
     /// the line ends with it.
@@ -622,7 +651,9 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
         let at = bytes.start + decimal_sign(&self.text[bytes])?;
         let piece = pieces.iter().find(|piece| piece.bytes.end > at)?;
         let shown = self.ruler.show(&self.of.runs[piece.run], &self.text[piece.bytes.clone()]);
-        Some(piece.x0 + shown.x_at(at - piece.bytes.start))
+        let ahead = shown.x_at(at - piece.bytes.start);
+        // A number runs from the left, also where its line does not.
+        Some(piece.x0 + if self.of.is_rtl && !piece.is_rtl() { piece.wide() - ahead } else { ahead })
     }
 
     /// The line is full, or `is_last` of those that belong together.
@@ -634,6 +665,7 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
         self.close_tab();
         let (x, _, wide, _) = self.room.frame;
         let mut pieces = std::mem::take(&mut self.pieces);
+        let begin = pieces.first().map_or(0.0, |piece| piece.x0);
         let is_spread = self.wraps
             && match self.of.align {
                 ParaAlign::Justify | ParaAlign::DistributeLetters => !is_last,
@@ -652,13 +684,25 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
                 piece.x1 = piece.x1.min(wide.max(piece.x0 + piece.solid));
             }
         }
-        let right = x + match self.of.align {
+        if self.levels.is_some() {
+            self.order(&mut pieces);
+        }
+        // Left and right are the margins (§20.1.10.59), whichever way the paragraph runs.
+        let is_rtl = self.of.is_rtl;
+        let ahead = match self.of.align {
             ParaAlign::Center => (wide - end) / 2.0,
-            ParaAlign::Right => wide - end,
+            ParaAlign::Right if !is_rtl => wide - end,
+            ParaAlign::Left if is_rtl => wide - end,
             _ if is_centred => (wide - end) / 2.0,
             _ => 0.0,
         };
-        pieces.iter_mut().for_each(|piece| piece.move_by(right));
+        if self.laid.lines.is_empty() {
+            let ahead = ahead + self.laid.bullet_x + begin;
+            self.laid.bullet_x = x + if is_rtl { wide - ahead - self.bullet } else { ahead };
+        }
+        for piece in &mut pieces {
+            piece.move_by(if is_rtl { x + wide - ahead - piece.x0 - piece.x1 } else { x + ahead });
+        }
 
         // A break has the size of the letters before it, and counts where there are none.
         let is_end = |piece: &Piece| piece.bytes.is_empty() || self.of.runs[piece.run].text.starts_with(BREAK);
@@ -672,11 +716,8 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
                 (ascent, full, before) = (ascent.max(a), full.max(h), kind);
             }
         }
-        if self.laid.lines.is_empty() {
-            self.laid.bullet_x += pieces.first().map_or(0.0, |piece| piece.x0);
-            if self.has_space_before {
-                self.at += self.of.before.of(full);
-            }
+        if self.laid.lines.is_empty() && self.has_space_before {
+            self.at += self.of.before.of(full);
         }
         // The letters keep their place in a line that is higher or lower than they are, as
         // measured in PowerPoint below 100 %. Guessed above it, and for an exact height.
@@ -686,6 +727,33 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
         self.at += height;
         self.full = full;
         self.pen = self.rest;
+    }
+
+    /// Put the `pieces` of a line, which stand as they are read, in the order in which they are
+    /// seen, measured from the same side (UAX #9, rules L1 and L2).
+    fn order(&self, pieces: &mut [Piece]) {
+        let base = u8::from(self.of.is_rtl);
+        // Tabs run as the paragraph does, and so do blanks before them and at the end.
+        let mut is_end = true;
+        for piece in pieces.iter_mut().rev() {
+            let first = self.text[piece.bytes.clone()].chars().next();
+            let is_tab = first.is_none_or(|c| matches!(c, '\t' | BREAK));
+            is_end = is_tab || is_end && first.is_some_and(is_blank);
+            if is_end {
+                piece.level = Some(base);
+            }
+        }
+        let levels: Vec<u8> = pieces.iter().map(|piece| piece.level.unwrap_or(base)).collect();
+        let mut order = bidi::visual_order(&levels);
+        if self.of.is_rtl {
+            order.reverse();
+        }
+        let mut pen = pieces.first().map_or(0.0, |piece| piece.x0);
+        for n in order {
+            let right = pen - pieces[n].x0;
+            pieces[n].move_by(right);
+            pen = pieces[n].x1;
+        }
     }
 
     /// Spread the `pieces` of a line, of which `last` is the last one with letters, over `free`
@@ -792,32 +860,51 @@ impl<'l, 'f> Stops<'l, 'f> {
     fn shown(&mut self, piece: &Piece) -> &Shown {
         if self.last.as_ref().is_none_or(|(at, _)| *at != piece.bytes.start) {
             let mut shown = self.ruler.show(&piece.run_in(self.of.of), &self.text[piece.bytes.clone()]);
-            // Its last blank is wider in a line that is spread.
-            shown.stops.last_mut().expect("the end").2 = piece.wide();
+            // Its last blank is wider in a line that is spread, and narrower at the end of a box.
+            let wide = piece.wide();
+            shown.stops.iter_mut().for_each(|stop| stop.2 = stop.2.min(wide));
+            shown.stops.last_mut().expect("the end").2 = wide;
             self.last = Some((piece.bytes.start, shown));
         }
         &self.last.as_ref().expect("the last piece").1
     }
 
-    /// Where the letter at `byte`, which is in `line` or at its end, begins.
-    fn x_at(&mut self, line: &LaidLine, byte: usize) -> f64 {
-        let n = line.pieces.partition_point(|piece| piece.bytes.end <= byte);
-        let Some(piece) = line.pieces.get(n) else { return line.ends().1 };
-        if byte <= piece.bytes.start {
-            return piece.x0;
-        }
-        (piece.x0 + self.shown(piece).x_at(byte - piece.bytes.start)).min(piece.x1)
+    /// Where the letter at `byte`, which is in `piece` or at its end, begins.
+    fn x_at(&mut self, piece: &Piece, byte: usize) -> f64 {
+        let ahead = match byte {
+            _ if byte <= piece.bytes.start => 0.0,
+            _ if byte >= piece.bytes.end => piece.wide(),
+            _ => self.shown(piece).x_at(byte - piece.bytes.start),
+        };
+        piece.x_of(ahead)
     }
 
-    /// The boxes of the letters `bytes`, one in each line.
+    /// The boxes of the letters `bytes`: one in each line, or more where the text runs both ways.
     fn boxes(&mut self, bytes: &Range<usize>) -> Vec<Xywh> {
+        let mut boxes = Vec::new();
         let first = self.of.lines.partition_point(|line| line.bytes().end <= bytes.start);
-        let lines = self.of.lines[first..].iter().take_while(|line| line.bytes().start < bytes.end);
-        let boxes = lines.map(|line| {
-            let own = line.bytes();
-            line.band((self.x_at(line, bytes.start.max(own.start)), self.x_at(line, bytes.end.min(own.end))))
-        });
-        boxes.filter(|found| found.2 > 0.0).collect()
+        for line in self.of.lines[first..].iter().take_while(|line| line.bytes().start < bytes.end) {
+            let from = line.pieces.partition_point(|piece| piece.bytes.end <= bytes.start);
+            let own = line.pieces[from..].iter().take_while(|piece| piece.bytes.start < bytes.end);
+            let mut parts: Vec<(f64, f64)> = own
+                .map(|piece| {
+                    let (a, b) = (self.x_at(piece, bytes.start), self.x_at(piece, bytes.end));
+                    (a.min(b), a.max(b))
+                })
+                .filter(|part| part.1 > part.0)
+                .collect();
+            parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            // Those that touch are one.
+            parts.dedup_by(|next, one| {
+                let touches = next.0 - one.1 < SLACK;
+                if touches {
+                    one.1 = one.1.max(next.1);
+                }
+                touches
+            });
+            boxes.extend(parts.into_iter().map(|part| line.band(part)));
+        }
+        boxes
     }
 }
 
@@ -830,22 +917,23 @@ impl Laid<'_> {
         let lines = self.paragraphs.iter().enumerate().flat_map(|(n, p)| p.lines.iter().map(move |line| (n, line)));
         // The line that begins where the one above ends has the point between them.
         let Some((n, line)) = lines.reduce(|a, b| if away(b.1) <= away(a.1) { b } else { a }) else { return (0, 0) };
-        let Some(piece) = line.pieces.iter().find(|piece| x < piece.x1) else {
-            // The end of a line is before what ends it.
-            let last = line.pieces.last().filter(|piece| self.paragraphs[n].of.runs[piece.run].text.starts_with(BREAK));
-            return (n, last.map_or(line.bytes().end, |piece| piece.bytes.start));
-        };
         let mut stops = Stops::new(&self.paragraphs[n], fonts);
-        let nearest = if stops.text[piece.bytes.clone()].starts_with('\t') {
-            if x - piece.x0 < piece.x1 - x { 0 } else { 1 }
+        // The end of a line is before what ends it.
+        let ends = |piece: &Piece| stops.text[piece.bytes.clone()].starts_with(BREAK);
+        let away = |piece: &Piece| (ends(piece), past(x, (piece.x0, piece.x1)));
+        let piece = line.pieces.iter().reduce(|a, b| if away(b) <= away(a) { b } else { a }).expect("a piece");
+        let nearest = if ends(piece) {
+            0
+        } else if stops.text[piece.bytes.clone()].starts_with('\t') {
+            usize::from((x - piece.x_of(0.0)).abs() >= piece.wide() / 2.0)
         } else {
-            let away = |stop: &(usize, usize, f64)| (piece.x0 + stop.2 - x).abs();
-            stops.shown(piece).stops.iter().reduce(|a, b| if away(b) < away(a) { b } else { a }).map_or(0, |stop| stop.0)
+            let away = |stop: &(usize, usize, f64)| (piece.x_of(stop.2) - x).abs();
+            stops.shown(piece).stops.iter().reduce(|a, b| if away(b) <= away(a) { b } else { a }).map_or(0, |stop| stop.0)
         };
         (n, piece.bytes.start + nearest)
     }
 
-    /// The boxes of the letters `bytes` of the paragraph `n`, one in each line.
+    /// The boxes of the letters `bytes` of the paragraph `n`, as [`Stops::boxes`] has them.
     pub(crate) fn boxes(&self, n: usize, bytes: &Range<usize>, fonts: &FontCache) -> Vec<Xywh> {
         self.paragraphs.get(n).map(|p| Stops::new(p, fonts).boxes(bytes)).unwrap_or_default()
     }
@@ -928,6 +1016,15 @@ struct Line {
     w: f64,
 }
 
+/// Which way letters run, where that is not left to the canvas.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Right,
+    Left,
+    /// As those of a text of their own that runs from right to left.
+    Around,
+}
+
 /// `text`, or the one in `before` if it is the same.
 fn shared(text: &str, before: Option<&Rc<str>>) -> Rc<str> {
     before.filter(|before| ***before == *text).cloned().unwrap_or_else(|| text.into())
@@ -939,35 +1036,52 @@ impl Letters {
         let mut letters = Letters::default();
         for LaidParagraph { of, bullet_x, lines } in &laid.paragraphs {
             if let (Some(bullet), Some(line)) = (&of.bullet, lines.first()) {
+                // The number 1. runs from the right in such a paragraph, and its full stop is at
+                // the left of it, as in Word.
+                let level = of.is_rtl.then_some(Way::Around);
+                let wide = if of.is_rtl { ruler.width(&bullet.run) } else { 0.0 };
                 let mut x = *bullet_x;
-                for piece in pieces_of(&bullet.run) {
-                    x += letters.add(&bullet.run, piece, (x, line.baseline), &ruler);
+                for text in pieces_of(&bullet.run) {
+                    let own = ruler.show(&bullet.run, text).width();
+                    let at = if of.is_rtl { 2.0 * *bullet_x + wide - x - own } else { x };
+                    letters.add(&bullet.run, text, (at, line.baseline), level, &ruler);
+                    x += own;
                 }
             }
             let text = of.text();
             for line in lines {
                 for piece in &line.pieces {
                     let run = piece.run_in(of);
-                    letters.add(&run, &text[piece.bytes.clone()], (piece.x0, line.baseline), &ruler);
-                    letters.add_lines(&run, piece, line.baseline);
+                    let way = piece.level.map(|_| if piece.is_rtl() { Way::Left } else { Way::Right });
+                    letters.add(&run, &text[piece.bytes.clone()], (piece.x0, line.baseline), way, &ruler);
                 }
+                let mut seen: Vec<&Piece> = line.pieces.iter().filter(|piece| of.runs[piece.run].has_lines()).collect();
+                seen.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+                seen.into_iter().for_each(|piece| letters.add_lines(&of.runs[piece.run], piece, line.baseline));
             }
         }
         letters
     }
 
-    /// Add `text`, which `run` has in one face, from `x` on. Gives how wide it is.
-    fn add(&mut self, run: &BodyRun, text: &str, (x, baseline): (f64, f64), ruler: &Ruler) -> f64 {
-        let Some(first) = text.chars().next().filter(|_| !text.trim().is_empty()) else { return 0.0 };
+    /// Add `text`, which `run` has in one face, from `x` on to the right. It runs that `way`, or
+    /// as the canvas has it.
+    fn add(&mut self, run: &BodyRun, text: &str, (x, baseline): (f64, f64), way: Option<Way>, ruler: &Ruler) {
+        let Some(first) = text.chars().next().filter(|_| !text.trim().is_empty()) else { return };
         let (family, font_pt) = run.look(first);
         let font = shared(&css_font(run.italic, run.bold, font_pt, family), self.words.last().map(|word| &word.font));
         let color = shared(&run.color, self.words.last().map(|word| &word.color));
         let baseline = baseline - run.rise;
-        let mut word = |x, text: &str| self.words.push(Word { font: font.clone(), color: color.clone(), x, baseline, text: text.to_string() });
+        let mut word = |x, text: &str| {
+            let text = match way {
+                None => text.to_string(),
+                Some(Way::Around) => format!("\u{2067}{text}\u{2069}"),
+                Some(way) => bidi::directed(text, way == Way::Left),
+            };
+            self.words.push(Word { font: font.clone(), color: color.clone(), x, baseline, text });
+        };
         let shown = ruler.show(run, text);
         if spacing_of(run, text) == 0.0 {
-            word(x, &shown.text);
-            return shown.width();
+            return word(x, &shown.text);
         }
         // Each letter by itself, with the marks on it.
         let mut from = 0;
@@ -975,13 +1089,12 @@ impl Letters {
             if n + 1 < shown.stops.len() && is_mark(c) {
                 continue;
             }
-            let ((_, begin, left), (_, end, _)) = (shown.stops[from], shown.stops[n]);
+            let ((_, begin, left), (_, end, right)) = (shown.stops[from], shown.stops[n]);
             if !shown.text[begin..end].trim().is_empty() {
-                word(x + left, &shown.text[begin..end]);
+                word(x + if way == Some(Way::Left) { shown.width() - right } else { left }, &shown.text[begin..end]);
             }
             from = n;
         }
-        shown.width()
     }
 
     /// Add the lines under and through `piece` (`rPr@u` and `@strike`, §21.1.2.3.9).
@@ -993,7 +1106,7 @@ impl Letters {
         let under = (0..run.lines_under).map(|n| pt_to_px(run.line_pt) * UNDERLINE_DROP + f64::from(n) * SECOND_LINE_PX);
         let through = (0..run.lines_through).map(|n| f64::from(n) * SECOND_LINE_PX - pt_to_px(run.font_pt) * STRIKE_RISE - run.rise);
         for drop in under.chain(through) {
-            let line = Line { color: shared(&run.color, self.words.last().map(|word| &word.color)), x: piece.x0, y: baseline + drop, w: wide };
+            let line = Line { color: shared(&run.color, self.lines.last().map(|line| &line.color)), x: piece.x0, y: baseline + drop, w: wide };
             // One that goes on under the next word is one line, without a seam.
             let ends_here = |before: &&mut Line| before.y == line.y && before.color == line.color && (before.x + before.w - line.x).abs() < 0.01;
             match self.lines.iter_mut().rev().take(4).find(ends_here) {

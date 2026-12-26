@@ -424,9 +424,9 @@ pub(crate) struct BodyParagraph {
     pub runs: Vec<BodyRun>,
     pub align: ParaAlign,
     pub bullet: Option<Box<Bullet>>,
-    /// How far from the left of the box its first line begins (`pPr@marL` and `@indent`
-    /// together, §21.1.2.2.7), and the others (`@marL`), px. A bullet stands at the nearer of
-    /// the two, and the first letter after it at the further one.
+    /// How far into the box its first line begins (`pPr@marL` and `@indent` together,
+    /// §21.1.2.2.7), and the others (`@marL`), px. A bullet stands at the nearer of the two, and
+    /// the first letter after it at the further one.
     pub indent_first_px: f64,
     pub indent_rest_px: f64,
     /// How high its lines are (`a:lnSpc`, §21.1.2.2.5).
@@ -434,7 +434,11 @@ pub(crate) struct BodyParagraph {
     /// What is above and below it (`a:spcBef` and `a:spcAft`, §21.1.2.2.10 and .9).
     pub before: Height,
     pub after: Height,
-    /// Its tab stops, from the left of the box, and how far apart those after them are, px.
+    /// Whether it runs from right to left (`pPr@rtl`, §21.1.2.2.7). Its indents and its tab
+    /// stops count from the right then.
+    pub is_rtl: bool,
+    /// Its tab stops, from the side of the box where its lines begin, and how far apart those
+    /// after them are, px.
     pub tabs: Vec<TabStop>,
     pub tab_every: f64,
 }
@@ -521,6 +525,11 @@ impl BodyRun {
         }
     }
 
+    /// Whether a line is under it or through it.
+    pub(crate) fn has_lines(&self) -> bool {
+        self.lines_under + self.lines_through > 0
+    }
+
     /// Add to `shown` what is drawn for `c`.
     pub(crate) fn show(&self, c: char, shown: &mut String) {
         match self.signs.map(c) {
@@ -543,6 +552,8 @@ impl BodyRun {
 /// complex script, so its letters do.
 pub(crate) fn slot_of(c: char) -> FontSlot {
     match font_slot_class(c) {
+        // Thai, Lao, Tibetan, Burmese and Khmer are complex scripts as well (§21.1.2.3.1).
+        _ if matches!(c, '\u{e00}'..='\u{109f}' | '\u{1780}'..='\u{17ff}') => FontSlot::ComplexScript,
         FontSlot::HighAnsi => FontSlot::Ascii,
         slot => slot,
     }
@@ -637,8 +648,9 @@ pub(crate) fn faces_of(paragraphs: &[TextParagraph], rules: &BodyRules, chain: &
         if fonts::text_has_east_asia(text) {
             add(ea);
         }
-        if fonts::text_has_complex(text) {
+        if text.chars().any(|c| slot_of(c) == FontSlot::ComplexScript) {
             add(cs);
+            text.chars().filter_map(fonts::script_face).for_each(|face| add(face.to_string()));
         }
     };
     for p in paragraphs {
@@ -743,6 +755,7 @@ pub(crate) fn read_blank_too(paragraphs: &[TextParagraph], rules: &BodyRules, ch
             },
             before: styles.p(|p| Height::read(p.spc_bef.as_deref()?)).unwrap_or(Height::Px(0.0)),
             after: styles.p(|p| Height::read(p.spc_aft.as_deref()?)).unwrap_or(Height::Px(0.0)),
+            is_rtl: styles.p(|p| p.rtl).unwrap_or(false),
             tabs: stops.take(MAX_TABS).filter_map(stop).collect(),
             tab_every: styles.p(|p| coordinate_px(p.def_tab_sz.as_deref()?)).filter(|every| *every >= 1.0).unwrap_or(TAB_EVERY),
             runs,
@@ -762,6 +775,8 @@ fn scaled(own: f64, rules: &BodyRules) -> f64 {
 fn read_run<'a>(styles: &Styles<'a>, props: RunProps<'a>, text: &str, rules: &BodyRules, theme: &BodyTheme, fonts: &FontCache) -> BodyRun {
     let Faces { names, signs } = styles.faces(props, text, theme);
     let [family, family_east_asia, family_complex] = names.map(|name| fonts::resolve_font_with_fallbacks(&name, fonts));
+    // A face without Hebrew or Arabic letters gives way to one that Word documents have for them.
+    let family_complex = stand_in(text, &family_complex, fonts).map_or(family_complex, str::to_string);
     let click = props.and_then(|props| props.hlink_click.as_deref());
     let link_look = click.filter(|_| rules.shows_links);
     let named = |name| resolve_scheme_color(&name, theme);
@@ -794,6 +809,14 @@ fn read_run<'a>(styles: &Styles<'a>, props: RunProps<'a>, text: &str, rules: &Bo
         lines_through,
         link: click.and_then(|click| Some(click.id.as_deref()?.into())),
     }
+}
+
+/// The face that sets the Hebrew or Arabic letters of `text` in the place of `family`, if that
+/// has none and the other is there.
+fn stand_in(text: &str, family: &str, fonts: &FontCache) -> Option<&'static str> {
+    let (c, own) = text.chars().filter(|c| c.is_alphabetic()).find_map(|c| Some((c, fonts::script_face(c)?)))?;
+    let has_it = |face| fonts::FaceCache::new().has_glyph(face, c);
+    (fonts.has_family(own) && !fonts.resolve(family, 400, false).is_some_and(has_it)).then_some(own)
 }
 
 /// The alignment that `pPr@algn` says, left if it says none.
