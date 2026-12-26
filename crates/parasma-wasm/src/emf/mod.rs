@@ -204,14 +204,14 @@ fn decode_blit(bytes: &[u8], rec_start: usize, rec_end: usize, hdr: &mut BlitHea
         Some(s) => s,
         None => return,
     };
-    if let Some(mut d) = dib::decode(bmi, bits, hdr.has_alpha, *left) {
+    if let Some(mut d) = dib::decode(bmi, bits, &hdr.src, hdr.has_alpha, *left) {
         *left -= d.rgba.len();
         if let Some(nothing) = no_change(hdr.rop) {
             for pixel in d.rgba.chunks_exact_mut(4).filter(|pixel| pixel[..3] == [nothing; 3]) {
                 pixel[3] = 0;
             }
         }
-        hdr.blit = Some(blits.len());
+        (hdr.blit, hdr.part) = (Some(blits.len()), d.part);
         blits.push(EmfBlit { w: d.w, h: d.h, rgba: d.rgba });
     }
 }
@@ -238,7 +238,7 @@ fn join(records: &mut [EmrRecord], hdr: &mut BlitHeader, blits: &mut Vec<EmfBlit
         return;
     }
     let before = records.iter_mut().rev().find_map(|record| if let EmrRecord::Blit(hdr) = record { Some(hdr) } else { None });
-    let Some(before) = before.filter(|before| before.dest == hdr.dest && no_change(before.rop).is_some()) else { return };
+    let Some(before) = before.filter(|before| (before.dest, before.part) == (hdr.dest, hdr.part) && no_change(before.rop).is_some()) else { return };
     let (Some(at), Some([.., under, over])) = (before.blit, blits.get_mut(..)) else { return };
     if (under.w, under.h) != (over.w, over.h) {
         return;

@@ -272,6 +272,10 @@ fn header_body(bounds: (i32, i32, i32, i32)) -> Vec<u8> {
     b
 }
 
+fn part(left: i32, top: i32, right: i32, bottom: i32) -> records::Source {
+    records::Source { rect: records::RectL { left, top, right, bottom }, is_from_foot: false }
+}
+
 fn ext_text_out_w_body(refx: i32, refy: i32, s: &str) -> Vec<u8> {
     let mut b = Vec::new();
     // rclBounds (0,0,0,0) — no opaque box
@@ -488,7 +492,7 @@ fn decodes_bottom_up_24bpp_dib() {
         1, 2, 3, 4, 5, 6, 0, 0, // row0 (bottom)
         7, 8, 9, 10, 11, 12, 0, 0, // row1 (top)
     ];
-    let d = dib::decode(&bmi, &bits, false, 100).expect("decode");
+    let d = dib::decode(&bmi, &bits, &part(0, 0, 2, 2), false, 100).expect("decode");
     assert_eq!(d.w, 2);
     assert_eq!(d.h, 2);
     // Top-down output: dest row0 = src top row (B/R swapped), dest row1 = bottom.
@@ -829,7 +833,7 @@ fn dib_whose_row_size_would_wrap_is_refused() {
     bmi[4..8].copy_from_slice(&b_i32(0x0AAA_AAAB));
     bmi[8..12].copy_from_slice(&b_i32(1));
     bmi[14..16].copy_from_slice(&24u16.to_le_bytes());
-    assert_eq!(dib::decode(&bmi, &[0u8; 4], false, usize::MAX), None);
+    assert_eq!(dib::decode(&bmi, &[0u8; 4], &part(0, 0, 1, 1), false, usize::MAX), None);
 }
 
 /// The body of a record that draws a bitmap of `w` by `h` at (1, 5): the fields that it has
@@ -851,7 +855,8 @@ fn bitmap_body(itype: u32, rop: u32, (w, h, bits): (i32, i32, u16), colors: &[u8
         fields.extend([1, 5, w, h, rop as i32]);
         fields.extend([0; 10]); // the point in the source, its transform, colour and usage
         fields.extend(place);
-        fields.resize(at as usize / 4 - 2, 1); // the size of the source, if it has one
+        fields.extend([w, h]); // the size of the source, if it has one
+        fields.truncate(at as usize / 4 - 2);
     }
     let mut body: Vec<u8> = fields.into_iter().flat_map(b_i32).collect();
     assert_eq!(body.len(), at as usize - 8);
@@ -947,6 +952,14 @@ fn an_icon_is_one_bitmap_with_holes() {
         assert_eq!(drawn[0].1[..8], icon);
         assert_eq!((drawn[0].1[11], drawn[0].1[15]), (0, 0), "holes");
     }
+    // The bitmap of the first has a row more than is drawn.
+    let mut taller = bitmap_body(records::EMR_STRETCHBLT, records::ROP_AND, (4, 2, 1), &black_white, &[0, 0, 0, 0, 0b0011_0000, 0, 0, 0]);
+    for height in [28, 96] {
+        taller[height..height + 4].copy_from_slice(&b_i32(1));
+    }
+    let drawn = drawn_bitmaps(&[(records::EMR_STRETCHBLT, taller), colors(records::ROP_XOR, 0)]);
+    assert_eq!(drawn.len(), 1, "one bitmap");
+    assert_eq!(drawn[0].1[..8], icon);
     // Two that do not belong together are two.
     let mut apart = [shape(records::EMR_BITBLT, records::ROP_AND, 0b0011_0000), colors(records::ROP_OR, 0)];
     apart[1].1[16] = 3;
@@ -957,6 +970,64 @@ fn an_icon_is_one_bitmap_with_holes() {
     smaller[64] = 4;
     let smaller = (records::EMR_STRETCHDIBITS, smaller);
     assert_eq!(drawn_bitmaps(&[shape(records::EMR_BITBLT, records::ROP_AND, 0b0011_0000), smaller]).len(), 2);
+}
+
+/// What is drawn of a bitmap of three by two pixels, 1 2 3 above 4 5 6, by a record of the type
+/// `itype` whose source is at `x` and `y` with a width and a height.
+fn drawn_part(itype: u32, source: [i32; 4], is_top_down: bool) -> Option<([f64; 4], Vec<u8>)> {
+    let grey = |row: [u8; 3]| [row.map(|n| [n; 3]).concat(), vec![0; 3]].concat();
+    let rows = if is_top_down { [grey([1, 2, 3]), grey([4, 5, 6])] } else { [grey([4, 5, 6]), grey([1, 2, 3])] };
+    let mut body = bitmap_body(itype, COPY, (3, 2, 24), &[], &rows.concat());
+    if is_top_down {
+        let height = body.len() - rows.concat().len() - 40 + 8;
+        body[height..height + 4].copy_from_slice(&b_i32(-2));
+    }
+    let (corner, size) = match itype {
+        records::EMR_STRETCHDIBITS => (24, 32),
+        records::EMR_BITBLT => (36, 24),
+        _ => (36, 92),
+    };
+    for (at, n) in [corner, corner + 4, size, size + 4].into_iter().zip(source) {
+        body[at..at + 4].copy_from_slice(&b_i32(n));
+    }
+    drawn_bitmaps(&[(itype, body)]).pop().map(|(place, rgba)| (place, rgba.chunks_exact(4).map(|pixel| pixel[0]).collect()))
+}
+
+/// The rows of a source count from the top, but for a bitmap that `STRETCHDIBITS` has with its
+/// lowest row first: from that one.
+#[test]
+fn only_the_part_of_a_bitmap_that_a_record_names_is_drawn() {
+    let pixels = |itype, source, is_top_down| drawn_part(itype, source, is_top_down).expect("a bitmap").1;
+    for itype in [records::EMR_BITBLT, records::EMR_STRETCHBLT, records::EMR_ALPHABLEND] {
+        for is_top_down in [false, true] {
+            assert_eq!(pixels(itype, [1, 0, 2, 1], is_top_down), [2, 3], "itype {itype}");
+            assert_eq!(pixels(itype, [0, 1, 2, 1], is_top_down), [4, 5], "itype {itype}");
+        }
+    }
+    let itype = records::EMR_STRETCHDIBITS;
+    assert_eq!(pixels(itype, [1, 0, 2, 1], false), [5, 6]);
+    assert_eq!(pixels(itype, [0, 1, 2, 1], false), [1, 2]);
+    assert_eq!(pixels(itype, [1, 0, 2, 1], true), [2, 3]);
+    // The width of the place is not that of the part, and stays.
+    assert_eq!(drawn_part(itype, [1, 0, 1, 1], false), Some(([1.0, 5.0, 3.0, 2.0], vec![5])));
+    // From the right to the left.
+    assert_eq!(pixels(itype, [3, 0, -2, 1], false), [5, 6]);
+}
+
+#[test]
+fn a_bitmap_covers_the_part_of_its_place_that_it_has_pixels_for() {
+    let all = vec![1, 2, 3, 4, 5, 6];
+    let stretch = |source| drawn_part(records::EMR_STRETCHBLT, source, false);
+    assert_eq!(stretch([-3, 0, 6, 2]), Some(([2.5, 5.0, 1.5, 2.0], all.clone())));
+    assert_eq!(stretch([0, 1, 3, 4]), Some(([1.0, 5.0, 3.0, 0.5], vec![4, 5, 6])));
+    assert_eq!(drawn_part(records::EMR_STRETCHDIBITS, [0, -2, 3, 4], false), Some(([1.0, 5.0, 3.0, 1.0], all.clone())));
+    // However far it goes, only the pixels of the bitmap take memory.
+    assert_eq!(stretch([0, 0, i32::MAX, i32::MAX]).expect("a bitmap").1, all);
+    let nothing = [[3, 0, 1, 1], [0, 2, 3, 1], [-1, 0, 1, 2], [0, 0, 0, 2], [0, 0, 3, 0], [i32::MIN, i32::MIN, i32::MAX, 1], [i32::MAX; 4], [i32::MIN; 4]];
+    for source in nothing {
+        assert_eq!(stretch(source), None, "{source:?}");
+        assert_eq!(drawn_part(records::EMR_STRETCHDIBITS, source, false), None, "{source:?}");
+    }
 }
 
 #[test]

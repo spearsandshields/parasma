@@ -812,7 +812,8 @@ are held stable regardless.
 - Documents: a bitmap inside an EMF picture, such as a photo, a logo, a shadow or the
   icon of an embedded file, is drawn with its own colours and shows what lies below where it
   is transparent. It was left out if the picture held it in one of the more common ways, if
-  it had few colours or if it was transparent.
+  it had few colours or if it was transparent. If the picture shows only a part of it, that
+  part is drawn, where all of it was squeezed into the place.
 - Documents: a centred text in an EMF picture, such as the name under the icon of an embedded
   file, is centred, and one aligned to the right ends where it should. Each began at the
   place that it is aligned to, and its end was often cut off.

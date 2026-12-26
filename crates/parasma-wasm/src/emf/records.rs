@@ -151,12 +151,27 @@ pub(crate) const ROP_AND: u32 = 0x0088_00C6;
 pub(crate) const ROP_OR: u32 = 0x00EE_0086;
 pub(crate) const ROP_XOR: u32 = 0x0066_0046;
 
+/// The part of a bitmap that a record draws, in pixels of it. One that is mirrored has an end
+/// before its beginning. Declared: it is drawn as it is and not mirrored.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Source {
+    pub rect: RectL,
+    /// Whether the rows count from the lowest up in a bitmap that has that one first, as they do
+    /// for the GDI function `StretchDIBits`. That the record of it means the same is a guess.
+    pub is_from_foot: bool,
+}
+
 /// Common source-blit header — the fields the renderer needs, unified across
 /// the records that draw a bitmap. `blit` is the index into `EmfPicture::blits` filled
 /// in by the parse loop after the DIB is decoded (`None` = unsupported DIB).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct BlitHeader {
     pub dest: RectL, // (left,top,right,bottom) = (xDest,yDest,xDest+cxDest,...)
+    pub src: Source,
+    /// The part of `dest` that is drawn, as left, top, width and height in fractions of it: all
+    /// of it but where `src` goes past the bitmap. That nothing is drawn there is a guess. The
+    /// parse loop fills it in.
+    pub part: [f64; 4],
     pub blit: Option<usize>,
     pub rop: u32,
     /// The DIB byte offsets (from the record start) so the parse loop can decode.
@@ -225,8 +240,8 @@ fn rectl(b: &Body, off: usize) -> Option<RectL> {
     })
 }
 
-/// The place of a bitmap whose corner is at `corner` and its width and height at `size`.
-fn dest(b: &Body, corner: usize, size: usize) -> Option<RectL> {
+/// The rectangle whose corner is at `corner` and its width and height at `size`.
+fn sized_rect(b: &Body, corner: usize, size: usize) -> Option<RectL> {
     let (left, top) = (b.i32(corner)?, b.i32(corner + 4)?);
     Some(RectL { left, top, right: left.saturating_add(b.i32(size)?), bottom: top.saturating_add(b.i32(size + 4)?) })
 }
@@ -488,8 +503,12 @@ fn decode_inner(itype: u32, b: &Body) -> Option<EmrRecord> {
         EMR_BITBLT | EMR_STRETCHBLT | EMR_ALPHABLEND => {
             // MS-EMF §2.3.1.2, §2.3.1.6, §2.3.1.1: rclBounds(16) xDest yDest cxDest cyDest
             //   dwRop | blend function, xSrc ySrc xformSrc(24) crBkColorSrc iUsageSrc
-            //   offBmiSrc cbBmiSrc offBitsSrc cbBitsSrc
-            let dest = dest(b, 16, 24)?;
+            //   offBmiSrc cbBmiSrc offBitsSrc cbBitsSrc, and but for BITBLT cxSrc cySrc
+            let dest = sized_rect(b, 16, 24)?;
+            // Its rows count from the top, as those of a device do, whichever way the bitmap is
+            // stored. Declared: xformSrc is left out.
+            let size = if itype == EMR_BITBLT { 24 } else { 92 };
+            let src = Source { rect: sized_rect(b, 36, size)?, is_from_foot: false };
             let last = b.u32(32)?;
             // Declared: of a blend function only the alpha of the pixels counts, and not that
             // of the whole bitmap.
@@ -500,6 +519,8 @@ fn decode_inner(itype: u32, b: &Body) -> Option<EmrRecord> {
             let cb_bits = b.u32(88)? as usize;
             EmrRecord::Blit(BlitHeader {
                 dest,
+                src,
+                part: [0.0, 0.0, 1.0, 1.0],
                 blit: None,
                 rop,
                 off_bmi,
@@ -512,7 +533,8 @@ fn decode_inner(itype: u32, b: &Body) -> Option<EmrRecord> {
         EMR_STRETCHDIBITS => {
             // MS-EMF §2.3.1.7: rclBounds(16) xDest yDest xSrc ySrc cxSrc cySrc
             //   offBmiSrc cbBmiSrc offBitsSrc cbBitsSrc iUsageSrc dwRop cxDest cyDest
-            let dest = dest(b, 16, 64)?;
+            let dest = sized_rect(b, 16, 64)?;
+            let src = Source { rect: sized_rect(b, 24, 32)?, is_from_foot: true };
             let off_bmi = b.u32(40)? as usize;
             let cb_bmi = b.u32(44)? as usize;
             let off_bits = b.u32(48)? as usize;
@@ -520,6 +542,8 @@ fn decode_inner(itype: u32, b: &Body) -> Option<EmrRecord> {
             let rop = b.u32(60)?;
             EmrRecord::Blit(BlitHeader {
                 dest,
+                src,
+                part: [0.0, 0.0, 1.0, 1.0],
                 blit: None,
                 rop,
                 off_bmi,

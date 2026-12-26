@@ -451,7 +451,8 @@ fn paint_blit(
 
     if let Some(idx) = hdr.blit {
         let key = format!("emf:{}:{}", pic.rel, idx);
-        p.draw_image(&key, x, y, w, h)?;
+        let [left, top, part_w, part_h] = hdr.part;
+        p.draw_image(&key, x + left * w, y + top * h, part_w * w, part_h * h)?;
         return Ok(());
     }
 
