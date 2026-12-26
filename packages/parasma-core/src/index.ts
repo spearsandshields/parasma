@@ -2456,7 +2456,7 @@ export class Viewer {
    * paints with ONLY because `#ingestAndDecodeImages` feeds both in the same
    * `.then` — if that feed order ever changes, scan the map the raster uses.
    * (`"emf-pic:…".startsWith("emf:")` is false — hyphen vs colon — so pic keys
-   * never pollute this scan; header/footer EMFs never emit blit refs.)
+   * never pollute this scan.)
    */
   #emfBlitsComplete(rel: string): boolean {
     const prefix = `emf:${rel}:`;
@@ -3197,11 +3197,6 @@ export class Viewer {
     this.#pageSize = null;
   }
 
-  /**
-   * Release the WASM handle and GPU-backed image bitmaps. Idempotent.
-   *
-   * Stays SYNC: teardown / cleanup, not a wasm read. `@public`
-   */
   /** Close the bitmaps of the document, with all that was made of them, and drop its image bytes. */
   #releasePictures(): void {
     for (const bitmap of this.#imageBitmaps.values()) bitmap.close?.();
@@ -3281,6 +3276,11 @@ export class Viewer {
     this.#releaseDocument();
   }
 
+  /**
+   * Release the WASM handle and GPU-backed image bitmaps. Idempotent.
+   *
+   * Stays SYNC: teardown / cleanup, not a wasm read. `@public`
+   */
   destroy(): void {
     if (this.#destroyed) return;
     this.#destroyed = true;

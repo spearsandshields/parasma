@@ -52,6 +52,8 @@ mod pml;
 mod emf;
 #[cfg(test)]
 mod oracle_tests;
+#[cfg(test)]
+mod test_clock;
 #[cfg(all(test, feature = "sml", feature = "pml"))]
 mod foreign_tests;
 // Test-only counting allocator: ground truth for the memory census

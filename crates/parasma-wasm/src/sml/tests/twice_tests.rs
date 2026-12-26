@@ -1,7 +1,7 @@
 //! The rules for what a range holds more than once and for what it holds once (§18.18.12,
 //! `duplicateValues` and `uniqueValues`).
 
-use std::time::Instant;
+use crate::test_clock::processor_seconds;
 
 use super::calibri_font_cache;
 use super::look_tests::open_with;
@@ -124,8 +124,9 @@ fn long_texts_in_many_cells_take_no_time() {
     let shared: String = (0..40_000).map(|row| format!(r#"<row><c t="s"><v>{}</v></c></row>"#, if row < 5 { row } else { 1 + row % 4 })).collect();
     let own: String = (0..100).map(|n| format!(r#"<row><c/><c t="inlineStr"><is><t>{long}-{}</t></is></c></row>"#, n.min(98))).collect();
     let r = open_with(&table, &styles(""), &format!("<sheetData>{shared}{own}</sheetData>{rules}"));
-    let before = Instant::now();
+    let start = processor_seconds();
     assert_eq!(filled(&r, &fc, 1, 6), ["A2", "A3", "A4", "A5", "A6"]);
-    assert!(before.elapsed().as_secs() < 20, "{:?}", before.elapsed());
+    let took = processor_seconds() - start;
+    assert!(took < 20.0, "{took:.1} s");
     assert_eq!(filled(&r, &fc, 40_095, 40_100), ["B40099", "B40100"]);
 }

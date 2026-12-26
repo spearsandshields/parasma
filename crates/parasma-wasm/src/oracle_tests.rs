@@ -40,6 +40,7 @@
 //! that fixture's goldens); the resulting `git diff` is the review artifact. See
 //! `assert_golden` for why that asymmetry exists.
 
+use super::test_clock::processor_seconds;
 use super::wml::page::{GlyphStream, PageElement, PageLayout, PagedLine, PagedTableCell, PagedTableRow, PositionedTextBox};
 use super::wml::select::{Granularity, TextPos, NOTE_PARAS};
 use super::{LayoutStats, Viewer};
@@ -13613,40 +13614,6 @@ fn an_rtl_runs_neutrals_take_its_direction() {
         "first second",
         "control: an unmarked run"
     );
-}
-
-/// The processor time this thread has taken, in seconds, which other programs
-/// do not add to as they do to a clock's.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn processor_seconds() -> f64 {
-    use std::ffi::{c_int, c_long};
-    #[repr(C)]
-    struct Timespec {
-        seconds: c_long,
-        nanoseconds: c_long,
-    }
-    extern "C" {
-        fn clock_gettime(clock: c_int, time: *mut Timespec) -> c_int;
-    }
-    // CLOCK_THREAD_CPUTIME_ID in the <time.h> of each.
-    let clock = if cfg!(target_os = "macos") { 16 } else { 3 };
-    let mut time = Timespec {
-        seconds: 0,
-        nanoseconds: 0,
-    };
-    // SAFETY: `time` is the C library's `struct timespec`, whose two fields are a
-    // `long` each on these systems, and it outlives the call.
-    let failed = unsafe { clock_gettime(clock, &mut time) };
-    assert_eq!(failed, 0, "no such clock");
-    time.seconds as f64 + time.nanoseconds as f64 / 1e9
-}
-
-/// Declared: elsewhere it is the time of a clock.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn processor_seconds() -> f64 {
-    let now = std::time::SystemTime::now();
-    let since = now.duration_since(std::time::UNIX_EPOCH);
-    since.unwrap_or_default().as_secs_f64()
 }
 
 /// What `lay_out` lays out, in time: for an input whose layout once took time

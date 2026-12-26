@@ -815,8 +815,7 @@ pub(crate) struct ShapedGlyph {
     /// resolved-face identity on `ShapedRun`, not a wider glyph tuple.
     ///
     /// Read ONLY by the `#[cfg(test)]` GLYPH-stream dump, so a shipping build
-    /// sees it as dead — the same `cfg_attr` shape `decode_char_refs` uses in
-    /// this file. Kept on the shipping struct rather than behind `cfg(test)`
+    /// sees it as dead. Kept on the shipping struct rather than behind `cfg(test)`
     /// because the pin must observe the value the SHIPPING shaper produced, not
     /// one a test-only field could diverge from.
     #[cfg_attr(not(test), allow(dead_code))]

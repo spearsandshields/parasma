@@ -7,13 +7,12 @@
 //! one — up to and including the `XFD1048576` corner — renders exactly as it
 //! did before.
 
-use std::time::Instant;
-
 use crate::sml::grid;
 use crate::sml::index::SheetIndex;
 use crate::sml::model::{parse_a1, MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
 use crate::sml::window;
 use crate::sml::SmlRenderer;
+use crate::test_clock::processor_seconds;
 
 use super::{calibri_font_cache, sst, xlsx_with};
 
@@ -63,8 +62,7 @@ fn unaddressable_cell_columns_are_dropped_not_wrapped() {
 /// (and the print side the same per page).
 ///
 /// Cost is the only observable here (nothing is dropped, so the output is
-/// byte-identical either way) — hence a wall-clock bound, in the style of
-/// `sml::tests::perf`. The unclipped build is ~16.4M `HashSet` inserts; the
+/// byte-identical either way) — hence a bound on the processor time. The unclipped build is ~16.4M `HashSet` inserts; the
 /// clipped one is ~1000 x the sheet's 3 columns.
 #[test]
 fn a_select_all_merge_costs_the_window_not_the_merge() {
@@ -83,9 +81,9 @@ fn a_select_all_merge_costs_the_window_not_the_merge() {
         "the select-all merge is NOT trimmed"
     );
 
-    let t = Instant::now();
+    let start = processor_seconds();
     let p = r.window_page(0, &fc, 1, 1000, 0.0).expect("window page");
-    let ms = t.elapsed().as_secs_f64() * 1e3;
+    let ms = (processor_seconds() - start) * 1e3;
     assert_eq!(p.row_numbers.len(), 1000);
     assert!(ms < 500.0, "windowed build walks the merge, not the window: {ms:.1}ms");
 }
