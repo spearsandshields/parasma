@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use ooxml_dml::types::{
-    BlipFillProperties, CTShapeProperties, CTStyleMatrixReference, CTTable, CTTextBodyProperties, CTTextListStyle, EGFillProperties, ShapeStyle, TextParagraph,
+    BlipFillProperties, CTStyleMatrixReference, CTTable, CTTextBodyProperties, CTTextListStyle, EGFillProperties, ShapeStyle, TextParagraph,
 };
 use ooxml_opc::Relationships;
 use ooxml_xml::RawXmlElement;
@@ -41,8 +41,16 @@ pub(super) const MAX_REPEATED_BYTES: usize = 8 * 1024 * 1024;
 /// (`p:ph`, §19.3.1.36).
 #[derive(Debug, Clone)]
 pub(crate) struct Ph {
-    pub(crate) kind: Option<String>,
-    pub(crate) idx: Option<u32>,
+    kind: Option<String>,
+    /// 0 for one that has none.
+    pub(crate) idx: u32,
+}
+
+impl Ph {
+    /// `ph@type`: one that has none is for an object of any kind.
+    pub(crate) fn kind(&self) -> &str {
+        self.kind.as_deref().unwrap_or("obj")
+    }
 }
 
 /// The text of a shape (`p:txBody`, §19.3.1.51).
@@ -66,23 +74,15 @@ pub(crate) struct Sp {
     pub(crate) link: Option<Rc<str>>,
 }
 
-impl Sp {
-    pub(crate) fn kind(&self) -> Option<&str> {
-        self.ph.as_ref()?.kind.as_deref()
-    }
-
-    pub(crate) fn idx(&self) -> Option<u32> {
-        self.ph.as_ref()?.idx
-    }
-}
-
 /// A picture (`p:pic`, §19.3.1.37).
 #[derive(Debug, Clone)]
 pub(crate) struct Pic {
     pub(crate) key: String,
-    pub(crate) own: EmuBox,
+    pub(crate) ph: Option<Ph>,
+    /// Its own box, `None` for one in a placeholder that takes that of its layout.
+    pub(crate) own: Option<EmuBox>,
     pub(crate) fill: BlipFillProperties,
-    pub(crate) sp_pr: CTShapeProperties,
+    pub(crate) props: ShapeProps,
     pub(crate) link: Option<Rc<str>>,
 }
 
@@ -346,15 +346,16 @@ impl<'b> Reader<'_, 'b> {
         Body { pr: child(element, "bodyPr").and_then(parse_as).unwrap_or_default(), list: child(element, "lstStyle").and_then(parse_as), p }
     }
 
-    /// `None` for a picture without a box or the name of a file.
+    /// `None` for a picture without the name of a file.
     fn pic(&mut self, element: &RawXmlElement) -> Option<Pic> {
         let sp_pr = child(element, "spPr")?;
         let fill: BlipFillProperties = parse_as(child(element, "blipFill")?)?;
         Some(Pic {
             key: self.picture(fill.blip.as_deref()?.embed.as_deref()?),
-            own: xfrm_of(sp_pr)?.0,
+            ph: placeholder(element),
+            own: xfrm_of(sp_pr).map(|(own, _)| own),
             fill,
-            sp_pr: shape_props(sp_pr, None).unwrap_or_default().typed,
+            props: shape_props(sp_pr, None).unwrap_or_default(),
             link: self.click(element),
         })
     }
@@ -439,7 +440,7 @@ fn drawing_id(data: &[u8]) -> Option<String> {
 fn placeholder(element: &RawXmlElement) -> Option<Ph> {
     let nv = elements(element).find(|e| xml_local_name(&e.name).starts_with("nv"))?;
     let ph = child(child(nv, "nvPr")?, "ph")?;
-    Some(Ph { kind: raw_attr(ph, "type").map(str::to_owned), idx: raw_attr(ph, "idx").and_then(|idx| idx.trim().parse().ok()) })
+    Some(Ph { kind: raw_attr(ph, "type").map(str::to_owned), idx: raw_attr(ph, "idx").and_then(|idx| idx.trim().parse().ok()).unwrap_or(0) })
 }
 
 /// Hands `each` the elements in the root of `xml` one after the other, whole, and in the

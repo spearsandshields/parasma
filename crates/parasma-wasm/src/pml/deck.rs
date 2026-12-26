@@ -9,16 +9,16 @@ use ooxml_dml::types::{CTStyleMatrix, CTTextListStyle};
 use ooxml_pml::types::CTSlideMasterTextStyles;
 use ooxml_xml::RawXmlElement;
 
-use super::shape::{layout_placeholder_geom, LayoutGeom, MasterTextStyles};
+use super::inherit::MAX_PLACEHOLDERS;
 use super::table::{parse_table_styles, TableStyles};
-use super::tree::{each_element, Bg, Files, Item, Part, Reader, What};
+use super::tree::{each_element, Bg, Files, Item, Part, Reader, Sp, What};
 use super::{DEFAULT_SLD_CX_EMU, DEFAULT_SLD_CY_EMU, REL_SLIDE};
 use crate::engine::fonts::{format_scheme, theme_colors};
 use crate::engine::images::{ImageBytes, PartBytes};
 use crate::engine::opc::{rel_type, resolve_target, OpcPackage};
 use crate::engine::raw_xml::{child, raw_attr, xml_local_name};
 use crate::engine::shape::{explicit_fill, style_fill, ShapeFill};
-use crate::engine::text_body::{list_style_from, resolve_scheme_color, BodyTheme, ThemeFontScheme};
+use crate::engine::text_body::{resolve_scheme_color, BodyTheme, ThemeFontScheme};
 use crate::engine::typed_xml::parse_as;
 
 /// The relationship from a slide to its layout (§13.3.8).
@@ -45,8 +45,10 @@ pub(super) struct Deck {
 #[derive(Default)]
 pub(super) struct Master {
     pub(super) theme: Rc<BodyTheme>,
-    pub(super) places: LayoutGeom,
-    pub(super) text: MasterTextStyles,
+    /// Its placeholders.
+    pub(super) places: Vec<Sp>,
+    /// `p:txStyles` (§19.3.1.52).
+    pub(super) text: CTSlideMasterTextStyles,
     /// The fills, lines and effects of the theme (`a:fmtScheme`, §20.1.4.1.14).
     pub(super) format: Option<Box<CTStyleMatrix>>,
     bg: Option<Bg>,
@@ -56,7 +58,7 @@ pub(super) struct Master {
 #[derive(Default)]
 pub(super) struct Layout {
     pub(super) master: Rc<Master>,
-    pub(super) places: LayoutGeom,
+    pub(super) places: Vec<Sp>,
     theme: Rc<BodyTheme>,
     bg: Option<Bg>,
 }
@@ -70,6 +72,8 @@ pub(super) struct Slide {
     /// That of its master, with the colour mapping of the slide.
     pub(super) theme: Rc<BodyTheme>,
     pub(super) bg: Option<ShapeFill>,
+    /// What the presentation says of its texts (`p:defaultTextStyle`, §19.2.1.8).
+    pub(super) default_text: Option<Rc<CTTextListStyle>>,
 }
 
 impl Deck {
@@ -80,6 +84,7 @@ impl Deck {
         let xml = files.read(&path)?;
         let mut size = (DEFAULT_SLD_CX_EMU, DEFAULT_SLD_CY_EMU);
         let mut ids = Vec::new();
+        let mut made = Made::default();
         each_element(&xml, &["presentation"], &["sldIdLst"], &mut |element| match xml_local_name(&element.name) {
             "sldSz" => {
                 let emu = |name, or| raw_attr(&element, name).and_then(|v| v.trim().parse().ok()).filter(|&emu| emu > 0).unwrap_or(or);
@@ -87,6 +92,7 @@ impl Deck {
             }
             // It has an `id` for a number of its own, too.
             "sldId" => ids.extend(element.attributes.into_iter().find(|(name, _)| name.ends_with(":id")).map(|(_, id)| id)),
+            "defaultTextStyle" => made.default_text = parse_as(&element).map(Rc::new),
             _ => {}
         })?;
 
@@ -98,7 +104,7 @@ impl Deck {
         let table_styles = files.pkg.related(&path, REL_TABLE_STYLES).into_iter().next().unwrap_or_else(|| "ppt/tableStyles.xml".to_string());
         let table_styles = files.pkg.read_part_string(&table_styles).map(|xml| parse_table_styles(&xml)).unwrap_or_default();
 
-        let (mut made, mut unread) = (Made::default(), Vec::new());
+        let mut unread = Vec::new();
         let slides = slides.iter().enumerate().map(|(place, path)| {
             made.slide(&mut files, path, place).unwrap_or_else(|| {
                 unread.push(place);
@@ -132,9 +138,11 @@ fn slide_parts(pkg: &mut OpcPackage, path: &str, ids: &[String]) -> Vec<String> 
     slides
 }
 
-/// The layouts and masters that were read, by their parts.
+/// What the slides share: the layouts and masters that were read, by their parts, and what
+/// the presentation says.
 #[derive(Default)]
 struct Made {
+    default_text: Option<Rc<CTTextListStyle>>,
     layouts: HashMap<String, Rc<Layout>>,
     masters: HashMap<String, Rc<Master>>,
 }
@@ -153,7 +161,7 @@ impl Made {
             Some(Bg::Style(style)) => style_fill(style, layout.master.format.as_deref(), &scheme),
             None => None,
         };
-        Some(Slide { items: part.items, theme, bg, layout })
+        Some(Slide { items: part.items, theme, bg, layout, default_text: self.default_text.clone() })
     }
 
     fn layout(&mut self, files: &mut Files, path: String) -> Rc<Layout> {
@@ -162,7 +170,7 @@ impl Made {
         }
         let master = first(files, &path, REL_SLIDE_MASTER).map(|path| self.master(files, path)).unwrap_or_default();
         let part = shared_part(files, &path);
-        let layout = Rc::new(Layout { places: places(&part), theme: mapped(&master.theme, &part), bg: part.bg, master });
+        let layout = Rc::new(Layout { theme: mapped(&master.theme, &part), places: places(part.items), bg: part.bg, master });
         self.layouts.insert(path, layout.clone());
         layout
     }
@@ -178,10 +186,8 @@ impl Made {
         let format = format_scheme(&theme, &mut |id| pictures.fill_picture(id));
         let clrmap = part.clr_map.as_ref().map(mapping).unwrap_or_default();
         let theme = Rc::new(BodyTheme { scheme: theme_colors(&theme), clrmap, fonts: ThemeFontScheme::read(&theme) });
-        let styles: CTSlideMasterTextStyles = part.tx_styles.as_ref().and_then(parse_as).unwrap_or_default();
-        let read = |styles: Option<Box<CTTextListStyle>>| styles.map(|styles| list_style_from(&styles, None));
-        let text = MasterTextStyles { title: read(styles.title_style), body: read(styles.body_style), other: read(styles.other_style) };
-        let master = Rc::new(Master { theme, places: places(&part), text, format, bg: part.bg });
+        let text = part.tx_styles.as_ref().and_then(parse_as).unwrap_or_default();
+        let master = Rc::new(Master { theme, places: places(part.items), text, format, bg: part.bg });
         self.masters.insert(path, master.clone());
         master
     }
@@ -197,11 +203,13 @@ fn shared_part(files: &mut Files, path: &str) -> Part {
     files.read(path).and_then(|xml| Reader::of(files, path, None).part(&xml)).unwrap_or_default()
 }
 
-fn places(part: &Part) -> LayoutGeom {
-    layout_placeholder_geom(part.items.iter().filter_map(|item| match &item.what {
-        What::Shape(sp) => Some(&**sp),
+/// The placeholders among `items`.
+fn places(items: Vec<Item>) -> Vec<Sp> {
+    let shapes = items.into_iter().filter_map(|item| match item.what {
+        What::Shape(sp) if sp.ph.is_some() => Some(*sp),
         _ => None,
-    }))
+    });
+    shapes.take(MAX_PLACEHOLDERS).collect()
 }
 
 /// Which colours of the theme the names `bg1`, `tx1` and so on stand for (§19.3.1.6).

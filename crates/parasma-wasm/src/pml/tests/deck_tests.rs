@@ -15,15 +15,15 @@ use crate::pml::tree::MAX_OBJECTS;
 use crate::pml::PmlRenderer;
 
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const NAMES: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+pub(super) const NAMES: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
 
 /// The parts of a package, each with its relationships.
 #[derive(Default)]
-struct Parts(Vec<(String, String)>);
+pub(super) struct Parts(Vec<(String, String)>);
 
 impl Parts {
     /// The part `path`, and where the relationships of it lead: the id, the kind, the target.
-    fn part(mut self, path: &str, xml: &str, rels: &[(&str, &str, &str)]) -> Parts {
+    pub(super) fn part(mut self, path: &str, xml: &str, rels: &[(&str, &str, &str)]) -> Parts {
         let rel = |(id, kind, target): &(&str, &str, &str)| {
             let kind = if kind.contains(':') { kind.to_string() } else { format!("{REL}/{kind}") };
             format!(r#"<Relationship Id="{id}" Type="{kind}" Target="{target}"/>"#)
@@ -38,7 +38,7 @@ impl Parts {
     }
 
     /// The presentation whose slides are the parts `slides`, listed as `list`.
-    fn presentation(self, slides: &[&str], list: &[&str]) -> Parts {
+    pub(super) fn presentation(self, slides: &[&str], list: &[&str]) -> Parts {
         let targets: Vec<String> = slides.iter().map(|slide| format!("slides/{slide}.xml")).collect();
         let rels: Vec<_> = slides.iter().zip(&targets).map(|(slide, target)| (*slide, "slide", target.as_str())).collect();
         let list: String = list.iter().enumerate().map(|(i, id)| format!(r#"<p:sldId id="{}" r:id="{id}"/>"#, 256 + i)).collect();
@@ -48,7 +48,7 @@ impl Parts {
 
     /// The master `n` and its theme, whose first accent is `accent`, with the attributes
     /// `map` of its `p:clrMap`, and the layout `n` of it, which has `layout` in it.
-    fn master(self, n: usize, accent: &str, map: &str, layout: &str) -> Parts {
+    pub(super) fn master(self, n: usize, accent: &str, map: &str, layout: &str) -> Parts {
         let theme = super::THEME1.replace("4472C4", accent);
         let master = format!(r#"<p:sldMaster {NAMES}><p:cSld><p:spTree/></p:cSld><p:clrMap {map}/></p:sldMaster>"#);
         self.part(&format!("ppt/theme/theme{n}.xml"), &theme, &[])
@@ -57,26 +57,26 @@ impl Parts {
     }
 
     /// The slide `name` with `objects`, made from the layout `layout`.
-    fn slide(self, name: &str, layout: usize, objects: &str) -> Parts {
+    pub(super) fn slide(self, name: &str, layout: usize, objects: &str) -> Parts {
         self.part(&format!("ppt/slides/{name}.xml"), &slide(objects, ""), &[("l", "slideLayout", &format!("../slideLayouts/slideLayout{layout}.xml"))])
     }
 
-    fn bytes(&self) -> Vec<u8> {
+    pub(super) fn bytes(&self) -> Vec<u8> {
         let parts: Vec<(&str, &str)> = self.0.iter().map(|(name, xml)| (name.as_str(), xml.as_str())).collect();
         build_pptx(&[&[("[Content_Types].xml", CONTENT_TYPES)], &*parts].concat())
     }
 
-    fn load(&self) -> PmlRenderer {
+    pub(super) fn load(&self) -> PmlRenderer {
         PmlRenderer::from_pptx(self.bytes()).expect("a deck")
     }
 
-    fn pages(&self) -> Vec<SlidePage> {
+    pub(super) fn pages(&self) -> Vec<SlidePage> {
         self.load().build_pages_for_test(&FontCache::new())
     }
 }
 
-const MAP: &str = r#"bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2""#;
-const DARK: &str = r#"bg1="dk1" tx1="lt1" bg2="dk2" tx2="lt2" accent1="accent2" accent2="accent1""#;
+pub(super) const MAP: &str = r#"bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2""#;
+pub(super) const DARK: &str = r#"bg1="dk1" tx1="lt1" bg2="dk2" tx2="lt2" accent1="accent2" accent2="accent1""#;
 
 fn slide(objects: &str, after: &str) -> String {
     format!(r#"<p:sld {NAMES}><p:cSld><p:spTree>{objects}</p:spTree></p:cSld>{after}</p:sld>"#)

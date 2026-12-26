@@ -22,7 +22,7 @@
 //!    origin = the graphicFrame `xfrm` off. Per-cell solid fill + 4-edge borders
 //!    (dash captured AND painted — §20.1.10.48, via the shared
 //!    `stroke_dashed` painter) + cell text via the shared
-//!    `build_paragraphs_from_styled`, inset by `tcPr` margins.
+//!    `engine::text_body`, inset by `tcPr` margins.
 //!  - MERGES: `gridSpan` widens the spanning cell across its columns and
 //!    `rowSpan` grows it down its rows (§21.1.3.16); the `hMerge`/`vMerge`
 //!    continuation cells are skipped so the grown box fills their gap. A table
@@ -51,13 +51,17 @@
 
 use crate::engine::fonts::FontCache;
 use crate::engine::shape::{line_dash, line_width_px, ShapeOutline};
-use crate::engine::text_body::{color_choice_css, solid_fill_hex, BodyParagraph, BodyTheme, CellTextDefaults};
+use crate::engine::text_body::{
+    build_paragraphs_from_inner, color_choice_css, solid_fill_hex, BodyParagraph, BodyRules, BodyTheme, CellTextDefaults,
+};
 use crate::engine::typed_xml::{read_element, xml_reader};
 use crate::engine::units::emu_to_px;
 
 use ooxml_dml::types::{CTTable, CTTableStyleList};
 
-use super::shape::{build_paragraphs_from_styled, line_fill_hex, BODY_DEFAULT_PT};
+use super::deck::Slide;
+use super::inherit::{of_cell, rules};
+use super::shape::line_fill_hex;
 
 /// Default cell text inset (EMU) when `tcPr` omits a `marL/R/T/B` (§21.1.3.17 —
 /// PowerPoint's defaults are 0.1in L/R = 91440 EMU, 0.05in T/B = 45720 EMU).
@@ -357,14 +361,15 @@ pub(crate) enum CellAnchor {
 /// frame's x; row y-rails the prefix sums of `tr@h` offset by its y
 /// (EMU → px). Each cell's box is `[col_x[c], col_x[c+1]) × [row_y[r], row_y[r+1])`.
 /// A cell that is a horizontal/vertical merge continuation is skipped.
-pub(crate) fn build_slide_table(
+pub(super) fn build_slide_table(
     t: &CTTable,
     at: (i64, i64),
     styles: &TableStyles,
-    theme: &BodyTheme,
+    slide: &Slide,
     font_cache: &FontCache,
 ) -> SlideTable {
     use ooxml_dml::TableExt;
+    let theme = &*slide.theme;
 
     // Table styles: resolve the `<a:tblPr>` flags + the matched `<a:tblStyle>`
     // once for the whole table. A missing/empty tableStyleId, an empty style
@@ -460,19 +465,11 @@ pub(crate) fn build_slide_table(
             let anchor = cell_anchor(tc);
             // Text: thread the style's resolved colour + bold as the run DEFAULTS
             // (an explicit `rPr` colour/bold still wins inside the builder).
-            let text_defaults = rs.map(|s| s.text.clone());
+            let rules = BodyRules { cell: rs.map(|s| &s.text), ..rules() };
             let paragraphs = tc
                 .tx_body
                 .as_deref()
-                .map(|tb| {
-                    build_paragraphs_from_styled(
-                        &tb.p,
-                        BODY_DEFAULT_PT,
-                        text_defaults.as_ref(),
-                        theme,
-                        font_cache,
-                    )
-                })
+                .map(|text| build_paragraphs_from_inner(&text.p, &rules, &of_cell(text, slide), theme, font_cache))
                 .unwrap_or_default();
 
             cells.push(TableCell {
@@ -608,7 +605,7 @@ mod tests {
         // 2 columns (w 1000000, 2000000), 2 rows (h 500000, 700000), frame off
         // at (100000, 200000). Cell (0,0) box = off..off+col0, off..off+row0.
         let table = build_test_table(&[1_000_000, 2_000_000], &[(500_000, 2), (700_000, 2)]);
-        let st = build_slide_table(&table, (100_000, 200_000), &TableStyles::default(), &BodyTheme::default(), &FontCache::new());
+        let st = build_slide_table(&table, (100_000, 200_000), &TableStyles::default(), &Slide::default(), &FontCache::new());
         assert_eq!(st.cells.len(), 4, "2×2 un-merged grid → 4 cells");
 
         // Cell (0,0): x = off_x, y = off_y, w = col0, h = row0.
@@ -632,7 +629,7 @@ mod tests {
     #[test]
     fn default_margins_inset_the_text_box() {
         let table = build_test_table(&[1_000_000], &[(500_000, 1)]);
-        let st = build_slide_table(&table, (0, 0), &TableStyles::default(), &BodyTheme::default(), &FontCache::new());
+        let st = build_slide_table(&table, (0, 0), &TableStyles::default(), &Slide::default(), &FontCache::new());
         let c = &st.cells[0];
         assert_eq!(c.text_x, c.x + emu_to_px(DEFAULT_MAR_LR_EMU));
         assert_eq!(c.text_y, c.y + emu_to_px(DEFAULT_MAR_TB_EMU));
@@ -651,7 +648,7 @@ mod tests {
         let mut table = build_test_table(&[1_000_000, 1_000_000], &[(500_000, 2)]);
         table.tr[0].tc[0].grid_span = Some(2);
         table.tr[0].tc[1].h_merge = Some(true);
-        let st = build_slide_table(&table, (0, 0), &TableStyles::default(), &BodyTheme::default(), &FontCache::new());
+        let st = build_slide_table(&table, (0, 0), &TableStyles::default(), &Slide::default(), &FontCache::new());
         assert_eq!(st.cells.len(), 1, "only the spanning cell draws a box");
         // The spanning cell covers both columns.
         assert_eq!(st.cells[0].w, emu_to_px(2_000_000));
@@ -667,7 +664,7 @@ mod tests {
         let mut table = build_test_table(&[1_000_000], &[(500_000, 1), (700_000, 1)]);
         table.tr[0].tc[0].row_span = Some(2);
         table.tr[1].tc[0].v_merge = Some(true);
-        let st = build_slide_table(&table, (0, 0), &TableStyles::default(), &BodyTheme::default(), &FontCache::new());
+        let st = build_slide_table(&table, (0, 0), &TableStyles::default(), &Slide::default(), &FontCache::new());
         assert_eq!(st.cells.len(), 1, "only the spanning cell draws a box");
         assert_eq!(
             st.cells[0].h,
@@ -677,7 +674,7 @@ mod tests {
         // A rowSpan overshooting the grid clamps to the last row rail.
         let mut table = build_test_table(&[1_000_000], &[(500_000, 1)]);
         table.tr[0].tc[0].row_span = Some(9);
-        let st = build_slide_table(&table, (0, 0), &TableStyles::default(), &BodyTheme::default(), &FontCache::new());
+        let st = build_slide_table(&table, (0, 0), &TableStyles::default(), &Slide::default(), &FontCache::new());
         assert_eq!(st.cells[0].h, emu_to_px(500_000), "overshoot clamps to the grid");
     }
 

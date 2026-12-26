@@ -19,6 +19,7 @@
 
 mod deck_tests;
 mod link_tests;
+mod text_tests;
 
 use std::io::{Cursor, Write};
 
@@ -1833,20 +1834,19 @@ fn tree_deck(content: &str) -> Vec<u8> {
 }
 
 /// Slides lay their text out with the rules that sheets use, but do not read all of it
-/// yet: a break, a field, a blank paragraph, lines under and through the letters and the
-/// colour of a list style change nothing on them.
+/// yet: a break, a field, a blank paragraph and lines under and through the letters change
+/// nothing on them.
 #[test]
 fn a_slide_leaves_out_what_only_sheets_read() {
-    let deck = |list: &str, paragraphs: &str| {
+    let deck = |paragraphs: &str| {
         let shape = sp_xml("rect", "", GROUP, "TEXT");
         let (before, rest) = shape.split_once("<a:p>").expect("a paragraph");
         let (_, after) = rest.split_once("</a:p>").expect("its end");
-        slide_cmds(tree_deck(&format!("{before}<a:lstStyle>{list}</a:lstStyle>{paragraphs}{after}")))
+        slide_cmds(tree_deck(&format!("{before}{paragraphs}{after}")))
     };
     let run = |props: &str, text: &str| format!("<a:r><a:rPr sz=\"1200\" {props}/><a:t>{text}</a:t></a:r>");
-    let plain = deck("", &format!("<a:p>{}{}</a:p><a:p>{}</a:p>", run("", "one"), run("", "two"), run("", "three")));
+    let plain = deck(&format!("<a:p>{}{}</a:p><a:p>{}</a:p>", run("", "one"), run("", "two"), run("", "three")));
     let full = deck(
-        r#"<a:lvl1pPr><a:defRPr><a:solidFill><a:srgbClr val="AA0000"/></a:solidFill></a:defRPr></a:lvl1pPr>"#,
         &format!(
             r#"<a:p>{}<a:br/>{}<a:fld id="{{0}}" type="slidenum"><a:t>9</a:t></a:fld></a:p><a:p><a:endParaRPr sz="4000"/></a:p><a:p>{}</a:p>"#,
             run(r#"u="sng""#, "one"),
@@ -2759,44 +2759,12 @@ fn table_with_no_style_part_renders_unstyled() {
     assert!(cells[1].fill_hex.is_none(), "no style part → plain cell stays fill-less");
 }
 
-// ─── Default body bullets (#62-extension) ───────────────────────────────────
+// ─── Bullets ────────────────────────────────────────────────────────────────
 
 #[test]
-fn body_placeholder_paragraphs_get_default_bullet() {
-    // The minimal deck's body placeholder paragraphs carry NO explicit buChar.
-    // Under the #62-extension floor, a body-placeholder paragraph with no bullet
-    // inherits the flat default '•'; the title placeholder is never bulleted.
-    use crate::engine::fonts::FontCache;
-    let renderer = PmlRenderer::from_pptx(minimal_pptx()).expect("minimal pptx must load");
-    let pages = renderer.build_pages_for_test(&FontCache::new());
-
-    // Body placeholder paragraphs → default '•'.
-    let body = pages[0]
-        .shapes
-        .iter()
-        .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text == "First bullet"))
-        .expect("body shape");
-    assert!(
-        body.paragraphs.iter().all(|p| p.bullet.as_deref() == Some("\u{2022}")),
-        "every body-placeholder paragraph gets the default round bullet"
-    );
-
-    // Title placeholder paragraphs → no bullet.
-    let title = pages[0]
-        .shapes
-        .iter()
-        .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text == "Hello Title"))
-        .expect("title shape");
-    assert!(
-        title.paragraphs.iter().all(|p| p.bullet.is_none()),
-        "the title placeholder is never bulleted"
-    );
-}
-
-#[test]
-fn explicit_bunone_suppresses_default_bullet() {
-    // A body-placeholder paragraph with an explicit <a:buNone/> suppresses the
-    // default bullet; an explicit buChar still wins; a bare paragraph defaults.
+fn a_paragraph_has_the_bullet_that_something_names() {
+    // §21.1.2.4: one of its own, or none by its own `a:buNone`, or that of the list
+    // style. Where nothing names one, in a body as well, there is none.
     use crate::engine::fonts::FontCache;
     const BULLET_SLIDE: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
@@ -2808,7 +2776,7 @@ fn explicit_bunone_suppresses_default_bullet() {
       <p:txBody><a:bodyPr/><a:lstStyle/>
         <a:p><a:pPr><a:buNone/></a:pPr><a:r><a:rPr lang="en-US"/><a:t>No bullet here</a:t></a:r></a:p>
         <a:p><a:pPr><a:buChar char="&#9658;"/></a:pPr><a:r><a:rPr lang="en-US"/><a:t>Arrow bullet</a:t></a:r></a:p>
-        <a:p><a:r><a:rPr lang="en-US"/><a:t>Default bullet</a:t></a:r></a:p>
+        <a:p><a:r><a:rPr lang="en-US"/><a:t>Nothing says</a:t></a:r></a:p>
       </p:txBody>
     </p:sp>
   </p:spTree></p:cSld>
@@ -2829,13 +2797,8 @@ fn explicit_bunone_suppresses_default_bullet() {
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let body = &pages[0].shapes[0];
     assert_eq!(body.paragraphs.len(), 3);
-    assert!(body.paragraphs[0].bullet.is_none(), "buNone suppresses the bullet");
-    assert_eq!(body.paragraphs[1].bullet.as_deref(), Some("\u{25BA}"), "explicit buChar wins");
-    assert_eq!(
-        body.paragraphs[2].bullet.as_deref(),
-        Some("\u{2022}"),
-        "bare body paragraph gets the default bullet"
-    );
+    let bullets: Vec<_> = body.paragraphs.iter().map(|p| p.bullet.as_deref()).collect();
+    assert_eq!(bullets, [None, Some("\u{25BA}"), None]);
 }
 
 // ─── PML fidelity cluster: master geometry + txStyles/bullets ──────────────
@@ -3026,13 +2989,13 @@ fn txstyles_sizes_bold_and_bullets_inherit_by_level() {
     assert_eq!(p2.runs[0].font_pt, 12.0, "explicit rPr sz=1200 beats the chain");
     assert!(!p2.runs[0].bold, "explicit rPr b=0 beats the chain");
 
-    // The title's chain bullet is buNone → no bullet (not the '•' default).
+    // The title's list style has buNone.
     let title = pages[0]
         .shapes
         .iter()
         .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text == "Master Title"))
         .unwrap();
-    assert!(title.paragraphs[0].bullet.is_none(), "titleStyle buNone suppresses");
+    assert!(title.paragraphs[0].bullet.is_none());
 }
 
 #[test]

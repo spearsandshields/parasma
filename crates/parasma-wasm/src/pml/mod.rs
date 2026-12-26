@@ -32,6 +32,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 mod deck;
+mod inherit;
 pub(crate) mod links;
 pub(crate) mod select;
 pub(crate) mod shape;

@@ -14,8 +14,9 @@
 
 #![cfg_attr(not(test), allow(dead_code))]
 
-use std::collections::HashMap;
 use std::rc::Rc;
+
+use ooxml_dml::types::{BlipFillProperties, CTShapeProperties, CTTextBodyProperties};
 
 use crate::engine::effect::OuterShadow;
 use crate::engine::fonts::FontCache;
@@ -26,21 +27,15 @@ use crate::engine::shape::{
     ShapeFill, ShapeOutline, ShapePaint,
 };
 use crate::engine::text_body::{
-    build_paragraphs_from_inner, faces_of, list_style_from, resolve_scheme_color, text_anchor, text_insets, text_wrap,
-    BodyParagraph, BodyRules, BodyTheme, CellTextDefaults, ListStyle, TextStyleChain, VAnchor, WrapMode,
+    build_paragraphs_from_inner, faces_of, resolve_scheme_color, text_anchor, text_insets, text_wrap, BodyParagraph, BodyTheme, VAnchor, WrapMode,
 };
 use crate::engine::transform::{EmuBox, GroupTransform, Mat, Transform, Xywh};
 use crate::engine::units::emu_to_px;
 
 use super::deck::Slide;
+use super::inherit::{of_cell, rules, Under};
 use super::table::{build_slide_table, SlideTable, TableStyles};
 use super::tree::{Pic, Sp, What};
-
-/// Type-based size FINAL fallback for runs whose `rPr` carries no
-/// explicit `sz` AND whose lstStyle→txStyles chain provides none: titles read
-/// large, body text mid — an rPr-less run never becomes unreadable.
-const TITLE_DEFAULT_PT: f64 = 44.0;
-pub(crate) const BODY_DEFAULT_PT: f64 = 18.0;
 
 /// One slide laid out as a print page: page geometry + a positioned
 /// shape draw list + a positioned picture draw list (§19.3.1.x
@@ -220,199 +215,14 @@ pub(crate) struct SlideConnector {
     pub shadow: Option<OuterShadow>,
 }
 
-/// The placeholder geometry of one slide layout (or slide master — the
-/// master hop reuses this shape): a lookup from a placeholder's (type, idx)
-/// identity to its box. Slide placeholders that omit `a:xfrm` inherit from here
-/// (§19.3.1.x). Keys: `type_idx` is the exact match (e.g. `"body|1"`),
-/// `by_type` is the type-only fallback, `by_idx` the idx-only.
-///
-/// The SAME per-placeholder lookup also carries each placeholder's
-/// `txBody/lstStyle` (§21.1.2.4.12) so an `rPr`-less slide run can inherit
-/// size/bold/font/bullet/indent from the matching layout placeholder — one
-/// self-parse, both facets.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct LayoutGeom {
-    by_type_idx: HashMap<String, EmuBox>,
-    by_type: HashMap<String, EmuBox>,
-    by_idx: HashMap<u32, EmuBox>,
-    lst_by_type_idx: HashMap<String, ListStyle>,
-    lst_by_type: HashMap<String, ListStyle>,
-    lst_by_idx: HashMap<u32, ListStyle>,
-}
-
-impl LayoutGeom {
-    /// Resolve an inherited box for a slide placeholder identified by its
-    /// (type, idx). Match precedence (§19.7.10 ph matching): exact (type,idx) →
-    /// type-only → idx-only. Returns `None` when nothing matches (caller falls
-    /// back to a `sldSz`-derived default box so the shape never lands at 0,0).
-    pub(crate) fn resolve(&self, ph_type: Option<&str>, ph_idx: Option<u32>) -> Option<EmuBox> {
-        if let (Some(t), Some(i)) = (ph_type, ph_idx) {
-            if let Some(b) = self.by_type_idx.get(&format!("{t}|{i}")) {
-                return Some(*b);
-            }
-        }
-        if let Some(t) = ph_type {
-            if let Some(b) = self.by_type.get(t) {
-                return Some(*b);
-            }
-        }
-        if let Some(i) = ph_idx {
-            if let Some(b) = self.by_idx.get(&i) {
-                return Some(*b);
-            }
-        }
-        None
-    }
-
-    /// Resolve the inherited `lstStyle` for a placeholder (type, idx) — the
-    /// text-property twin of [`Self::resolve`], same §19.7.10 match precedence.
-    pub(crate) fn resolve_lst(
-        &self,
-        ph_type: Option<&str>,
-        ph_idx: Option<u32>,
-    ) -> Option<&ListStyle> {
-        if let (Some(t), Some(i)) = (ph_type, ph_idx) {
-            if let Some(l) = self.lst_by_type_idx.get(&format!("{t}|{i}")) {
-                return Some(l);
-            }
-        }
-        if let Some(t) = ph_type {
-            if let Some(l) = self.lst_by_type.get(t) {
-                return Some(l);
-            }
-        }
-        if let Some(i) = ph_idx {
-            if let Some(l) = self.lst_by_idx.get(&i) {
-                return Some(l);
-            }
-        }
-        None
-    }
-}
-
-/// Build a [`LayoutGeom`] from a layout's (or master's) spTree shapes:
-/// index every placeholder that carries an `a:xfrm` by its (type, idx)
-/// identity, AND every placeholder's `txBody/lstStyle` (§21.1.2.4.12) by
-/// the same keys. A placeholder without an `a:xfrm` still contributes its
-/// `lstStyle` (text properties inherit independently of geometry).
-pub(super) fn layout_placeholder_geom<'a>(places: impl Iterator<Item = &'a Sp>) -> LayoutGeom {
-    let mut geom = LayoutGeom::default();
-    for sp in places {
-        let (ph_type, ph_idx) = (sp.kind(), sp.idx());
-        if let Some(b) = sp.own {
-            if let Some(t) = ph_type {
-                geom.by_type.entry(t.to_string()).or_insert(b);
-                if let Some(i) = ph_idx {
-                    geom.by_type_idx.insert(format!("{t}|{i}"), b);
-                }
-            }
-            if let Some(i) = ph_idx {
-                geom.by_idx.entry(i).or_insert(b);
-            }
-        }
-        let list = sp.body.as_ref().and_then(|body| body.list.as_ref());
-        if let Some(ls) = list.map(|own| list_style_from(own, None)) {
-            if let Some(t) = ph_type {
-                geom.lst_by_type.entry(t.to_string()).or_insert_with(|| ls.clone());
-                if let Some(i) = ph_idx {
-                    geom.lst_by_type_idx.insert(format!("{t}|{i}"), ls.clone());
-                }
-            }
-            if let Some(i) = ph_idx {
-                geom.lst_by_idx.entry(i).or_insert(ls);
-            }
-        }
-    }
-    geom
-}
-
-// ─── The lstStyle → txStyles text-property inheritance chain ─────────────────
-
-/// The slide master's `<p:txStyles>` (§19.3.1.52): the per-role default list
-/// styles rPr-less placeholder text inherits when neither the shape's own
-/// `lstStyle` nor the layout placeholder's provides a value.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct MasterTextStyles {
-    /// `titleStyle` (§19.3.1.49) — title-family placeholders.
-    pub title: Option<ListStyle>,
-    /// `bodyStyle` (§19.3.1.5) — the body/content family.
-    pub body: Option<ListStyle>,
-    /// `otherStyle` (§19.3.1.35) — the remaining placeholder text (dt/ftr/…).
-    pub other: Option<ListStyle>,
-}
-
-impl MasterTextStyles {
-    /// The master style layer for a shape: title-family → `titleStyle`;
-    /// body/content placeholders (body, subTitle, obj, or an untyped
-    /// content ph) → `bodyStyle`; every OTHER placeholder type (dt/ftr/
-    /// sldNum/…) → `otherStyle`. Non-placeholder shapes take NO master layer
-    /// (their defaults come from the presentation `defaultTextStyle`, out of
-    /// scope — the type-based fallback covers them).
-    fn for_placeholder(&self, ph_type: Option<&str>) -> Option<&ListStyle> {
-        if is_title_ph(ph_type) {
-            return self.title.as_ref();
-        }
-        match ph_type {
-            None | Some("body") | Some("subTitle") | Some("obj") => self.body.as_ref(),
-            _ => self.other.as_ref(),
-        }
-    }
-}
-
-/// Build the [`TextStyleChain`] for a slide shape: own `lstStyle` (strongest)
-/// → layout placeholder `lstStyle` (§19.7.10 match) → master `txStyles` role
-/// style (§19.3.1.52). Non-placeholder shapes carry only their own `lstStyle`.
-fn resolve_text_chain(sp: &Sp, slide: &Slide) -> TextStyleChain {
-    let mut layers = Vec::new();
-    if let Some(own) = sp.body.as_ref().and_then(|body| body.list.as_ref()) {
-        layers.push(list_style_from(own, None));
-    }
-    if sp.ph.is_some() {
-        if let Some(l) = slide.layout.places.resolve_lst(sp.kind(), sp.idx()) {
-            layers.push(l.clone());
-        }
-        if let Some(m) = slide.layout.master.text.for_placeholder(sp.kind()) {
-            layers.push(m.clone());
-        }
-    }
-    TextStyleChain { layers }
-}
-
-/// Resolve a slide placeholder's box against the MASTER geometry (the
-/// third §19.7.10 tier, after the layout). The master's placeholders use the
-/// base type names (`title`, `body`), so the slide's specialised types alias
-/// onto them when the direct match misses: `ctrTitle → title`,
-/// `subTitle → body` (§19.7.10 — the master allows only the base set).
-pub(crate) fn resolve_master_ph(
-    master: &LayoutGeom,
-    ph_type: Option<&str>,
-    ph_idx: Option<u32>,
-) -> Option<EmuBox> {
-    if let Some(b) = master.resolve(ph_type, ph_idx) {
-        return Some(b);
-    }
-    let alias = match ph_type {
-        Some("ctrTitle") => Some("title"),
-        Some("subTitle") => Some("body"),
-        _ => None,
-    }?;
-    master.resolve(Some(alias), ph_idx)
-}
-
-/// True when a placeholder type renders title-sized text (drives the default
-/// font size and the default-box position when no layout geometry resolves).
-fn is_title_ph(ph_type: Option<&str>) -> bool {
-    matches!(ph_type, Some("title") | Some("ctrTitle"))
-}
-
 /// A `sldSz`-derived default box for a placeholder that resolved to NO layout
 /// geometry — so nothing collapses to (0,0). Titles get a band near the top;
 /// everything else a body band below it. Insets ~7% horizontally (a common
 /// PowerPoint content margin). EMU in, EMU out.
-fn default_ph_box(ph_type: Option<&str>, sld_cx: i64, sld_cy: i64) -> EmuBox {
+fn default_ph_box(is_title: bool, (sld_cx, sld_cy): (i64, i64)) -> EmuBox {
     let inset_x = sld_cx / 14; // ~7%
     let ext_cx = sld_cx - 2 * inset_x;
-    if is_title_ph(ph_type) {
+    if is_title {
         EmuBox {
             off_x: inset_x,
             off_y: sld_cy / 15,
@@ -439,23 +249,21 @@ fn default_ph_box(ph_type: Option<&str>, sld_cx: i64, sld_cy: i64) -> EmuBox {
 /// Deviations, declared: a picture's style reference (`p:style`) is not
 /// read, so a theme line or a theme effect alone draws nothing. A tiled fill
 /// (`a:tile`) is drawn stretched.
-fn picture_style(pic: &Pic, theme: &BodyTheme) -> Option<Box<PictureStyle>> {
-    let fill = &pic.fill;
-    let turn = Transform::of_xfrm(pic.sp_pr.transform.as_deref());
-    crate::engine::shape::picture_style(Some(&pic.sp_pr), turn, blip_fill_crop(fill), blip_alpha_mod_fix(fill), &|v| resolve_scheme_color(v, theme))
+fn picture_style(fill: &BlipFillProperties, sp_pr: &CTShapeProperties, theme: &BodyTheme) -> Option<Box<PictureStyle>> {
+    let turn = Transform::of_xfrm(sp_pr.transform.as_deref());
+    crate::engine::shape::picture_style(Some(sp_pr), turn, blip_fill_crop(fill), blip_alpha_mod_fix(fill), &|v| resolve_scheme_color(v, theme))
 }
 
 /// Where a slide shape (`p:sp`, §19.3.1.43) drawn upright in `frame` lands,
-/// and where its text does: turned by its own `a:xfrm` (§20.1.7.6) about the
+/// and where its text does: turned by its `a:xfrm` (`own`, §20.1.7.6) about the
 /// frame's centre, then by the groups holding it (`group`,
 /// [`GroupTransform::turn`]). Its text goes where the shape puts the frame's
 /// centre and turns by the rule of [`Transform::text`] read off the whole
 /// composed turn, further by its body (`bodyPr@rot` and `@upright`,
 /// §21.1.2.1.1).
-fn shape_turn(sp: &Sp, group: Mat, frame: Xywh) -> (Mat, Mat) {
-    let turn = group.compose(&Transform::of_xfrm(sp.props.typed.transform.as_deref()).matrix(frame));
-    let body = sp.body.as_ref().map(|body| &body.pr);
-    let text = turn.orientation().text(body.and_then(|b| b.rot).map(i64::from), body.and_then(|b| b.upright).unwrap_or(false));
+fn shape_turn(own: Transform, body: &CTTextBodyProperties, group: Mat, frame: Xywh) -> (Mat, Mat) {
+    let turn = group.compose(&own.matrix(frame));
+    let text = turn.orientation().text(body.rot.map(i64::from), body.upright.unwrap_or(false));
     (turn, group.carry(frame, text))
 }
 
@@ -499,7 +307,6 @@ pub(crate) fn slide_of_chart(key: &str) -> Option<usize> {
 /// Lay out one slide into a [`SlidePage`] of `size` (`p:sldSz`, EMU): each object in its box,
 /// px, and the text of a shape through `engine::fonts`.
 pub(super) fn build_slide_page(slide: &Slide, size: (i64, i64), table_styles: &TableStyles, font_cache: &FontCache) -> SlidePage {
-    let theme = &*slide.theme;
     let mut page = SlidePage {
         width: emu_to_px(size.0),
         height: emu_to_px(size.1),
@@ -514,11 +321,8 @@ pub(super) fn build_slide_page(slide: &Slide, size: (i64, i64), table_styles: &T
         match &item.what {
             What::Shape(sp) => page.shapes.extend(build_shape(sp, item.group, slide, size, font_cache)),
             What::Line(line) => page.connectors.extend(build_slide_connector(line, slide)),
-            What::Picture(pic) => {
-                let (x, y, w, h) = px_box(pic.own);
-                page.pictures.push(SlidePicture { x, y, w, h, image_key: pic.key.clone(), style: picture_style(pic, theme), link: pic.link.clone() });
-            }
-            What::Table(table, at) => page.tables.push(build_slide_table(table, (at.off_x, at.off_y), table_styles, theme, font_cache)),
+            What::Picture(pic) => page.pictures.extend(build_picture(pic, slide)),
+            What::Table(table, at) => page.tables.push(build_slide_table(table, (at.off_x, at.off_y), table_styles, slide, font_cache)),
             What::Chart(key, at, turn) => {
                 let frame = px_box(item.group.apply_box(at.off_x, at.off_y, at.ext_cx, at.ext_cy));
                 let (x, y, w, h) = frame;
@@ -535,17 +339,16 @@ fn px_box(b: EmuBox) -> Xywh {
 
 /// Hands `add` the name of each face that the texts of `slide` ask for.
 pub(super) fn faces(slide: &Slide, add: &mut dyn FnMut(String)) {
-    let rules = BodyRules::default();
     for item in &slide.items {
         match &item.what {
             What::Shape(sp) => {
                 if let Some(body) = &sp.body {
-                    faces_of(&body.p, &rules, &resolve_text_chain(sp, slide), &slide.theme, &mut *add);
+                    faces_of(&body.p, &rules(), &Under::of(sp.ph.as_ref(), &slide.layout).text(sp, slide), &slide.theme, &mut *add);
                 }
             }
             What::Table(table, _) => {
                 for text in table.tr.iter().flat_map(|row| &row.tc).filter_map(|cell| cell.tx_body.as_deref()) {
-                    faces_of(&text.p, &rules, &TextStyleChain::default(), &slide.theme, &mut *add);
+                    faces_of(&text.p, &rules(), &of_cell(text, slide), &slide.theme, &mut *add);
                 }
             }
             _ => {}
@@ -553,34 +356,44 @@ pub(super) fn faces(slide: &Slide, add: &mut dyn FnMut(String)) {
     }
 }
 
+/// The picture `pic`, `None` for one that has a place neither itself nor from its layout.
+fn build_picture(pic: &Pic, slide: &Slide) -> Option<SlidePicture> {
+    let (own, props) = Under::of(pic.ph.as_ref(), &slide.layout).dress(pic.own, &pic.props);
+    let (x, y, w, h) = px_box(own?);
+    Some(SlidePicture { x, y, w, h, image_key: pic.key.clone(), style: picture_style(&pic.fill, &props.typed, &slide.theme), link: pic.link.clone() })
+}
+
 /// The shape `sp` that its groups put where `group` says, `None` if it draws nothing.
-fn build_shape(sp: &Sp, group: GroupTransform, slide: &Slide, (sld_cx, sld_cy): (i64, i64), font_cache: &FontCache) -> Option<SlideShape> {
-    // Its own box; else that of the layout's placeholder; else that of the master's
-    // (§19.7.10), which the layout can leave out; else one by the size of the slide, so that
-    // it never lands at (0,0).
-    let bx = match sp.own {
-        Some(b) => group.apply_box(b.off_x, b.off_y, b.ext_cx, b.ext_cy),
-        None => (slide.layout.places.resolve(sp.kind(), sp.idx()))
-            .or_else(|| resolve_master_ph(&slide.layout.master.places, sp.kind(), sp.idx()))
-            .unwrap_or_else(|| default_ph_box(sp.kind(), sld_cx, sld_cy)),
+fn build_shape(sp: &Sp, group: GroupTransform, slide: &Slide, size: (i64, i64), font_cache: &FontCache) -> Option<SlideShape> {
+    let under = Under::of(sp.ph.as_ref(), &slide.layout);
+    let (own, props) = under.dress(sp.own, &sp.props);
+    let (style, body) = (under.style(sp), under.body(sp));
+    // A placeholder that nothing gives a place has one by the size of the slide, so that it
+    // never lands at (0,0). Its group places only a box of its own.
+    let bx = match (sp.own, own) {
+        (Some(b), _) => group.apply_box(b.off_x, b.off_y, b.ext_cx, b.ext_cy),
+        (None, Some(b)) => b,
+        (None, None) => default_ph_box(sp.ph.as_ref().is_some_and(|ph| matches!(ph.kind(), "title" | "ctrTitle")), size),
     };
-    let paragraphs = build_paragraphs(sp, slide, font_cache);
+    let paragraphs = match &sp.body {
+        Some(text) => build_paragraphs_from_inner(&text.p, &rules(), &under.text(sp, slide), &slide.theme, font_cache),
+        None => Vec::new(),
+    };
     let frame = px_box(bx);
     let (x, y, w, h) = frame;
     // The shadow turns with the shape's own `a:xfrm`; a group's turn of it
     // is not read (see `OuterShadow::of`).
-    let own_turn = Transform::of_xfrm(sp.props.typed.transform.as_deref());
-    let paint = ShapePaint::of(&sp.props, sp.style.as_ref(), slide.layout.master.format.as_deref(), (w, h), own_turn, &|v| resolve_scheme_color(v, &slide.theme));
+    let own_turn = Transform::of_xfrm(props.typed.transform.as_deref());
+    let paint = ShapePaint::of(&props, style, slide.layout.master.format.as_deref(), (w, h), own_turn, &|v| resolve_scheme_color(v, &slide.theme));
     // Skip shapes contributing nothing: no text, no fill, no outline, AND
     // neither a geometry nor a `<p:style>` ref (a style-matrix shape always
     // renders, and a geometry-only shape is kept so a later fill source
     // can't silently vanish it). A shadow alone draws nothing: it is cast
     // by the fill or the outline.
-    if paragraphs.is_empty() && paint.fill.is_none() && paint.outline.is_none() && paint.geometry.is_none() && sp.style.is_none() {
+    if paragraphs.is_empty() && paint.fill.is_none() && paint.outline.is_none() && paint.geometry.is_none() && style.is_none() {
         return None;
     }
-    let (transform, text_transform) = shape_turn(sp, group.turn, frame);
-    let body = sp.body.as_ref().map(|body| &body.pr);
+    let (transform, text_transform) = shape_turn(own_turn, &body, group.turn, frame);
     let room = paint.text.for_text(&transform, &text_transform, false);
     Some(SlideShape {
         x,
@@ -589,9 +402,9 @@ fn build_shape(sp: &Sp, group: GroupTransform, slide: &Slide, (sld_cx, sld_cy): 
         h,
         paint,
         paragraphs,
-        anchor: text_anchor(body),
-        wrap: text_wrap(body),
-        insets: text_insets(body).inside(room, w),
+        anchor: text_anchor(Some(&body)),
+        wrap: text_wrap(Some(&body)),
+        insets: text_insets(Some(&body)).inside(room, w),
         transform,
         text_transform,
         link: sp.link.clone(),
@@ -642,65 +455,6 @@ fn build_slide_connector(c: &Sp, slide: &Slide) -> Option<SlideConnector> {
     })
 }
 
-/// Build the styled paragraph list for a shape's text body. Each `a:p` becomes
-/// one [`BodyParagraph`]; each `a:r` one [`BodyRun`]. An `rPr`-less run's
-/// size/bold/font now resolve through the inheritance chain (own `lstStyle` → layout
-/// placeholder `lstStyle` → master `txStyles`, per the paragraph's `pPr@lvl`);
-/// the type-based size default remains the FINAL fallback so an rPr-less run
-/// never becomes unreadable.
-fn build_paragraphs(sp: &Sp, slide: &Slide, font_cache: &FontCache) -> Vec<BodyParagraph> {
-    let Some(body) = &sp.body else { return Vec::new() };
-    let default_pt = if is_title_ph(sp.kind()) {
-        TITLE_DEFAULT_PT
-    } else {
-        BODY_DEFAULT_PT
-    };
-    // A body-placeholder paragraph whose CHAIN provides no bullet keeps the
-    // flat '•' default (the final fallback). Title placeholders never take the
-    // default bullet.
-    let bullets = is_body_placeholder(sp.kind(), sp.ph.is_some());
-    let rules = BodyRules { default_pt, bullets, ..Default::default() };
-    build_paragraphs_from_inner(&body.p, &rules, &resolve_text_chain(sp, slide), &slide.theme, font_cache)
-}
-
-/// True when a shape is a placeholder whose paragraphs default to a bullet: a
-/// body / subTitle / object / generic-content placeholder (NOT a title /
-/// ctrTitle, which is never bulleted). A placeholder with no `ph@type` is a
-/// generic content body in the default layout, so it bullets too. Non-
-/// placeholder shapes (free text boxes, rects) do NOT get a default bullet —
-/// only their explicit `buChar` (matching the existing behaviour).
-fn is_body_placeholder(ph_type: Option<&str>, is_ph: bool) -> bool {
-    if !is_ph {
-        return false;
-    }
-    !matches!(ph_type, Some("title") | Some("ctrTitle"))
-}
-
-/// Build the styled paragraph list from a slice of `a:p` paragraphs (the shared
-/// core of [`build_paragraphs`]). Reused by the table painter ([`super::table`])
-/// over a cell's `txBody` paragraphs — a table cell's text is the SAME DML
-/// `TextBody`, so the full slide text painter (runs, sizes, bold/italic, colour,
-/// alignment, char bullets) applies unchanged. `default_pt` is the size a run
-/// with no explicit `rPr/sz` takes (body-tier for cells).
-///
-/// Table styles (§21.1.3): a run with NO explicit `rPr` colour / bold inherits
-/// the resolved table-style cell `defaults` (`tcTxStyle` colour + `b="on"`)
-/// instead of the bare `DEFAULT_RUN_COLOR`/non-bold. An EXPLICIT run colour/bold
-/// still wins (the override precedence — explicit cell text keeps its own
-/// styling). `defaults` is `None` for an unstyled table.
-pub(crate) fn build_paragraphs_from_styled(
-    paragraphs: &[ooxml_dml::types::TextParagraph],
-    default_pt: f64,
-    defaults: Option<&CellTextDefaults>,
-    theme: &BodyTheme,
-    font_cache: &FontCache,
-) -> Vec<BodyParagraph> {
-    // Table cells have no placeholder chain (§21.1.3 cell text inherits from
-    // table styles, threaded via `defaults`), so theirs is empty.
-    let rules = BodyRules { default_pt, cell: defaults, ..Default::default() };
-    build_paragraphs_from_inner(paragraphs, &rules, &TextStyleChain::default(), theme, font_cache)
-}
-
 /// The CSS colour a line's fill draws it in, through the slide theme (see
 /// [`crate::engine::shape::line_fill_css`]).
 pub(crate) fn line_fill_hex(
@@ -708,59 +462,4 @@ pub(crate) fn line_fill_hex(
     theme: &BodyTheme,
 ) -> Option<String> {
     crate::engine::shape::line_fill_css(fill, &|v| resolve_scheme_color(v, theme))
-}
-
-#[cfg(test)]
-mod geom_tests {
-    use super::*;
-
-    #[test]
-    fn resolve_prefers_exact_type_idx() {
-        let mut g = LayoutGeom::default();
-        let exact = EmuBox { off_x: 1, off_y: 2, ext_cx: 3, ext_cy: 4 };
-        let type_only = EmuBox { off_x: 9, off_y: 9, ext_cx: 9, ext_cy: 9 };
-        g.by_type_idx.insert("body|1".into(), exact);
-        g.by_type.insert("body".into(), type_only);
-        let got = g.resolve(Some("body"), Some(1)).unwrap();
-        assert_eq!((got.off_x, got.off_y), (1, 2));
-    }
-
-    #[test]
-    fn resolve_falls_back_to_type_then_idx() {
-        let mut g = LayoutGeom::default();
-        let t = EmuBox { off_x: 5, off_y: 6, ext_cx: 7, ext_cy: 8 };
-        let i = EmuBox { off_x: 50, off_y: 60, ext_cx: 70, ext_cy: 80 };
-        g.by_type.insert("title".into(), t);
-        g.by_idx.insert(2, i);
-        // type matches even when idx differs
-        assert_eq!(g.resolve(Some("title"), Some(99)).unwrap().off_x, 5);
-        // idx-only fallback when type absent from map
-        assert_eq!(g.resolve(Some("missing"), Some(2)).unwrap().off_x, 50);
-        // nothing matches
-        assert!(g.resolve(Some("missing"), Some(7)).is_none());
-    }
-
-    #[test]
-    fn default_box_titles_sit_above_body() {
-        let title = default_ph_box(Some("ctrTitle"), 9_144_000, 6_858_000);
-        let body = default_ph_box(Some("body"), 9_144_000, 6_858_000);
-        assert!(title.off_y < body.off_y, "title band must be above body band");
-        assert!(title.off_x > 0 && body.off_x > 0, "both inset from the left edge");
-    }
-
-    #[test]
-    fn master_ph_resolution_aliases_ctr_title_to_title() {
-        // §19.7.10: the master carries only the BASE placeholder types, so a
-        // slide ctrTitle/subTitle hops onto the master title/body entry.
-        let mut m = LayoutGeom::default();
-        let t = EmuBox { off_x: 1, off_y: 2, ext_cx: 3, ext_cy: 4 };
-        let b = EmuBox { off_x: 5, off_y: 6, ext_cx: 7, ext_cy: 8 };
-        m.by_type.insert("title".into(), t);
-        m.by_type.insert("body".into(), b);
-        assert_eq!(resolve_master_ph(&m, Some("ctrTitle"), None).unwrap().off_x, 1);
-        assert_eq!(resolve_master_ph(&m, Some("subTitle"), None).unwrap().off_x, 5);
-        // A direct type match still wins without aliasing.
-        assert_eq!(resolve_master_ph(&m, Some("title"), None).unwrap().off_x, 1);
-        assert!(resolve_master_ph(&m, Some("pic"), None).is_none());
-    }
 }

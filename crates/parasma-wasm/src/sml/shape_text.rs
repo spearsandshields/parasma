@@ -6,8 +6,7 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 use ooxml_dml::types::{
-    CTTextBodyProperties, EGTextRun, STFontCollectionIndex, STTextHorzOverflowType, STTextVertOverflowType, STTextVerticalType, ShapeStyle,
-    TextBody,
+    CTTextBodyProperties, EGTextRun, STTextHorzOverflowType, STTextVertOverflowType, STTextVerticalType, ShapeStyle, TextBody,
 };
 use ooxml_sml::types::UnderlineStyle;
 use ooxml_xml::RawXmlElement;
@@ -20,8 +19,7 @@ use crate::engine::paint::{Painter, SECOND_LINE_PX, STRIKE_RISE, UNDERLINE_DROP}
 use crate::engine::numfmt::MAX_CELL_CHARS;
 use crate::engine::raw_xml::{child, first_chars};
 use crate::engine::text_body::{
-    self, build_paragraphs_from_inner, color_choice_css, list_style_from, BodyParagraph, BodyRules, BodyTheme, LevelStyle, ListStyle,
-    TextStyleChain, ThemeFontScheme, VAnchor, WalkPara, WalkRun,
+    self, build_paragraphs_from_inner, BodyParagraph, BodyRules, BodyTheme, TextStyleChain, ThemeFontScheme, VAnchor, WalkPara, WalkRun,
 };
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::typed_xml::{parse_as, read_first};
@@ -35,7 +33,7 @@ use super::format::CellFont;
 pub(crate) const MAX_LETTERS: usize = MAX_CELL_CHARS;
 
 /// How a text on a sheet is read. One that names no size has 11 points, as seen in Excel.
-const RULES: BodyRules = BodyRules { default_pt: 11.0, bullets: false, cell: None, whole: true };
+const RULES: BodyRules = BodyRules { default_pt: 11.0, cell: None, whole: true, shows_links: false };
 
 /// The theme part `xml` as the texts of a workbook use it. A workbook has no colour
 /// mapping of its own, so that the names of text and background are the first four slots.
@@ -174,22 +172,14 @@ impl ShapeText {
     ///
     /// The minor font was seen in Excel where nothing names one, and it is not that of
     /// the Normal style.
-    fn chain(&self, style: Option<&ShapeStyle>, theme: &BodyTheme) -> TextStyleChain {
-        let font = style.map(|style| &*style.font_ref);
-        let major = font.filter(|font| font.idx == STFontCollectionIndex::Major).map(|_| "+mj-lt".to_string());
-        let color = font.and_then(|font| color_choice_css(font.color_choice.as_deref(), theme));
-        let last = LevelStyle {
-            latin: major,
-            color: color.or_else(|| theme.slot_hex("dk1")),
-            ..Default::default()
-        };
-        let own = self.body.lst_style.as_deref().map(|own| list_style_from(own, Some(theme)));
-        TextStyleChain { layers: own.into_iter().chain([ListStyle { def: last, ..Default::default() }]).collect() }
+    fn chain(&self, style: Option<&ShapeStyle>) -> TextStyleChain<'_> {
+        let own = self.body.lst_style.as_deref().map(Cow::Borrowed);
+        TextStyleChain { layers: own.into_iter().chain(style.map(|style| Cow::Owned(text_body::named_by(style)))).collect() }
     }
 
     /// Hands `add` the name of each face that its letters ask for.
     pub(crate) fn faces(&self, style: Option<&ShapeStyle>, theme: &BodyTheme, add: impl FnMut(String)) {
-        text_body::faces_of(&self.body.p, &RULES, &self.chain(style, theme), theme, add);
+        text_body::faces_of(&self.body.p, &RULES, &self.chain(style), theme, add);
     }
 
     /// Whether one of its paragraphs has `needle`. A line break is no space, as it is
@@ -231,7 +221,7 @@ impl ShapeText {
     /// of its ends or over its top, by where it is held (`bodyPr@anchor`).
     fn walk(&self, style: Option<&ShapeStyle>, theme: &BodyTheme, shape: &Holder, fonts: &FontCache, ends: bool) -> Walked {
         let body = Some(&*self.body.body_pr);
-        let paragraphs = build_paragraphs_from_inner(&self.body.p, &RULES, &self.chain(style, theme), theme, fonts);
+        let paragraphs = build_paragraphs_from_inner(&self.body.p, &RULES, &self.chain(style), theme, fonts);
         let at = TextBox::of(&self.body.body_pr, shape);
         let (x, y, w, h) = at.inner;
         let anchor = text_body::text_anchor(body);

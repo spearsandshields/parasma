@@ -404,6 +404,15 @@ are held stable regardless.
   tones of a colour shows as that colour.
 - Presentations: the fonts of the text in tables are loaded, so it no longer stands in
   another font than the same text in a shape.
+- Presentations: a text looks as the layout and the master of its slide say where it says
+  nothing itself. Its colour, its alignment, italic letters and where it stands in its box
+  came out plain before, and so did the fill and the outline of the placeholder that it is
+  in. Where a layout has two texts, each slide takes the one that it means. A
+  picture in a placeholder without a place of its own is no longer missing.
+- Presentations: text boxes, shapes and tables have the font, the size and the colour that
+  the presentation has for them, and a shape the text colour of its style, such as white on
+  a blue box. Links have the colour that the theme gives them. A text has a bullet only
+  where something gives it one.
 - Presentations: links on shapes, pictures and words work, those to a web or mail address
   and those to another slide. Links that run a program or a macro do nothing.
 - A drag that ends on a link no longer follows it, nor does the second click of a double
