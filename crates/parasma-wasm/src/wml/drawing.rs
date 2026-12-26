@@ -484,13 +484,27 @@ pub(crate) enum BoxContent {
     /// A part of a story that runs through linked text boxes, this one among
     /// them (`wml::linked`).
     Linked(Link),
-    /// What a drawing group (`wpg:wgp`, §20.4.2.39) or a drawing canvas
-    /// (`wpc:wpc`, §20.4.2.41) holds, in document order, which is the order it
-    /// paints in.
+    /// What a drawing group (`wpg:wgp`, §20.4.2.39), a drawing canvas
+    /// (`wpc:wpc`, §20.4.2.41) or a legacy group (`v:group`, Part 4 §19.1.2.7)
+    /// holds, in document order, which is the order it paints in.
     Group(Vec<GroupMember>),
     /// The line of text a plain-text WordArt shape stretches across its box
     /// (Part 4 §19.1.2.23), filled in `color`, `#rrggbb`, at `opacity`.
     TextPath { path: VmlTextPath, color: String, opacity: f64 },
+}
+
+impl BoxContent {
+    /// The text paths it draws: itself, or those among the members of a group.
+    pub(crate) fn text_paths(&self) -> Vec<&VmlTextPath> {
+        match self {
+            BoxContent::TextPath { path, .. } => vec![path],
+            BoxContent::Group(members) => members.iter().filter_map(|member| match member {
+                GroupMember::Shape { content, .. } => content.as_ref(),
+                GroupMember::Picture(_) => None,
+            }).flat_map(BoxContent::text_paths).collect(),
+            BoxContent::Story(_) | BoxContent::Linked(_) => Vec::new(),
+        }
+    }
 }
 
 /// One drawing of a group or a canvas, or of a group nested in it, where it is
@@ -505,9 +519,16 @@ pub(crate) enum GroupMember {
     Picture(AnchoredImageLayout),
 }
 
-/// A Word shape, a drawing group or canvas, or a legacy text box or WordArt
-/// as read from its drawing: a text box whose content may be absent, for a
-/// shape that holds no text.
+impl GroupMember {
+    /// The picture `rel_id` on the frame `at`, drawn with `style`.
+    pub(crate) fn picture((x, y, width_px, height_px): Xywh, rel_id: String, style: Option<Box<PictureStyle>>) -> Self {
+        GroupMember::Picture(AnchoredImageLayout { rel_id, x, y, width_px, height_px, behind_text: false, anchor_para: None, style })
+    }
+}
+
+/// A Word shape, a drawing group or canvas, or a legacy text box, group or
+/// WordArt as read from its drawing: a text box whose content may be absent, for
+/// a shape that holds no text.
 pub(crate) struct ExtractedTextBox {
     /// What the box holds; `None` for a shape with no text box, or one that
     /// continues a linked story (`wps:linkedTxbx`, §20.4.2.34) no box of its
@@ -784,9 +805,6 @@ fn collect_members(
     theme: &ThemeFonts,
     out: &mut Vec<GroupMember>,
 ) {
-    let picture = |(x, y, width_px, height_px): Xywh, rel_id: String, style| {
-        GroupMember::Picture(AnchoredImageLayout { rel_id, x, y, width_px, height_px, behind_text: false, anchor_para: None, style })
-    };
     for e in elements(group).filter(|e| !member_is_hidden(e)) {
         match xml_local_name(&e.name) {
             // A group in a group is a `wpg:grpSp`, one in a canvas a `wpg:wgp`.
@@ -809,7 +827,7 @@ fn collect_members(
                 let blip = child(e, "blipFill").and_then(|f| child(f, "blip"));
                 let Some(key) = blip.and_then(|b| raw_attr(b, "embed")) else { continue };
                 let (at, turn) = place.place(b, own);
-                out.push(picture(at, key.to_string(), pic_style(e, Some(turn), theme)));
+                out.push(GroupMember::picture(at, key.to_string(), pic_style(e, Some(turn), theme)));
             }
             "graphicFrame" => {
                 let data = ["graphic", "graphicData"].iter().try_fold(e, |e, name| child(e, name));
@@ -823,7 +841,7 @@ fn collect_members(
                 // as it does text, and as on a slide.
                 let (at, turn) = place.place(b, own);
                 let turn = turn.text(None, false);
-                out.push(picture(at, key, PictureStyle { transform: turn, ..Default::default() }.kept()));
+                out.push(GroupMember::picture(at, key, PictureStyle { transform: turn, ..Default::default() }.kept()));
             }
             _ => {}
         }

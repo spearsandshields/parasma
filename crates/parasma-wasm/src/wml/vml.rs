@@ -1,23 +1,25 @@
 //! Word's legacy drawings (`w:pict`, §17.3.3.21, and `w:object`,
 //! §17.3.3.19): the VML shapes (ECMA-376 Part 4 §19.1) of documents saved
 //! before DrawingML, read through the shared reader (`engine::vml`) into the
-//! models Word's DrawingML objects use. A text box, a picture, a shape, or a
-//! shape not drawn yet is set in the line, or floats at an [`Anchor`], which
-//! the float pipeline places and wraps text around as it does a DrawingML
-//! anchor's.
+//! models Word's DrawingML objects use. A text box, a picture, a shape, a group
+//! of them, or a shape not drawn yet is set in the line, or floats at an
+//! [`Anchor`], which the float pipeline places and wraps text around as it does
+//! a DrawingML anchor's.
 
 use ooxml_wml::types::RunContent;
 use ooxml_xml::{PositionedNode, RawXmlElement, RawXmlNode};
 
 use crate::engine::images::PictureStyle;
-use crate::engine::raw_xml::{raw_attr, xml_local_name};
-use crate::engine::units::{parse_twips, twips_to_px};
+use crate::engine::raw_shape::space_in;
+use crate::engine::raw_xml::{elements, raw_attr, xml_local_name};
+use crate::engine::transform::{EmuBox, GroupTransform};
+use crate::engine::units::{parse_twips, px_to_emu, twips_to_px};
 use crate::engine::vml::{
     imagedata_rel_id, VmlAlign, VmlHBase, VmlKind, VmlPosition, VmlRule, VmlShape, VmlShapeTypes,
     VmlStyle, VmlTextAnchor, VmlTextPath, VmlVBase,
 };
 use crate::wml::drawing::{
-    BoxContent, ExtractedTextBox, Room, TextBoxAnchor, TextBoxFrame, WrapInfo, WrapMode, WrapTextSide,
+    BoxContent, ExtractedTextBox, GroupMember, Room, TextBoxAnchor, TextBoxFrame, WrapInfo, WrapMode, WrapTextSide,
 };
 use crate::wml::float::{AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
 use crate::wml::float_resolve::Anchor;
@@ -61,24 +63,39 @@ fn is_shape(elem: &RawXmlElement) -> bool {
     )
 }
 
-/// The shape a legacy drawing in a run draws ([`legacy_vml`]), to change.
-pub(crate) fn drawn_shape_mut(rc: &mut RunContent) -> Option<&mut RawXmlElement> {
+/// Call `f` on the shape a legacy drawing in a run draws ([`legacy_vml`]), or on
+/// each shape of the group it draws, to change.
+pub(crate) fn each_drawn_shape(rc: &mut RunContent, f: &mut dyn FnMut(&mut RawXmlElement)) {
+    fn shapes(elem: &mut RawXmlElement, f: &mut dyn FnMut(&mut RawXmlElement)) {
+        if xml_local_name(&elem.name) != "group" {
+            return f(elem);
+        }
+        for child in &mut elem.children {
+            match child {
+                RawXmlNode::Element(e) if is_shape(e) => shapes(e, f),
+                _ => {}
+            }
+        }
+    }
     let children = match rc {
         RunContent::Pict(pict) => &mut pict.extra_children,
         RunContent::Object(object) => &mut object.extra_children,
-        _ => return None,
+        _ => return,
     };
-    children.iter_mut().find_map(|child| match &mut child.node {
+    let drawn = children.iter_mut().find_map(|child| match &mut child.node {
         RawXmlNode::Element(elem) if is_shape(elem) => Some(elem),
         _ => None,
-    })
+    });
+    if let Some(elem) = drawn {
+        shapes(elem, f);
+    }
 }
 
 /// What a legacy drawing draws.
 pub(crate) enum Legacy {
-    /// A text box, or a shape with no text; or, its content `None` and its
-    /// paint none, a shape not drawn yet, which takes its room and nothing
-    /// more.
+    /// A text box, a shape with no text, or a group of shapes; or, its content
+    /// `None` and its paint none, a shape not drawn yet, which takes its room and
+    /// nothing more.
     Shape(Box<ExtractedTextBox>),
     /// A picture: a VML picture, an object's preview or a signature line's,
     /// by its relationship id, drawn `size` px with `style`.
@@ -121,10 +138,11 @@ pub(crate) enum Legacy {
 ///   ([`VmlShape::geometry`]): its fill, its line and the line's heads, its
 ///   shadow, turned and mirrored as the shape is ([`shape_of`]).
 /// - A horizontal rule set in the line lies across it ([`Legacy::Rule`]), a
-///   bar as tall as its style says. One that floats is the rectangle it is.
-/// - Any other shape (a group, warped WordArt, a shape whose path is not
-///   drawn) and a picture with no relationship take their room in the line
-///   and draw nothing.
+///   bar as tall as its style says. One that floats, or is in a group, is the
+///   rectangle it is.
+/// - A group (Part 4 §19.1.2.7) draws the shapes in it ([`group_members`]).
+/// - Any other shape (warped WordArt, a shape whose path is not drawn) and a
+///   picture with no relationship take their room in the line and draw nothing.
 ///
 /// MEASURED IN WORD: an object is shown at its shape's `style` size, not at
 /// `dxaOrig` and `dyaOrig`, which size only what the shape does not.
@@ -167,68 +185,26 @@ pub(crate) fn legacy_vml(
     if shape.style.hidden {
         return None;
     }
-    if let VmlKind::TextBox {
-        story,
-        insets,
-        fit_to_text,
-        flow,
-    } = shape.kind
-    {
-        let content = text_box_content(elem, story)?;
-        let mut size = relative_size(
-            &shape.style,
-            match shape.style.size {
-                (Some(w), Some(h)) => (w, h),
-                _ => (200.0, 100.0),
-            },
-        );
-        let (flow, text_transform) = TextFlow::of_vml(flow, shape.transform());
-        if let Some(fit) = fit.filter(|_| fit_to_text && !flow.is_on_end()) {
-            size = fitted_size(fit, &content, size, insets, shape.paint(size).text);
-        }
-        let mut text_box = text_box(&shape, content, size);
-        text_box.frame.flow = flow;
-        text_box.frame.text_transform = text_transform;
-        text_box.frame.set_insets(insets, size);
-        return Some((
-            Legacy::Shape(Box::new(text_box)),
-            anchor(elem, &shape.style, size),
-        ));
-    }
-    match shape.kind {
-        VmlKind::Rule(rule) if shape.style.position != VmlPosition::Absolute => {
-            let height = shape.style.size.1?;
+    let written = match (&shape.kind, shape.style.size) {
+        (VmlKind::TextBox { .. }, (Some(w), Some(h))) => (w, h),
+        (VmlKind::TextBox { .. }, _) => (200.0, 100.0),
+        (VmlKind::Rule(rule), (_, height)) if shape.style.position != VmlPosition::Absolute => {
             // Its frame's rectangle, whatever width its line gives it.
-            let mut bar = shape_of(&shape, (0.0, height));
+            let mut bar = shape_of(&shape, (0.0, height?));
             bar.frame.paint.geometry = None;
-            return Some((Legacy::Rule { shape: Box::new(bar), rule }, None));
+            return Some((Legacy::Rule { shape: Box::new(bar), rule: *rule }, None));
         }
-        _ => {}
-    }
-    let size = relative_size(
-        &shape.style,
-        (shape.style.size.0.or(dxa)?, shape.style.size.1.or(dya)?),
-    );
-    let anchor = anchor(elem, &shape.style, size);
-    if let VmlKind::TextPath(path) = &shape.kind {
-        return Some((Legacy::Shape(Box::new(text_path(&shape, path.clone(), size))), anchor));
-    }
-    let rel_id = match shape.kind {
-        VmlKind::Picture(imagedata) => imagedata_rel_id(imagedata),
-        _ => None,
+        (_, (w, h)) => (w.or(dxa)?, h.or(dya)?),
     };
-    match (rel_id, anchor) {
-        (Some(rel_id), anchor) => Some((
-            Legacy::Picture {
-                rel_id: rel_id.to_owned(),
-                size,
-                style: shape.picture_style(),
-            },
-            anchor,
-        )),
-        (None, anchor) if shape.geometry.is_some() => {
-            Some((Legacy::Shape(Box::new(shape_of(&shape, size))), anchor))
-        }
+    let size = relative_size(&shape.style, written);
+    let drawn = drawn(elem, &shape, &types, size, fit);
+    // A text box that fits its text has a size of its own.
+    let size = match &drawn {
+        Some(Legacy::Shape(shape)) => shape.size,
+        _ => size,
+    };
+    match (drawn, anchor(elem, &shape.style, size)) {
+        (Some(drawn), anchor) => Some((drawn, anchor)),
         (None, None) => Some((
             Legacy::Shape(Box::new(ExtractedTextBox {
                 content: None,
@@ -238,6 +214,104 @@ pub(crate) fn legacy_vml(
             None,
         )),
         (None, Some(_)) => None,
+    }
+}
+
+/// What the shape `elem`, read as `shape`, draws on a frame `size` px, or as
+/// tall as `fit` makes its text; `None` for one that is not drawn yet.
+fn drawn<'a>(
+    elem: &'a RawXmlElement,
+    shape: &VmlShape<'a>,
+    types: &VmlShapeTypes<'a>,
+    size: (f64, f64),
+    fit: Option<FitToText>,
+) -> Option<Legacy> {
+    let drawn = match &shape.kind {
+        VmlKind::TextBox { .. } => text_box(elem, shape, size, fit)?,
+        VmlKind::TextPath(path) => text_path(shape, path.clone(), size),
+        VmlKind::Group(space) => group(elem, shape, types, *space, size),
+        kind => {
+            let rel_id = match kind {
+                VmlKind::Picture(imagedata) => imagedata_rel_id(imagedata),
+                _ => None,
+            };
+            if let Some(rel_id) = rel_id {
+                let style = shape.picture_style();
+                return Some(Legacy::Picture { rel_id: rel_id.to_owned(), size, style });
+            }
+            shape.geometry?;
+            shape_of(shape, size)
+        }
+    };
+    Some(Legacy::Shape(Box::new(drawn)))
+}
+
+/// The group `elem` (Part 4 §19.1.2.7), read as `shape`, `size` px: what is in
+/// it ([`group_members`]), its coordinate space `space` laid onto its frame, in
+/// the model of a DrawingML group ([`BoxContent::Group`]). It draws nothing of
+/// its own: a fill, a line or a shadow in its markup is not read.
+fn group<'a>(
+    elem: &'a RawXmlElement,
+    shape: &VmlShape<'a>,
+    types: &VmlShapeTypes<'a>,
+    space: EmuBox,
+    size: (f64, f64),
+) -> ExtractedTextBox {
+    let [ext_cx, ext_cy] = [size.0, size.1].map(px_to_emu);
+    let frame = EmuBox { off_x: 0, off_y: 0, ext_cx, ext_cy };
+    let mut members = Vec::new();
+    if let Some(place) = GroupTransform::IDENTITY.inside(frame, space_in(space, frame), shape.style.turn) {
+        group_members(elem, types, place, &mut members);
+    }
+    ExtractedTextBox {
+        content: Some(BoxContent::Group(members)),
+        size,
+        // What is in it stands where this turn has put it already.
+        frame: TextBoxFrame { transform: shape.style.turn, ..TextBoxFrame::default() },
+    }
+}
+
+/// Add to `out` what `group` holds, in document order, the shapes of the groups
+/// in it among them, put where `place` puts its coordinate space: each as it is
+/// drawn by itself ([`drawn`]), on the frame and with the turn it gets there.
+///
+/// Declared, not measured in Word:
+/// - What holds for the members of a DrawingML group holds here: line widths,
+///   text and its margins keep their size, and a text box keeps its frame where
+///   it says that it fits its text.
+/// - Where the style of a shape in a group places or sizes it by the page
+///   (`mso-position-horizontal`, `mso-width-percent`), which Word writes on those
+///   it groups, that is not read. Its place in the group holds.
+/// - A shape that gives no width or no height is not drawn, nor one that is not
+///   drawn outside a group ([`legacy_drawing`]). `z-index` is not read: they
+///   paint in document order.
+fn group_members<'a>(
+    group: &'a RawXmlElement,
+    types: &VmlShapeTypes<'a>,
+    place: GroupTransform,
+    out: &mut Vec<GroupMember>,
+) {
+    for elem in elements(group).filter(|elem| is_shape(elem)) {
+        let mut shape = VmlShape::read(elem, types);
+        let Some(frame) = shape.style.frame().filter(|_| !shape.style.hidden) else {
+            continue;
+        };
+        if let VmlKind::Group(space) = shape.kind {
+            if let Some(place) = place.inside(frame, space_in(space, frame), shape.style.turn) {
+                group_members(elem, types, place, out);
+            }
+            continue;
+        }
+        let (at, turn) = place.place(frame, shape.style.turn);
+        shape.style.turn = turn;
+        out.extend(match drawn(elem, &shape, types, (at.2, at.3), None) {
+            Some(Legacy::Shape(shape)) => {
+                let ExtractedTextBox { content, frame, .. } = *shape;
+                Some(GroupMember::Shape { at, frame: Box::new(frame), content })
+            }
+            Some(Legacy::Picture { rel_id, style, .. }) => Some(GroupMember::picture(at, rel_id, style)),
+            Some(Legacy::Rule { .. }) | None => None,
+        });
     }
 }
 
@@ -348,13 +422,23 @@ fn relative_size(style: &VmlStyle, (width, height): (f64, f64)) -> (f64, f64) {
     (across, down)
 }
 
-/// The text box of `shape`, which holds `content`, `size` px:
-/// the shape ([`shape_of`]) with its story, or its part of one.
+/// The text box `elem`, read as `shape`, `size` px, or as tall as `fit` makes its
+/// text when it says that it fits it: the shape ([`shape_of`]) with its story, or
+/// its part of one. `None` where that cannot be read, or for no text box.
 fn text_box(
+    elem: &RawXmlElement,
     shape: &VmlShape,
-    content: BoxContent,
-    size: (f64, f64),
-) -> ExtractedTextBox {
+    mut size: (f64, f64),
+    fit: Option<FitToText>,
+) -> Option<ExtractedTextBox> {
+    let VmlKind::TextBox { story, insets, fit_to_text, flow } = shape.kind else {
+        return None;
+    };
+    let content = text_box_content(elem, story)?;
+    let (flow, text_transform) = TextFlow::of_vml(flow, shape.style.turn);
+    if let Some(fit) = fit.filter(|_| fit_to_text && !flow.is_on_end()) {
+        size = fitted_size(fit, &content, size, insets, shape.paint(size).text);
+    }
     let mut text_box = shape_of(shape, size);
     text_box.content = Some(content);
     text_box.frame.anchor = match shape.style.text_anchor {
@@ -362,19 +446,22 @@ fn text_box(
         VmlTextAnchor::Middle => TextBoxAnchor::Center,
         VmlTextAnchor::Bottom => TextBoxAnchor::Bottom,
     };
-    text_box
+    text_box.frame.flow = flow;
+    text_box.frame.text_transform = text_transform;
+    text_box.frame.set_insets(insets, size);
+    Some(text_box)
 }
 
 /// The shape `shape` with no content, `size` px: its paint on its frame
 /// ([`VmlShape::paint`]), turned and mirrored as its style says
-/// ([`VmlShape::transform`]).
+/// ([`VmlStyle::turn`]).
 fn shape_of(shape: &VmlShape, size: (f64, f64)) -> ExtractedTextBox {
     ExtractedTextBox {
         content: None,
         size,
         frame: TextBoxFrame {
             paint: shape.paint(size),
-            transform: shape.transform(),
+            transform: shape.style.turn,
             ..TextBoxFrame::default()
         },
     }
@@ -391,7 +478,7 @@ fn shape_of(shape: &VmlShape, size: (f64, f64)) -> ExtractedTextBox {
 /// even when the fill is off, and the shape's stroke and shadow are not
 /// drawn. Not measured: a flipped text path mirrors its text.
 fn text_path(shape: &VmlShape, path: VmlTextPath, size: (f64, f64)) -> ExtractedTextBox {
-    let turn = shape.transform();
+    let turn = shape.style.turn;
     let color = if shape.fill.named {
         shape.fill.color.clone()
     } else {

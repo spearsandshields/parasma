@@ -32,6 +32,10 @@ pub(crate) fn emu_to_px(emu: i64) -> f64 {
     emu as f64 / EMU_PER_PX
 }
 
+pub(crate) fn px_to_emu(px: f64) -> i64 {
+    (px * EMU_PER_PX).round() as i64
+}
+
 /// A length with its unit, px: one of DrawingML and SpreadsheetML (`ST_UniversalMeasure`,
 /// §22.9.2.15) or of VML (Part 4 §19.1.2.19), where a bare number is px.
 ///

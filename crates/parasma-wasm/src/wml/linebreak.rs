@@ -901,8 +901,8 @@ pub(crate) fn collect_items(
             }
         }
 
-        // Legacy drawings (`w:pict`, `w:object`): text boxes, shapes, pictures,
-        // rules and the room of shapes not drawn yet, floating where their
+        // Legacy drawings (`w:pict`, `w:object`): text boxes, shapes, groups,
+        // pictures, rules and the room of shapes not drawn yet, floating where their
         // style places them, or set in the line (`wml::vml`). VML gives a
         // drawing no room beyond its frame.
         for (drawn, anchor) in run.run_content.iter().filter_map(|rc| crate::wml::vml::legacy_drawing(rc, fit)) {

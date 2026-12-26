@@ -28883,9 +28883,9 @@ fn plain_wordart_draws_its_text_fit_to_its_shape() {
     assert!(!page_ops(&v, 0, None).iter().any(|c| matches!(c, DrawCmd::FillText { text, .. } if text == "WordArt")), "warped WordArt");
 }
 
-/// A legacy shape set in the line, a group this engine does not draw yet or
-/// WordArt, takes its room there as a picture of its size would; one that
-/// floats and is not drawn, or is hidden, takes none.
+/// A legacy shape set in the line, a group or WordArt that is not drawn yet,
+/// takes its room there as a picture of its size would; one that floats, or is
+/// hidden, takes none.
 #[test]
 fn a_legacy_shape_set_in_the_line_takes_its_room_there() {
     let height = |run: &str| {
@@ -32040,6 +32040,74 @@ fn a_flipped_group_mirrors_its_children_but_not_their_text() {
     assert!((m[0] + 1.0).abs() < 1e-9 && (m[3] + 1.0).abs() < 1e-9, "turned, not mirrored: {m:?}");
 }
 
+/// The run of a legacy group (`v:group`, Part 4 §19.1.2.7) of style `style` whose
+/// coordinate space is `space`, holding `members`, with `wrap` its `w10:wrap`.
+fn legacy_group(style: &str, wrap: &str, space: &str, members: &str) -> String {
+    format!(r#"<w:r><w:pict {VML_NS} {R_NS}><v:group style="{style}" {space}>{members}{wrap}</v:group></w:pict></w:r>"#)
+}
+
+/// A legacy group draws what it holds as the DrawingML group of the same shapes
+/// does: its coordinate space laid onto its frame with a scale of its own on each
+/// axis, a group in it turned and mirrored, a text box with its text at its own
+/// size, a picture, and a line between its two points (Part 4 §19.1.2.7,
+/// §19.1.2.12).
+#[test]
+fn a_legacy_group_draws_as_the_drawingml_group_of_the_same_shapes() {
+    use crate::engine::displaylist::DrawCmd;
+    let story = p("", &r("", &"Grouped text wraps at its width. ".repeat(4)));
+    let drawingml = {
+        let inner = nested_group(&grp_sp_pr(r#"rot="5400000" flipH="1""#, (1200, 500, 100, 200), (0, 0, 100, 100), ""), &member_rect("", (0, 0, 100, 20), "00B050"));
+        let members = member_rect("", (1000, 500, 200, 400), "C00000") + &inner + &member_text("", (1000, 600, 300, 300), &story) + &member_pic("", (1300, 700, 100, 200));
+        group_drawing(NO_WRAP, (400, 200), &grp_sp_pr("", (0, 0, 400, 200), (1000, 500, 400, 400), ""), &members)
+    };
+    let at = |x: i64, y: i64, w: i64, h: i64| format!("position:absolute;left:{x};top:{y};width:{w};height:{h}");
+    let legacy = legacy_group(
+        "position:absolute;width:300pt;height:150pt", "", r#"coordorigin="1000,500" coordsize="400,400""#,
+        &[
+            // Word defines a shapetype in the group, beside the first shape of it.
+            r##"<v:shapetype id="plain" filled="t" fillcolor="#C00000" stroked="f" path="m,l,1000r1000,l1000,xe"/>"##.to_owned(),
+            format!(r##"<v:shape type="#plain" style="{}"/>"##, at(1000, 500, 200, 400)),
+            format!(r##"<v:group style="{};rotation:90;flip:x" coordsize="100,100"><v:rect style="{}" fillcolor="#00B050" stroked="f"/></v:group>"##, at(1200, 500, 100, 200), at(0, 0, 100, 20)),
+            format!(r##"<v:shape type="#_x0000_t202" style="{}" filled="f" stroked="f"><v:textbox inset="0,0,0,0"><w:txbxContent>{story}</w:txbxContent></v:textbox></v:shape>"##, at(1000, 600, 300, 300)),
+            format!(r##"<v:shape type="#_x0000_t75" style="{}" stroked="t" strokecolor="red" strokeweight=".75pt"><v:imagedata r:id="rId40"/></v:shape>"##, at(1300, 700, 100, 200)),
+            format!(r##"<v:rect style="{};visibility:hidden" fillcolor="#0000FF"/>"##, at(1000, 500, 200, 400)),
+        ].concat(),
+    );
+    let pictures = |v: &Viewer| page_ops(v, 0, None).into_iter().filter(|c| matches!(c, DrawCmd::DrawImage { .. } | DrawCmd::StrokeRect { .. })).collect::<Vec<_>>();
+    let [want, got] = [drawingml, legacy].map(|run| layout(picture_docx(&p("", &run))));
+    for hex in ["#c00000", "#00b050"] {
+        let [want, got] = [&want, &got].map(|v| rect_in_column(v, hex));
+        assert!(same_points(&got, &want), "{hex}: {got:?}, want {want:?}");
+    }
+    let text = texts_in_column(&want);
+    assert!(text.len() > 6, "control: the story wraps");
+    assert!(same_texts(&texts_in_column(&got), &text), "{:?}", texts_in_column(&got));
+    assert_eq!(pictures(&want).len(), 2, "control: the picture and its line");
+    assert_eq!(pictures(&got), pictures(&want));
+    assert!(got.image_rel_ids.borrow().contains("rId40"), "the picture is loaded");
+    assert!(!landed_marks(&page_ops(&got, 0, None)).iter().any(|m| m.paint == "#0000ff"), "a hidden shape");
+
+    let line = legacy_group("width:75pt;height:75pt", "", r#"coordorigin=",100" coordsize="200,200""#, r##"<v:line style="position:absolute" from="50,150" to="150,250" strokecolor="#123456"/>"##);
+    let v = layout(shape_docx(&p("", &line)));
+    let (x, y, w, h) = bounds_of(&the_mark(&v, true, "#123456").points);
+    let top = body_lines(&v)[0].baseline_y - 100.0;
+    assert!([x - COLUMN_X - 25.0, y - top - 25.0, w - 50.0, h - 50.0].iter().all(|d| d.abs() < 1e-6), "{:?}", (x, y, w, h));
+}
+
+/// The text of a text box in a legacy group is found by the search, and a group that
+/// floats keeps the text of the page out as its `w10:wrap` says (Part 4 §19.3.2.6).
+#[test]
+fn a_legacy_group_is_searched_and_wrapped_around() {
+    let text_box = format!(r##"<v:rect style="position:absolute;left:10;top:10;width:80;height:50"><v:textbox><w:txbxContent>{}</w:txbxContent></v:textbox></v:rect>"##, p("", &r("", "needle")));
+    let page = |wrap: &str| layout(shape_docx(&p("", &format!("{}{}", legacy_group("position:absolute;width:100pt;height:50pt", wrap, r#"coordsize="100,100""#, &text_box), r("", "Text of the page.")))));
+    let v = page(r#"<w10:wrap type="square"/>"#);
+    let hits = v.collect_search_rects(0, &v.pages.borrow()[0], "needle", crate::SearchOpts::default());
+    assert_eq!(hits.len(), 1, "found once");
+    let start = |v: &Viewer| texts_in_column(v).into_iter().find(|(t, ..)| t.starts_with("Text")).expect("the text").1 .0;
+    near(start(&page("")), 0.0, "no wrap");
+    near(start(&v), 100.0 * 96.0 / 72.0, "square");
+}
+
 /// Groups in groups compose: each lays its child space onto its box where
 /// the group around it put that box, and its turn comes before theirs
 /// (§20.1.7.5). The inner group's 100 by 100 space lies on its 50 by 50 box
@@ -32706,7 +32774,7 @@ fn linked_text_boxes_share_one_story() {
 
 /// A legacy text box goes on in the box its shape's style, or its
 /// `v:textbox`'s, names, whether or not that one is written with an empty
-/// story, and from there in the one after.
+/// story, and from there in the one after. So do those of one group.
 #[test]
 fn linked_legacy_text_boxes_share_one_story() {
     let shape = |id: &str, height: &str, shape_style: &str, textbox: &str| format!(
@@ -32720,9 +32788,16 @@ fn linked_legacy_text_boxes_share_one_story() {
         let body = p("", &shape("a", "24pt", on_shape, &first(on_textbox)))
             + &p("", &shape("b", "36pt", "", second))
             + &p("", &shape("c", "72pt", "", r#"<v:textbox inset="0,0,0,0" style="mso-next-textbox:#c"/>"#));
-        let v = layout(wps_docx(&format!("{body}{SECT_BASES}")));
-        assert_eq!(box_words(&v), ["T0 T1", "T2 T3 T4", "T5"], "{what}");
-        assert_eq!(painted_story(&v), words_of(0..6), "{what}: each line is painted once");
+        let member = |id: &str, top: u32, height: u32, shape_style: &str, textbox: &str| format!(
+            r##"<v:shape id="{id}" type="#_x0000_t202" style="position:absolute;top:{top};width:300;height:{height};{shape_style}">{textbox}</v:shape>"##);
+        let group = legacy_group("width:300pt;height:200pt", "", r#"coordsize="300,200""#, &(member("a", 0, 24, on_shape, &first(on_textbox))
+            + &member("b", 50, 36, "", second)
+            + &member("c", 100, 72, "", r#"<v:textbox inset="0,0,0,0" style="mso-next-textbox:#c"/>"#)));
+        for body in [body, p("", &group)] {
+            let v = layout(wps_docx(&format!("{body}{SECT_BASES}")));
+            assert_eq!(box_words(&v), ["T0 T1", "T2 T3 T4", "T5"], "{what}");
+            assert_eq!(painted_story(&v), words_of(0..6), "{what}: each line is painted once");
+        }
     }
 }
 

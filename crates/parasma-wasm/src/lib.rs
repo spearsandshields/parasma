@@ -8334,10 +8334,9 @@ impl WmlRenderer {
             // A WordArt text path names its font in its shape, which holds
             // no story (Part 4 §19.1.2.23).
             for (drawn, _) in run.run_content.iter().filter_map(|rc| wml::vml::legacy_drawing(rc, None)) {
-                if let wml::vml::Legacy::Shape(shape) = drawn {
-                    if let Some(wml::drawing::BoxContent::TextPath { path, .. }) = &shape.content {
-                        add_families(families, path.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY));
-                    }
+                let wml::vml::Legacy::Shape(shape) = drawn else { continue };
+                for path in shape.content.iter().flat_map(|content| content.text_paths()) {
+                    add_families(families, path.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY));
                 }
             }
             // Script-aware (§17.3.2.26): report the East Asian / Complex Script

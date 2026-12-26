@@ -60,7 +60,7 @@ use crate::wml::loader::{each_text_once, HdrFtrPart, Section};
 use crate::wml::page::PlacedStory;
 use crate::wml::render::inner_width;
 use crate::wml::story::{position_part, BandEnd, StoryCache, StoryCut};
-use crate::wml::vml::{drawn_shape_mut, size_against};
+use crate::wml::vml::{each_drawn_shape, size_against};
 
 /// A story and the boxes it runs through.
 pub(crate) struct Chain {
@@ -404,9 +404,8 @@ fn chains(says: &[Says]) -> Vec<Vec<usize>> {
 }
 
 /// Call `f` on every shape of `blocks` that can hold a text box, in document
-/// order: the Word shapes (`wps:wsp`) of its drawings, those in groups and
-/// canvases among them, and the shape each legacy drawing draws. None inside
-/// a text box.
+/// order: the Word shapes (`wps:wsp`) of its drawings and the shapes of its
+/// legacy ones, those in groups and canvases among them. None inside a text box.
 fn for_each_shape(blocks: &mut [BlockContent], f: &mut dyn FnMut(&mut RawXmlElement)) {
     fn word_shapes(e: &mut RawXmlElement, f: &mut dyn FnMut(&mut RawXmlElement)) {
         if xml_local_name(&e.name) == "wsp" {
@@ -429,8 +428,8 @@ fn for_each_shape(blocks: &mut [BlockContent], f: &mut dyn FnMut(&mut RawXmlElem
                         word_shapes(e, f);
                     }
                 }
-            } else if let Some(shape) = drawn_shape_mut(rc) {
-                f(shape);
+            } else {
+                each_drawn_shape(rc, f);
             }
         }
     });

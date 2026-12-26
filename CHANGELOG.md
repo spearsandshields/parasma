@@ -696,6 +696,11 @@ are held stable regardless.
   in a text frame, and so is other text that a file gives a place of its own
   there; all of it stood at the left, on lines of its own, and made the header
   or footer taller.
+- Documents: the text boxes, shapes, lines and pictures in a legacy (VML) group are
+  drawn, each at its place in it, and turned and flipped with it. Their text is found by a
+  search, and a group that floats keeps the text of the page off. A group was an empty
+  room in its line, and one that floats was missing. What is not drawn outside a group,
+  such as a freeform or a bent connector, is not drawn in one.
 - Documents: text that does not fit in a text box goes on in the text box
   linked to it, and from there in the next one, as in Word: on the page, in a
   group, in a table, and in headers and footers. The boxes that continue the
@@ -971,8 +976,8 @@ are held stable regardless.
   the line or where the document places them, in the body, headers and
   footers. They drew nothing and took no room. An object is shown at its
   preview's size, as Word shows it, not at the size it was first inserted
-  at. A legacy group or warped WordArt set in the line takes its room
-  there, though it is not drawn yet. A legacy picture turns as its document
+  at. Warped WordArt set in the line takes its room there, though it is not
+  drawn yet. A legacy picture turns as its document
   turns it, and one washed out by its document, as Word's picture watermarks
   are, draws as light as the washout asks; a picture watermark drew darker.
 - Documents: a chart in a legacy (VML) text box is drawn, as one in a Word

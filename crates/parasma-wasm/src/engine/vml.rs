@@ -20,12 +20,12 @@ use super::color::{css_color, preset_color, system_color};
 use super::effect::{Effects, OuterShadow};
 use super::geom::{connector_path, open_path_ends, preset_outline, Insets, Outline, ShapePath};
 use super::images::{picture_outline, ImageCrop, PictureStyle, RelativeRect};
-use super::raw_xml::{decode_xml_entities, raw_attr, raw_children, xml_local_name};
+use super::raw_xml::{decode_xml_entities, elements, raw_attr, raw_children, xml_local_name};
 use super::shape::{
     EndSize, LineEnd, LineEnds, ShapeFill, ShapeOutline, ShapePaint, DEFAULT_OUTLINE_PX,
 };
-use super::transform::Transform;
-use super::units::{length_px, pt_to_px, EMU_PER_PX};
+use super::transform::{EmuBox, Transform};
+use super::units::{length_px, pt_to_px, px_to_emu, EMU_PER_PX};
 
 /// The shapetypes a shape may name by its `type` (Part 4 §19.1.2.20): the
 /// ones it is given, by id, then Word's standard one for a `#_x0000_tN`
@@ -35,13 +35,18 @@ pub(crate) struct VmlShapeTypes<'a> {
 }
 
 impl<'a> VmlShapeTypes<'a> {
-    /// The `v:shapetype` elements among `elems`.
+    /// The `v:shapetype` elements among `elems` and in the groups among them
+    /// (Part 4 §19.1.2.7).
     pub(crate) fn new(elems: impl IntoIterator<Item = &'a RawXmlElement>) -> Self {
-        let by_id = elems
-            .into_iter()
-            .filter(|e| xml_local_name(&e.name) == "shapetype")
-            .filter_map(|e| Some((raw_attr(e, "id")?, e)))
-            .collect();
+        fn collect<'a>(elem: &'a RawXmlElement, by_id: &mut HashMap<&'a str, &'a RawXmlElement>) {
+            match xml_local_name(&elem.name) {
+                "shapetype" => by_id.extend(raw_attr(elem, "id").map(|id| (id, elem))),
+                "group" => elements(elem).for_each(|e| collect(e, by_id)),
+                _ => {}
+            }
+        }
+        let mut by_id = HashMap::new();
+        elems.into_iter().for_each(|e| collect(e, &mut by_id));
         VmlShapeTypes { by_id }
     }
 
@@ -177,6 +182,19 @@ impl<'a> Merged<'a> {
                 .and_then(|e| raw_attr(e, key))
                 .or_else(|| attr.and_then(|a| s.attr(a)))
         })
+    }
+
+    /// Its coordinate space (`coordorigin`, `coordsize`, Part 4 §19.1.2.19): the
+    /// top left corner, 0,0 unless it says so, and the size, 1000 by 1000. Word
+    /// leaves out a number that is 0, as in `,1440`.
+    fn coordinate_space(&self) -> ((f64, f64), (f64, f64)) {
+        let pair = |name, default: f64| {
+            let written = self.each().find_map(|s| s.attr(name)).unwrap_or("");
+            let mut nums = written.split(',').map(|n| n.trim().parse::<f64>().ok());
+            let mut next = || nums.next().flatten().filter(|n| n.is_finite()).unwrap_or(default);
+            (next(), next())
+        };
+        (pair("coordorigin", 0.0), pair("coordsize", 1000.0))
     }
 }
 
@@ -419,9 +437,12 @@ pub(crate) enum VmlKind<'a> {
     Picture(&'a RawXmlElement),
     /// A horizontal rule (`o:hr`).
     Rule(VmlRule),
+    /// `v:group` (§19.1.2.7): the coordinate space the shapes in it stand in, one
+    /// unit of it taken for a px, as a bare number in their styles is
+    /// ([`VmlStyle::frame`]).
+    Group(EmuBox),
     /// None of them: a shape that draws its outline, if this reader draws it
-    /// ([`VmlShape::geometry`]), or a group or warped WordArt, which draw
-    /// nothing here.
+    /// ([`VmlShape::geometry`]), or warped WordArt, which draws nothing here.
     Other,
 }
 
@@ -489,10 +510,14 @@ pub(crate) struct VmlStyle {
     /// `width` and `height`, px; `None` when absent or unread (see
     /// [`length_px`]).
     pub(crate) size: (Option<f64>, Option<f64>),
-    /// `rotation`, degrees clockwise.
-    pub(crate) rotation_deg: f64,
-    /// `flip`: whether the shape is mirrored across (`x`) and down (`y`).
-    pub(crate) flip: (bool, bool),
+    /// How the shape turns on its frame: mirrored by its `flip`, across (`x`)
+    /// and down (`y`), then turned clockwise by its `rotation`, about the
+    /// frame's centre.
+    ///
+    /// Declared, not measured in Word: the flip comes before the turn, as a
+    /// DrawingML shape's does (`a:xfrm`, §20.1.7.6). Part 4 does not order
+    /// them.
+    pub(crate) turn: Transform,
     /// `visibility:hidden`.
     pub(crate) hidden: bool,
     /// `v-text-anchor`, where a text box's text stands.
@@ -697,8 +722,11 @@ impl VmlStyle {
                 get("width").as_deref().and_then(length_px),
                 get("height").as_deref().and_then(length_px),
             ),
-            rotation_deg: get("rotation").as_deref().and_then(degrees).unwrap_or(0.0),
-            flip: get("flip").map_or((false, false), |f| (f.contains('x'), f.contains('y'))),
+            turn: Transform {
+                rot: get("rotation").as_deref().and_then(degrees).unwrap_or(0.0).to_radians(),
+                flip_h: get("flip").is_some_and(|f| f.contains('x')),
+                flip_v: get("flip").is_some_and(|f| f.contains('y')),
+            },
             hidden: get("visibility").as_deref() == Some("hidden"),
             text_anchor: VmlTextAnchor::read(get("v-text-anchor").as_deref()),
             position: match get("position").as_deref() {
@@ -730,6 +758,22 @@ impl VmlStyle {
             ),
         }
     }
+
+    /// Its frame before it turns, where it stands in the group it is in, `None`
+    /// when it has no width or no height.
+    ///
+    /// Declared: a length with a unit of its own counts there as the px it is.
+    /// Word writes bare numbers, which are in the units of the group.
+    pub(crate) fn frame(&self) -> Option<EmuBox> {
+        let (Some(w), Some(h)) = self.size else { return None };
+        Some(emu_box(self.offset, (w, h)))
+    }
+}
+
+/// The box at `(x, y)` of the size `(w, h)`, px.
+fn emu_box((x, y): (f64, f64), (w, h): (f64, f64)) -> EmuBox {
+    let [off_x, off_y, ext_cx, ext_cy] = [x, y, w, h].map(px_to_emu);
+    EmuBox { off_x, off_y, ext_cx, ext_cy }
 }
 
 /// `mso-{side}-percent`, `side` being `width` or `height`, as a fraction:
@@ -820,7 +864,10 @@ impl<'a> VmlShape<'a> {
         let text_box = m
             .child("textbox")
             .and_then(|textbox| Some((textbox, raw_children(textbox, "txbxContent").next()?)));
-        let kind = if let Some((textbox, story)) = text_box {
+        let kind = if xml_local_name(&elem.name) == "group" {
+            let (origin, size) = m.coordinate_space();
+            VmlKind::Group(emu_box(origin, size))
+        } else if let Some((textbox, story)) = text_box {
             let style = Source::Element(textbox).style();
             VmlKind::TextBox {
                 story,
@@ -945,27 +992,12 @@ impl<'a> VmlShape<'a> {
         }
     }
 
-    /// How the shape turns on its frame: mirrored by its `flip`, then
-    /// turned clockwise by its `rotation` (Part 4 §19.1.2.19), about the
-    /// frame's centre.
-    ///
-    /// Declared, not measured in Word: the flip comes before the turn, as a
-    /// DrawingML shape's does (`a:xfrm`, §20.1.7.6). Part 4 does not order
-    /// them.
-    pub(crate) fn transform(&self) -> Transform {
-        Transform {
-            rot: self.style.rotation_deg.to_radians(),
-            flip_h: self.style.flip.0,
-            flip_v: self.style.flip.1,
-        }
-    }
-
     /// How the picture the shape holds is drawn, in the shared picture
     /// model: cut as its `v:imagedata` says (Part 4 §19.1.2.11: `cropleft`,
     /// `croptop`, `cropright` and `cropbottom`, each a fraction of the
     /// picture, a decimal or 16.16), washed out by its `gain`
     /// ([`washout_alpha`]), with the shape's line over its frame, all
-    /// turned as the shape turns ([`VmlShape::transform`]). `None` for a
+    /// turned as the shape turns ([`VmlStyle::turn`]). `None` for a
     /// shape that holds no picture, or shows it whole and upright with no
     /// line, as Word's picture frame (`_x0000_t75`) does.
     ///
@@ -987,12 +1019,12 @@ impl<'a> VmlShape<'a> {
             fill: RelativeRect::default(),
         };
         let line = self.stroke.on.then(|| self.stroke.color.clone());
-        let line_width_emu = (self.stroke.width_px * EMU_PER_PX).round() as i64;
+        let line_width_emu = px_to_emu(self.stroke.width_px);
         PictureStyle {
             outline: picture_outline(line, Some(line_width_emu)),
             crop: crop.kept(),
             alpha: washout_alpha(imagedata),
-            transform: self.transform(),
+            transform: self.style.turn,
             ..Default::default()
         }
         .kept()
@@ -1076,17 +1108,7 @@ fn is_frame_path(m: &Merged) -> bool {
     let Some(path) = m.setting("path", "v", Some("path")) else {
         return false;
     };
-    let pair = |name, default| {
-        m.each()
-            .find_map(|s| s.attr(name))
-            .and_then(|v| {
-                let mut nums = v.split(',').map(|n| n.trim().parse::<f64>().ok());
-                Some((nums.next()??, nums.next()??))
-            })
-            .unwrap_or(default)
-    };
-    let (ox, oy) = pair("coordorigin", (0.0, 0.0));
-    let (cw, ch) = pair("coordsize", (1000.0, 1000.0));
+    let ((ox, oy), (cw, ch)) = m.coordinate_space();
     let Some(mut points) = straight_path(path) else {
         return false;
     };
@@ -1453,7 +1475,7 @@ mod tests {
         let shapetype = r##"<v:shapetype id="box" style="width:100pt;height:50pt;rotation:45;visibility:hidden;v-text-anchor:middle;position:absolute;margin-left:9pt;top:9pt;z-index:-1"/>"##;
         shape_with(&[shapetype], r##"<v:shape type="#box"/>"##, |s| {
             assert_eq!(s.style.size, (None, None));
-            assert_eq!(s.style.rotation_deg, 0.0);
+            assert_eq!(s.style.turn, Transform::default());
             assert!(!s.style.hidden);
             assert_eq!(
                 (s.style.position, s.style.offset, s.style.z_index),
@@ -1539,7 +1561,7 @@ mod tests {
     fn a_rotation_in_fd_is_a_65536th_of_a_degree() {
         let turn = |v: &str| {
             shape_with(&[], &format!(r#"<v:shape style="rotation:{v}"/>"#), |s| {
-                s.style.rotation_deg
+                s.style.turn.rot.to_degrees()
             })
         };
         assert!(
@@ -1762,7 +1784,7 @@ mod tests {
         let turn = shape_with(
             &[],
             r#"<v:rect style="width:75pt;height:37.5pt;rotation:70;flip:x y"/>"#,
-            |s| s.transform(),
+            |s| s.style.turn,
         );
         assert_eq!(
             turn,
@@ -1786,13 +1808,8 @@ mod tests {
             ("xy", (true, true)),
             ("yx", (true, true)),
         ] {
-            assert_eq!(
-                shape_with(&[], &format!(r#"<v:rect style="flip:{flip}"/>"#), |s| s
-                    .style
-                    .flip),
-                want,
-                "{flip}"
-            );
+            let turn = shape_with(&[], &format!(r#"<v:rect style="flip:{flip}"/>"#), |s| s.style.turn);
+            assert_eq!((turn.flip_h, turn.flip_v), want, "{flip}");
         }
     }
 
@@ -1903,6 +1920,7 @@ mod tests {
                 VmlKind::TextPath(_) => "text path",
                 VmlKind::Picture(_) => "picture",
                 VmlKind::Rule(_) => "rule",
+                VmlKind::Group(_) => "group",
                 VmlKind::Other => "other",
             })
         };
@@ -1926,6 +1944,7 @@ mod tests {
             "picture",
             "a signature line shows its preview"
         );
+        assert_eq!(typed(&[], "<v:group><v:rect/></v:group>"), "group");
         assert_eq!(kind("<v:stroke/>"), "other");
         assert_eq!(typed(&[], r#"<v:rect o:hr="t"/>"#), "rule");
         assert_eq!(typed(&[], r#"<v:rect o:hr="f"/>"#), "other");
