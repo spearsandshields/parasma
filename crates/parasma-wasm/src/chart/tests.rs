@@ -120,6 +120,18 @@ fn categories_from_numbers_or_none() {
 }
 
 /// §21.2.2.93: no c:legend, no legend; legendPos and deleted entries.
+/// The slices of a pie in a ring are those of the ring, so the legend names them once. A line
+/// over columns has the names of the series.
+#[test]
+fn a_pie_in_a_ring_has_its_slices_in_the_legend() {
+    let s = |n| ser(n, n, "", &str_cats(&["a", "b", "c"]), &[(0, "1"), (1, "2"), (2, "3")], 3);
+    let names = |plot: &str| model(&chart_xml(plot, "<c:legend/>")).legend_entries().map(|entry| entry.name.to_owned()).collect::<Vec<_>>();
+    let both = format!("<c:doughnutChart>{}</c:doughnutChart><c:pieChart>{}</c:pieChart>", s(0), s(1));
+    assert_eq!(names(&both), ["a", "b", "c"]);
+    let line = format!(r#"<c:lineChart><c:grouping val="standard"/>{}<c:axId val="1"/><c:axId val="2"/></c:lineChart>"#, s(1));
+    assert_eq!(names(&(line + &bar("col", "clustered", &s(0), r#"<c:varyColors val="1"/>"#))).len(), 2);
+}
+
 #[test]
 fn legend_presence_position_and_deleted_entries() {
     let two = format!("{}{}", ser(0, 0, "", "", &[(0, "1")], 1), ser(1, 1, "", "", &[(0, "2")], 1));

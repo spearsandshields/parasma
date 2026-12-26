@@ -130,7 +130,10 @@ impl Chart {
     /// series, then the trend lines, without those that are deleted.
     pub fn legend_entries(&self) -> impl Iterator<Item = Entry<'_>> {
         let first = &self.planes[0];
-        let varies = first.groups[0].varies && self.planes.len() == 1 && first.groups.len() == 1;
+        let is_one = self.planes.len() == 1 && first.groups.len() == 1;
+        // The slices of a pie in a ring have the same names and colours as those of the ring.
+        let are_slices = |plane: &Plane| plane.groups.iter().all(|group| matches!(group.kind, ChartType::Pie | ChartType::Doughnut));
+        let varies = first.groups[0].varies && (is_one || self.planes.iter().all(are_slices));
         let of_points = varies.then_some(&first.categories).into_iter().flatten().enumerate();
         let of_points = of_points.map(|(i, name)| Entry { of: Of::Point(&first.groups[0], i), name });
         let of_series = self.all_series().filter(move |_| !varies).map(|(entry, _)| entry);
