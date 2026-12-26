@@ -74,7 +74,8 @@ describe("an object with effects", () => {
       for (const zoom of [1, 32, 1e4]) {
         made = [];
         most = 0;
-        const effects: Effects = { glow: { color: "#ff0000", alpha: 1, radius }, softEdge: radius, ...reflection(radius, [1, -radius]) };
+        const innerShadow = { color: "#000", dx: radius, dy: 0, blur: radius };
+        const effects: Effects = { glow: { color: "#ff0000", alpha: 1, radius }, softEdge: radius, innerShadow, ...reflection(radius, [1, -radius]) };
         expect(paint(effects, { zoom }).plain, `radius ${radius} at ${zoom}`).toBe(0);
         expect(most).toBeLessThan(2 ** 25);
         expect(longest).toBeLessThanOrEqual(2 ** 14);

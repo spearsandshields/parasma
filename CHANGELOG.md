@@ -61,9 +61,10 @@ are held stable regardless.
   colour of it transparent. It had its own colours. The tones can differ from those in
   Office.
 - Documents, spreadsheets and presentations: a picture, a shape or a line with a glow,
-  with soft edges or with a reflection has them. None of the three was drawn. How they fade
-  out can differ from Office. A shape's text stays as it is and is not in the reflection,
-  and on a page with more than some 250 such objects the last ones have none.
+  with soft edges, with a reflection or with an inner shadow has them. Only its outer shadow
+  was drawn. How they fade out can differ from Office. A shape's text stays as it is and is
+  not in the reflection, and on a page with more than some 250 such objects the last ones
+  have none.
 - Documents, spreadsheets and presentations: what a shape draws out of its box, as the tail
   of a callout or, on a slide, a shadow, is there when the page is enlarged so far that the
   box itself is out of view. It was missing then.

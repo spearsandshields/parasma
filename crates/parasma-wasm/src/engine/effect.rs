@@ -7,10 +7,10 @@
 //! one picture, which only the page can make: it gets the commands that draw the
 //! object, and does the rest ([`Layered`], effects.ts).
 //!
-//! Deviations, declared: the blur, the fill overlay, the inner shadow and the
-//! preset shadow of a list are not drawn, nor is an `a:effectDag` (§20.1.8.25).
-//! The text of a shape has no part in its effects. A reflection does not show the
-//! outer shadow, and is not skewed (`@kx`, `@ky`, §20.1.8.50).
+//! Deviations, declared: the blur, the fill overlay and the preset shadow of a list
+//! are not drawn, nor is an `a:effectDag` (§20.1.8.25). The text of a shape has no
+//! part in its effects. A reflection does not show the outer shadow, and is not
+//! skewed (`@kx`, `@ky`, §20.1.8.50).
 
 use std::rc::Rc;
 
@@ -67,11 +67,21 @@ impl Effects {
         });
         let soft_edge = list.soft_edge.as_deref().and_then(|edge| radius(edge.rad));
         let reflection = list.reflection.as_deref().and_then(|reflection| Reflection::of(reflection, turn));
-        if glow.is_none() && soft_edge.is_none() && reflection.is_none() {
+        // The same values as an outer one, but for whether it turns with the object, which
+        // it cannot say (§20.1.8.40). Guessed: it does, as an outer one that does not say.
+        let inner = list.inner_shdw.as_deref().and_then(|shdw| {
+            OuterShadow::of(color_css(shdw.color_choice.as_deref(), scheme), shdw.blur_rad, shdw.dist, shdw.dir.map(i64::from), None, turn)
+        });
+        if glow.is_none() && soft_edge.is_none() && reflection.is_none() && inner.is_none() {
             return Effects { shadow, layered: None };
         }
+        let cast = |name: &str, shadow: &Option<OuterShadow>| {
+            let text = |OuterShadow { color, dx, dy, blur }: &OuterShadow| format!(r#""{name}":{{"color":"{color}","dx":{dx},"dy":{dy},"blur":{blur}}}"#);
+            shadow.as_ref().map(text)
+        };
         let parts = [
-            shadow.as_ref().map(|OuterShadow { color, dx, dy, blur }| format!(r#""shadow":{{"color":"{color}","dx":{dx},"dy":{dy},"blur":{blur}}}"#)),
+            cast("shadow", &shadow),
+            cast("innerShadow", &inner),
             glow.as_ref().map(|(color, alpha, radius)| format!(r#""glow":{{"color":"{color}","alpha":{alpha},"radius":{radius}}}"#)),
             soft_edge.map(|radius| format!(r#""softEdge":{radius}"#)),
             reflection.as_ref().map(Reflection::text),
@@ -379,13 +389,14 @@ mod tests {
             Effects::of(&EGEffectProperties::EffectLst(Box::new(list)), &|_| None, Transform::default())
         };
         let red = r#"<a:srgbClr val="FF0000"/>"#;
-        for nothing in ["", &format!("<a:glow>{red}</a:glow>"), &format!(r#"<a:glow rad="-9525">{red}</a:glow>"#), r#"<a:glow rad="9525"><a:schemeClr val="accent1"/></a:glow>"#, r#"<a:softEdge rad="0"/>"#] {
+        for nothing in ["", &format!("<a:glow>{red}</a:glow>"), &format!(r#"<a:glow rad="-9525">{red}</a:glow>"#), r#"<a:glow rad="9525"><a:schemeClr val="accent1"/></a:glow>"#, r#"<a:softEdge rad="0"/>"#, &format!("<a:innerShdw>{red}</a:innerShdw>")] {
             assert_eq!(of(nothing), Effects::default(), "{nothing}");
         }
         let shadow = format!(r#"<a:outerShdw dist="9525">{red}</a:outerShdw>"#);
         assert!(matches!(of(&shadow), Effects { shadow: Some(_), layered: None }));
-        let both = of(&format!(r#"{shadow}<a:softEdge rad="9525"/>"#)).layered.expect("both");
-        assert_eq!(&*both.text, r##"{"shadow":{"color":"#ff0000","dx":1,"dy":0,"blur":0},"softEdge":1}"##);
+        let all = of(&format!(r#"<a:innerShdw blurRad="28575">{red}</a:innerShdw>{shadow}<a:softEdge rad="9525"/>"#)).layered.expect("all");
+        let inner = r##""innerShadow":{"color":"#ff0000","dx":0,"dy":0,"blur":2}"##;
+        assert_eq!(&*all.text, format!(r##"{{"shadow":{{"color":"#ff0000","dx":1,"dy":0,"blur":0}},{inner},"softEdge":1}}"##));
     }
 
     /// What Office writes for a reflection, and what the schema says for one that says

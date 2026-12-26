@@ -20,7 +20,7 @@ pub(crate) mod counter;
 /// thread replays the list onto its real (GPU-backed) canvas. web_sys-free +
 /// natively testable.
 pub(crate) mod displaylist;
-/// DrawingML effects (`a:effectLst`): the shadow, the glow, the soft edge and the
+/// DrawingML effects (`a:effectLst`): the shadows, the glow, the soft edge and the
 /// reflection of a picture, a shape or a connector, read by all three formats.
 pub(crate) mod effect;
 pub(crate) mod fonts;

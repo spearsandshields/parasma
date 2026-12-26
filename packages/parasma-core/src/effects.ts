@@ -11,13 +11,23 @@ import { spend, type Allowance } from "./recolor.js";
 
 /** The effects of an object, its lengths in the units of the page. The engine writes it as JSON (`Layered` in engine/effect.rs). */
 export interface Effects {
-  /** The shadow of the object and its glow, as a canvas has it (`a:outerShdw`, §20.1.8.45). */
-  shadow?: { color: string; dx: number; dy: number; blur: number };
+  /** What the object and its glow cast behind them (`a:outerShdw`, §20.1.8.45). */
+  shadow?: Shadow;
+  /** What all that is not the object casts onto it (`a:innerShdw`, §20.1.8.40). */
+  innerShadow?: Shadow;
   /** A colour around the object, fading out at `radius` (`a:glow`, §20.1.8.32). */
   glow?: { color: string; alpha: number; radius: number };
   /** How far inside its edge the object is whole (`a:softEdge`, §20.1.8.53). */
   softEdge?: number;
   reflection?: Reflection;
+}
+
+/** A shadow as a canvas has it. */
+export interface Shadow {
+  color: string;
+  dx: number;
+  dy: number;
+  blur: number;
 }
 
 /** The object and its glow once more, scaled and fading out, as on a floor that shines (`a:reflection`, §20.1.8.50). */
@@ -201,15 +211,29 @@ class Layers {
     free(from.ctx.canvas);
   }
 
-  /** The object with what changes itself: its soft edge, `softEdge` device pixels wide. */
-  body(rect: Rect, q: number, most: number, softEdge: number): Layer {
+  /** What is not the object, black. */
+  #rest(rect: Rect, q: number): Layer {
+    const rest = this.#object(rect, q, BLURRED_PIXELS);
+    this.#harden(rest);
+    rest.ctx.globalCompositeOperation = "source-out";
+    rest.ctx.fillRect(0, 0, rest.ctx.canvas.width, rest.ctx.canvas.height);
+    return rest;
+  }
+
+  /** The object with what changes itself: its inner shadow and its soft edge, `softEdge` device pixels wide. */
+  body(rect: Rect, q: number, most: number, softEdge: number, shadow?: Shadow): Layer {
     const body = this.#object(rect, q, most);
+    if (shadow) {
+      const { color, dx, dy, blur } = shadow;
+      const sigma = blur / 2;
+      const [x0, y0, x1, y1] = grown(rect, BLUR_REACH * sigma + 1);
+      const rest = this.#rest([x0 - dx, y0 - dy, x1 - dx, y1 - dy], Math.min(q, RADIUS_PIXELS / (3 * sigma)));
+      const cast = this.#blurred(rest, sigma, color);
+      this.#put(body, { ...cast, x: cast.x + dx, y: cast.y + dy }, "source-atop");
+    }
     if (softEdge > 0) {
-      // What is not the object, spread into it.
-      const rest = this.#object(grown(rect, softEdge * SPREAD_REACH), Math.min(q, RADIUS_PIXELS / softEdge), BLURRED_PIXELS);
-      this.#harden(rest);
-      rest.ctx.globalCompositeOperation = "source-out";
-      rest.ctx.fillRect(0, 0, rest.ctx.canvas.width, rest.ctx.canvas.height);
+      const rest = this.#rest(grown(rect, softEdge * SPREAD_REACH), Math.min(q, RADIUS_PIXELS / softEdge));
+      // It is spread into the object.
       this.#put(body, this.#spread(rest, softEdge, "#000"), "destination-out");
     }
     return body;
@@ -319,7 +343,10 @@ export function drawWithEffects(
   const m = ctx.getTransform();
   const unit = Math.sqrt(Math.abs(m.a * m.d - m.b * m.c));
   const onPage = (x: number, y: number): Point => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f];
-  const { shadow, glow, reflection } = effects;
+  const { glow, reflection } = effects;
+  const onDevice = (shadow?: Shadow): Shadow | undefined =>
+    shadow && { color: shadow.color, dx: shadow.dx * unit, dy: shadow.dy * unit, blur: shadow.blur * unit };
+  const [shadow, innerShadow] = [onDevice(effects.shadow), onDevice(effects.innerShadow)];
   const [glowing, softEdge] = [(glow?.radius ?? 0) * unit, (effects.softEdge ?? 0) * unit];
   const outline = [onPage(-pen, -pen), onPage(w + pen, -pen), onPage(w + pen, h + pen), onPage(-pen, h + pen)];
   const mirror = reflection && mirrorOf(reflection, outline, unit);
@@ -330,8 +357,8 @@ export function drawWithEffects(
   const page: Rect = [0, 0, width, height];
   const seen = [page];
   if (shadow) {
-    const [dx, dy] = [shadow.dx * unit, shadow.dy * unit];
-    seen.push(grown(boxOf(page, (x, y) => [x - dx, y - dy]), 1.5 * shadow.blur * unit));
+    const { dx, dy, blur } = shadow;
+    seen.push(grown(boxOf(page, (x, y) => [x - dx, y - dy]), 1.5 * blur));
   }
   // What is blurred into the page belongs to it.
   const shining = grown(page, mirror ? BLUR_REACH * mirror.blur : 0);
@@ -342,7 +369,7 @@ export function drawWithEffects(
 
   const layers = new Layers(draw, m, allowance);
   try {
-    const body = layers.body(rect, 1, DETAIL_PIXELS, softEdge);
+    const body = layers.body(rect, 1, DETAIL_PIXELS, softEdge, innerShadow);
     if (glow && glowing > 0) layers.glow(body, rect, softEdge, glowing, glow.color, glow.alpha);
     const reflected = mirror ? common(shining, grown(boxOf(rect, mirror.to), BLUR_REACH * mirror.blur)) : page;
     const behind = mirror && isRect(reflected) && layers.reflection(body, reflected, mirror);
@@ -351,9 +378,9 @@ export function drawWithEffects(
     if (behind) lay(ctx, behind);
     if (shadow) {
       ctx.shadowColor = shadow.color;
-      ctx.shadowOffsetX = shadow.dx * unit;
-      ctx.shadowOffsetY = shadow.dy * unit;
-      ctx.shadowBlur = shadow.blur * unit;
+      ctx.shadowOffsetX = shadow.dx;
+      ctx.shadowOffsetY = shadow.dy;
+      ctx.shadowBlur = shadow.blur;
     }
     lay(ctx, body);
     ctx.restore();
