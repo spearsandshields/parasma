@@ -178,6 +178,27 @@ fn a_paragraph_of_many_runs_and_a_row_of_many_cells_take_their_time_once() {
     assert_eq!(widest.max(), Some(1_024));
 }
 
+/// Each object that text wraps around looked at all the words of its paragraph, and
+/// at all the other objects.
+#[test]
+fn many_objects_of_one_paragraph_take_their_time_once() {
+    const WP: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+    const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    let object = format!(concat!(
+        r#"<w:r><w:t xml:space="preserve">x </w:t></w:r><w:r><w:drawing><wp:anchor xmlns:wp="{WP}" simplePos="0" behindDoc="0">"#,
+        r#"<wp:positionH relativeFrom="page"><wp:posOffset>20000000</wp:posOffset></wp:positionH>"#,
+        r#"<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>"#,
+        r#"<wp:extent cx="9525" cy="9525"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="1" name="x"/>"#,
+        r#"<a:graphic xmlns:a="{A}"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"/></a:graphic>"#,
+        r#"</wp:anchor></w:drawing></w:r>"#,
+    ), WP = WP, A = A);
+    let viewer = open(&format!("<w:p>{}</w:p>", object.repeat(12_000)), &[]);
+    let start = processor_seconds();
+    viewer.run_layout_native().expect("layout");
+    let took = processor_seconds() - start;
+    assert!(took < 15.0, "{took} s");
+}
+
 #[test]
 fn text_stands_in_so_many_comments() {
     let mark = |kind: &str, i: i64| format!(r#"<w:commentRange{kind} w:id="{i}"/>"#);

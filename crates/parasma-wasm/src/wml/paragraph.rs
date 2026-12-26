@@ -326,18 +326,20 @@ impl ParagraphCache {
         }
     }
 
-    /// Which of the paragraph's items, in logical order, its `anchor` stands
+    /// Which of the paragraph's items, in logical order, an anchor of it stands
     /// before: the line of that item is the object's. The last one, if it
-    /// stands at the end of the text.
-    pub(crate) fn item_after(&self, anchor: &Anchor) -> usize {
-        let text: usize = self.logical().map(Item::span).sum();
-        let mut before = text.saturating_sub(anchor.text_after);
-        let items = self.logical().take_while(|item| {
-            let passed = before > 0;
-            before = before.saturating_sub(item.span());
-            passed
-        }).count();
-        items.min(self.logical().count().saturating_sub(1))
+    /// stands at the end of the text. The text is read once for all of them.
+    pub(crate) fn item_after(&self) -> impl Fn(&Anchor) -> usize {
+        // How much text there is up to the end of each item.
+        let ends: Vec<usize> = self.logical().scan(0, |text, item| {
+            *text += item.span();
+            Some(*text)
+        }).collect();
+        move |anchor| {
+            let last = ends.len().saturating_sub(1);
+            let Some(before) = ends.last().map(|text| text.saturating_sub(anchor.text_after)).filter(|before| *before > 0) else { return 0 };
+            (ends.partition_point(|end| *end < before) + 1).min(last)
+        }
     }
 
     /// The paragraph's items in logical order, as they were before any line

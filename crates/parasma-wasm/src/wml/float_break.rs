@@ -190,21 +190,25 @@ impl<'a> Arrival<'a, '_> {
         let mut objects: Vec<Standing<'a>> = self.cache.anchors().enumerate()
             .map(|(i, anchor)| self.standing(i, anchor, anchor.resolve_held(&self.frame))).collect();
         // Those that stand where their line does, in the order of the text.
-        let mut order: Vec<(usize, usize)> = objects.iter().enumerate()
-            .filter(|(_, o)| o.anchor.follows_line())
-            .map(|(i, o)| (self.cache.item_after(o.anchor), i))
-            .collect();
+        let mut order: Vec<(usize, usize)> = Vec::new();
+        if objects.iter().any(|o| o.anchor.follows_line()) {
+            let item_after = self.cache.item_after();
+            order.extend(objects.iter().enumerate()
+                .filter(|(_, o)| o.anchor.follows_line())
+                .map(|(i, o)| (item_after(o.anchor), i)));
+        }
         order.sort_by_key(|&(item, _)| item);
         if let Some(rest) = self.rest {
             order.drain(..order.len() - rest.objects);
         }
         let cut = self.cut(&mut objects, &order, in_vain);
         let nothing_here = cut.as_ref().is_some_and(|c| c.lines == 0);
-        objects.retain(|o| if o.anchor.follows_line() {
-            order.iter().any(|&(_, i)| self.id(i) == o.id) && cut.as_ref().is_none_or(|c| !c.going.contains(&o.id))
-        } else {
-            self.rest.is_none() && !nothing_here
-        });
+        let others_stand = self.rest.is_none() && !nothing_here;
+        let mut stands: Vec<bool> = objects.iter().map(|o| !o.anchor.follows_line() && others_stand).collect();
+        // Those that go on are the last ones in the text.
+        let staying = order.len() - cut.as_ref().map_or(0, |c| c.going.len());
+        order[..staying].iter().for_each(|&(_, i)| stands[i] = true);
+        let objects = objects.into_iter().zip(stands).filter_map(|(object, stands)| stands.then_some(object)).collect();
         Part { objects, cut }
     }
 
