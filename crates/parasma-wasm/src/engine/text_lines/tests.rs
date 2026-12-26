@@ -302,7 +302,7 @@ fn the_parts_of_a_broken_word_stay_in_their_box() {
 
 /// Two columns of 100 px and 20 px between them, which have room for three lines each.
 fn two_columns() -> Room {
-    Room { flow: Flow { columns: 2, gap: 20.0, from_right: false }, ..room(220.0, 3.0 * LINE + 5.0) }
+    Room { flow: Flow { columns: 2, gap: 20.0, ..Flow::default() }, ..room(220.0, 3.0 * LINE + 5.0) }
 }
 
 /// The text of each line, where it begins and how far down it is, in lines.
@@ -366,7 +366,7 @@ fn a_point_finds_the_letter_in_its_column() {
 #[test]
 fn columns_stay_in_their_box() {
     for (columns, gap) in [(2, 1e12), (16, 1e12), (16, 0.0), (16, -5.0), (3, f64::INFINITY)] {
-        let room = Room { flow: Flow { columns, gap, from_right: false }, ..room(300.0, 50.0) };
+        let room = Room { flow: Flow { columns, gap, ..Flow::default() }, ..room(300.0, 50.0) };
         let all = [of(&"a b c ".repeat(40))];
         let laid = lay(&all, &room, &FontCache::new()).paragraphs.remove(0);
         assert!(laid.lines.iter().all(|line| line.ends().0 >= 0.0 && line.ends().0 < 300.0), "{columns} {gap}");
@@ -552,6 +552,71 @@ fn a_line_under_text_of_both_directions_has_no_gap() {
     let (p, fonts) = ([paragraph(vec![under])], FontCache::new());
     let laid = lay(&p, &room(400.0, 500.0), &fonts);
     assert_eq!(Letters::of(&laid, &fonts).lines.iter().map(|line| (line.x, line.w)).collect::<Vec<_>>(), [(0.0, 176.0)]);
+}
+
+// ─── Upright letters in lines that go down ─────────────────────────────────────
+
+/// The letters that stand upright in a text that goes down: the middle of each, how far along
+/// its line and how far down from the first line. And the words that turn with the line.
+fn upright(text: &str, room: &Room) -> (Vec<(String, f64, f64)>, Vec<String>) {
+    let (all, fonts) = ([of(text)], FontCache::new());
+    let letters = Letters::of(&lay(&all, room, &fonts), &fonts);
+    // Without a font a baseline is 0.2 of the size below the middle of the letters.
+    let half = |c: &str| if c.is_ascii() { EM / 4.0 } else { EM / 2.0 };
+    let stands = letters.upright.iter().map(|word| (word.text.clone(), px(word.baseline - 0.2 * EM), px(-word.x - half(&word.text))));
+    (stands.collect(), letters.words.iter().map(|word| word.text.clone()).collect())
+}
+
+fn down(upright: Upright, is_upwards: bool) -> Room {
+    Room { flow: Flow { upright, is_upwards, ..Flow::default() }, ..room(80.0, 200.0) }
+}
+
+/// §20.1.10.83, `eaVert`: East Asian letters stand upright, and other ones turn. UAX #50: so do
+/// brackets.
+#[test]
+fn east_asian_letters_stand_upright() {
+    let (stands, turns) = upright("文字ab", &down(Upright::EastAsian, false));
+    assert_eq!(stands, [("文".into(), 16.0, LINE / 2.0), ("字".into(), 48.0, LINE / 2.0)]);
+    assert_eq!(turns, ["ab"]);
+    let (stands, turns) = upright("「文」ー", &down(Upright::EastAsian, false));
+    assert_eq!((stands.len(), turns.concat()), (1, "「」ー".to_string()));
+    // A full stop goes to the top right of its square.
+    let (stop, _) = upright("。", &down(Upright::EastAsian, false));
+    assert_eq!((stop[0].1, stop[0].2), (px(16.0 - 0.6 * EM), px(LINE / 2.0 - 0.6 * EM)));
+    // Across its box nothing turns.
+    assert!(upright("文字ab", &down(Upright::None, false)).0.is_empty());
+}
+
+/// `wordArtVert`: "one letter on top of another", in lines that go from left to right.
+#[test]
+fn stacked_letters_stand_below_each_other() {
+    let step = LINE;
+    // Two letters have room in a line. The first line is at the foot of the box on its end.
+    let (stands, turns) = upright("abc", &down(Upright::All, true));
+    assert_eq!(stands, [("a".into(), px(step / 2.0), px(200.0 - LINE / 2.0)), ("b".into(), px(step * 1.5), px(200.0 - LINE / 2.0)), ("c".into(), px(step / 2.0), px(200.0 - 1.5 * LINE))]);
+    assert!(turns.is_empty());
+    let (stands, _) = upright("abc", &down(Upright::All, false));
+    assert_eq!((stands[0].2, stands[2].2), (px(LINE / 2.0), px(1.5 * LINE)));
+    // A letter and its marks are one, and a click finds them.
+    let (all, fonts) = ([of("ae\u{301}")], FontCache::new());
+    let laid = lay(&all, &down(Upright::All, true), &fonts);
+    assert_eq!(laid.boxes(0, &(1..4), &fonts), [(LINE, 200.0 - LINE, LINE, LINE)]);
+    assert_eq!([(5.0, 190.0), (LINE + 5.0, 190.0), (76.0, 190.0)].map(|at| laid.byte_at(at, &fonts).1), [0, 1, 4]);
+    assert_eq!(laid.covered, (0.0, 200.0 - LINE, 2.0 * LINE, LINE));
+}
+
+/// They are painted turned back, and what is painted after them is not.
+#[test]
+fn upright_letters_are_turned_back() {
+    let (all, fonts, p) = ([of("文a")], FontCache::new(), RecordingPainter::new());
+    let laid = lay(&all, &down(Upright::EastAsian, false), &fonts);
+    Letters::of(&laid, &fonts).paint(&p, (100.0, 10.0)).unwrap();
+    let cmds = p.take();
+    let turned = cmds.iter().position(|cmd| matches!(cmd, DrawCmd::Rotate { .. })).expect("a turn");
+    assert!(matches!(cmds[turned - 1], DrawCmd::Save) && matches!(cmds.last(), Some(DrawCmd::Restore)));
+    let Some(DrawCmd::FillText { x, y, .. }) = cmds[turned..].iter().find(|cmd| matches!(cmd, DrawCmd::FillText { .. })) else { panic!("a letter") };
+    // Its middle is 16 px along the line and half a line down, from (100, 10).
+    assert_eq!((px(*y - 0.2 * EM), px(-*x - EM / 2.0)), (116.0, px(10.0 + LINE / 2.0)));
 }
 
 // ─── Letters ───────────────────────────────────────────────────────────────────

@@ -481,7 +481,8 @@ are held stable regardless.
   fills one after the other. Hebrew and Arabic text runs from right to left, on its own and
   between English words. A paragraph that is set so begins at the right, with its bullet,
   its indents and its tabs. A click, a selection and a search find the letters where they
-  stand, and a copy has them in the order in which they are read.
+  stand, and a copy has them in the order in which they are read. In vertical text the
+  East Asian letters stand upright, and in stacked text all letters stand below each other.
 - Presentations: bullets have their own sign, size and colour, and stand at their distance
   from the text. Signs of Wingdings and Symbol show as those signs, in the text too. The
   numbers of a list go on after a blank paragraph and begin again where a new list does.

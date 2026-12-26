@@ -244,6 +244,25 @@ fn vertical_text_keeps_the_insets_of_its_shape() {
     assert_eq!(one(&text("eaVert")), down);
 }
 
+/// `wordArtVert` (§20.1.10.83): letters below each other, in lines that go from left to right,
+/// and `wordArtVertRtl`: from right to left. The East Asian letters of `eaVert` stand as well.
+#[test]
+fn letters_of_vertical_text_stand_upright() {
+    let text = |vert: &str, lines: &[&str]| seen(&holds(&text_body(&format!(r#"vert="{vert}" lIns="0" tIns="0" rIns="0" bIns="0""#), "", &paragraphs(lines))));
+    for (vert, is_right) in [("wordArtVert", false), ("wordArtVertRtl", true)] {
+        let seen = text(vert, &["nun", "u"]);
+        assert_eq!(seen.iter().map(|letter| &letter.text[..]).collect::<String>(), "nunu");
+        assert!(seen.iter().all(|letter| letter.way == (1, 0)), "{seen:?}");
+        let [a, b, c, next] = [0, 1, 2, 3].map(|n| seen[n].at);
+        assert!(near(a.0, b.0) && near(b.0, c.0) && near(b.1 - a.1, c.1 - b.1) && b.1 > a.1 + 10.0, "{seen:?}");
+        assert!(near(next.1, a.1) && (next.0 < a.0) == is_right, "{seen:?}");
+        let side = if is_right { CORNER.0 + BOX.0 } else { CORNER.0 };
+        assert!((a.0 - side).abs() < 25.0 && a.1 > CORNER.1 && a.1 < CORNER.1 + 20.0, "{seen:?}");
+    }
+    let ways = |vert: &str| text(vert, &["\u{6587}a"]).iter().map(|letter| letter.way).collect::<Vec<_>>();
+    assert_eq!([ways("eaVert"), ways("mongolianVert")], [[(0, 1), (1, 0)], [(0, 1), (1, 0)]]);
+}
+
 /// A turned shape turns its text, but not one that is upright: that begins at the corner
 /// of the box that one sees.
 #[test]

@@ -328,10 +328,8 @@ pub(crate) fn text_insets(body: &CTTextBodyProperties) -> Insets {
 pub(crate) type Quarter = (i64, fn(Insets) -> Insets);
 
 /// How a text that does not run across its box stands in it (`bodyPr@vert`, §20.1.10.83).
-/// `None` for one that runs across.
-///
-/// Declared: East Asian, Mongolian and stacked vertical text, whose letters stand upright, is
-/// as `vert`.
+/// `None` for one that runs across. East Asian, Mongolian and stacked vertical text turns as
+/// `vert` does, and its [`Flow`] says which of its letters stand upright.
 pub(crate) fn text_quarter(body: &CTTextBodyProperties) -> Option<Quarter> {
     match body.vert? {
         STTextVerticalType::Horz => None,
@@ -365,11 +363,39 @@ pub(crate) struct Flow {
     pub columns: usize,
     pub gap: f64,
     pub from_right: bool,
+    /// Which letters stand upright in a text that goes down its box (`@vert`, §20.1.10.83).
+    pub upright: Upright,
+    /// Whether each line is above the one before it. In a box on its end it is at the right then.
+    pub is_upwards: bool,
 }
 
 impl Default for Flow {
     fn default() -> Self {
-        Flow { columns: 1, gap: 0.0, from_right: false }
+        Flow { columns: 1, gap: 0.0, from_right: false, upright: Upright::None, is_upwards: false }
+    }
+}
+
+/// Which letters stand upright in a line that goes down.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Upright {
+    #[default]
+    None,
+    EastAsian,
+    /// All of them, one below the other.
+    All,
+}
+
+impl Upright {
+    /// Whether `c` does. East Asian signs that point along the line turn with it: brackets,
+    /// dashes, colons (UAX #50, the values R and Tr).
+    pub(crate) fn has(self, c: char) -> bool {
+        let turns = matches!(c, '\u{3008}'..='\u{3011}' | '\u{3014}'..='\u{301f}' | '\u{3030}' | '\u{30a0}' | '\u{30fc}' | '\u{fe59}'..='\u{fe5e}'
+            | '\u{ff08}' | '\u{ff09}' | '\u{ff0d}' | '\u{ff1a}'..='\u{ff1e}' | '\u{ff3b}' | '\u{ff3d}' | '\u{ff3f}' | '\u{ff5b}'..='\u{ffdf}' | '\u{ffe3}');
+        match self {
+            Upright::None => false,
+            Upright::EastAsian => font_slot_class(c) == FontSlot::EastAsia && !turns,
+            Upright::All => true,
+        }
     }
 }
 
@@ -380,6 +406,13 @@ impl Flow {
             columns: body.num_col.unwrap_or(1).clamp(1, 16) as usize,
             gap: body.spc_col.map_or(0.0, |gap| emu_to_px(gap.into())),
             from_right: body.rtl_col.unwrap_or(false),
+            upright: match body.vert {
+                Some(STTextVerticalType::EaVert | STTextVerticalType::MongolianVert) => Upright::EastAsian,
+                Some(STTextVerticalType::WordArtVert | STTextVerticalType::WordArtVertRtl) => Upright::All,
+                _ => Upright::None,
+            },
+            // "Lines" of Mongolian text are "displayed left to right", as stacked ones are.
+            is_upwards: matches!(body.vert, Some(STTextVerticalType::MongolianVert | STTextVerticalType::WordArtVert)),
         }
     }
 }
@@ -493,6 +526,8 @@ pub(crate) struct BodyRun {
     pub family: String,
     pub family_east_asia: String,
     pub family_complex: String,
+    /// The faces for the Hebrew and Arabic letters of it that `family_complex` does not have.
+    pub stand_ins: Vec<&'static str>,
     pub signs: Signs,
     pub capitals: Capitals,
     /// How much is between its letters (`rPr@spc`), px.
@@ -514,13 +549,14 @@ impl BodyRun {
             return (face.family().unwrap_or(&self.family), self.font_pt);
         }
         let is_small = self.capitals == Capitals::Small && c.is_lowercase();
-        (self.family_of(slot_of(c)), if is_small { self.font_pt * SMALL_CAPITAL } else { self.font_pt })
+        (self.family_of(c), if is_small { self.font_pt * SMALL_CAPITAL } else { self.font_pt })
     }
 
-    pub(crate) fn family_of(&self, slot: FontSlot) -> &str {
-        match slot {
+    /// The face for `c` as a letter of its script.
+    pub(crate) fn family_of(&self, c: char) -> &str {
+        match slot_of(c) {
             FontSlot::EastAsia => &self.family_east_asia,
-            FontSlot::ComplexScript => &self.family_complex,
+            FontSlot::ComplexScript => fonts::script_face(c).filter(|own| self.stand_ins.contains(own)).unwrap_or(&self.family_complex),
             FontSlot::Ascii | FontSlot::HighAnsi => &self.family,
         }
     }
@@ -775,8 +811,6 @@ fn scaled(own: f64, rules: &BodyRules) -> f64 {
 fn read_run<'a>(styles: &Styles<'a>, props: RunProps<'a>, text: &str, rules: &BodyRules, theme: &BodyTheme, fonts: &FontCache) -> BodyRun {
     let Faces { names, signs } = styles.faces(props, text, theme);
     let [family, family_east_asia, family_complex] = names.map(|name| fonts::resolve_font_with_fallbacks(&name, fonts));
-    // A face without Hebrew or Arabic letters gives way to one that Word documents have for them.
-    let family_complex = stand_in(text, &family_complex, fonts).map_or(family_complex, str::to_string);
     let click = props.and_then(|props| props.hlink_click.as_deref());
     let link_look = click.filter(|_| rules.shows_links);
     let named = |name| resolve_scheme_color(&name, theme);
@@ -795,6 +829,7 @@ fn read_run<'a>(styles: &Styles<'a>, props: RunProps<'a>, text: &str, rules: &Bo
         italic: styles.r(props, |r| r.i).unwrap_or(false),
         family,
         family_east_asia,
+        stand_ins: stand_ins(text, &family_complex, fonts),
         family_complex,
         signs,
         capitals: match styles.r(props, |r| r.cap) {
@@ -811,12 +846,17 @@ fn read_run<'a>(styles: &Styles<'a>, props: RunProps<'a>, text: &str, rules: &Bo
     }
 }
 
-/// The face that sets the Hebrew or Arabic letters of `text` in the place of `family`, if that
-/// has none and the other is there.
-fn stand_in(text: &str, family: &str, fonts: &FontCache) -> Option<&'static str> {
-    let (c, own) = text.chars().filter(|c| c.is_alphabetic()).find_map(|c| Some((c, fonts::script_face(c)?)))?;
-    let has_it = |face| fonts::FaceCache::new().has_glyph(face, c);
-    (fonts.has_family(own) && !fonts.resolve(family, 400, false).is_some_and(has_it)).then_some(own)
+/// The faces that set the Hebrew and the Arabic letters of `text` in the place of `family`, as in
+/// Word documents: where that has none of them and the other is there.
+fn stand_ins(text: &str, family: &str, fonts: &FontCache) -> Vec<&'static str> {
+    let mut first: Vec<(&str, char)> = Vec::new();
+    for (own, c) in text.chars().filter(|c| c.is_alphabetic()).filter_map(|c| Some((fonts::script_face(c)?, c))) {
+        if !first.iter().any(|(face, _)| *face == own) {
+            first.push((own, c));
+        }
+    }
+    let has = |c| fonts.resolve(family, 400, false).is_some_and(|face| fonts::FaceCache::new().has_glyph(face, c));
+    first.into_iter().filter(|&(own, c)| fonts.has_family(own) && !has(c)).map(|(own, _)| own).collect()
 }
 
 /// The alignment that `pPr@algn` says, left if it says none.

@@ -231,6 +231,10 @@ fn a_complex_script_has_a_face_of_its_own() {
     assert_eq!(face("Tinos", "one", &loaded), "Carlito");
     assert_eq!(face("Carlito", "אחת", &loaded), "Arimo", "Carlito has no Hebrew letters");
     assert_eq!(face("Carlito", "אחת", &loaded[..2]), "Carlito", "there is no other");
+    // One run can have letters of both scripts.
+    let both = [("Tinos", "Tinos"), ("Noto Sans Arabic", "NotoSansArabic")];
+    assert_eq!(face("Tinos", "سלام", &both), "Noto Sans Arabic");
+    assert_eq!(face("Tinos", "אס", &both), "Tinos");
 }
 
 /// §20.1.4.1.17: the style of a shape names a font and a colour for its text. They go over the
@@ -426,6 +430,20 @@ fn a_text_on_its_end_turns_in_its_box() {
     assert_eq!(place("horz"), [(pt(1.0), pt(2.0)), (960.0 - pt(3.0), 96.0 - pt(4.0))]);
     assert_eq!(place("vert"), [(960.0 - pt(3.0), pt(2.0)), (pt(1.0), 96.0 - pt(4.0))]);
     assert_eq!(place("vert270"), [(pt(1.0), 96.0 - pt(4.0)), (960.0 - pt(3.0), pt(2.0))]);
+}
+
+/// The letters of a vertical title stand below each other, and a click finds them there.
+#[test]
+fn an_east_asian_title_goes_down() {
+    let page = Texts { slide: &wide(r#"vert="eaVert""#, "", "", &paragraph("><a:buNone/>", &run(r#"sz="2400""#, "文字"))), ..Default::default() }.page();
+    let fonts = FontCache::new();
+    let boxes: Vec<_> = [part((0, 0), (0, 3)), part((0, 3), (0, 6))].iter().map(|letter| select::selection_rects(&page, letter, &fonts).remove(0)).collect();
+    let em = pt_to_px(24.0);
+    for (n, b) in boxes.iter().enumerate() {
+        assert!(close(b.y, n as f64 * em) && close(b.h, em) && close(b.x + b.w, 960.0) && close(b.w, 1.2 * em), "{n}: {} {} {} {}", b.x, b.y, b.w, b.h);
+        let hit = select::hit_test(&page, 0, b.x + 5.0, b.y + 5.0, None, &fonts).expect("a letter");
+        assert_eq!(hit.byte, 3 * n);
+    }
 }
 
 // ─── Bullets ────────────────────────────────────────────────────────────────

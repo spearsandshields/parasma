@@ -28,7 +28,7 @@ use wasm_bindgen::JsValue;
 use super::bidi;
 use super::fonts::{css_font, font_metrics, font_slot_class, text_has_complex, FaceCache, FontCache, FontMetrics, FontSlot, LoadedFont, DEFAULT_FONT_FAMILY};
 use super::paint::{GlyphFeatures, Kerning, Painter, SECOND_LINE_PX, STRIKE_RISE, UNDERLINE_DROP};
-use super::text_body::{slot_of, BodyParagraph, BodyRun, Flow, ParaAlign, TabStop, VAnchor, WrapMode, BREAK};
+use super::text_body::{BodyParagraph, BodyRun, Flow, ParaAlign, TabStop, Upright, VAnchor, WrapMode, BREAK};
 use super::transform::Xywh;
 use super::units::pt_to_px;
 
@@ -68,6 +68,7 @@ pub(crate) struct LaidParagraph<'p> {
     /// Where its bullet begins.
     bullet_x: f64,
     pub(crate) lines: Vec<LaidLine>,
+    upright: Upright,
 }
 
 pub(crate) struct LaidLine {
@@ -86,7 +87,6 @@ pub(crate) struct Piece {
     /// The place of its run in the paragraph.
     pub(crate) run: usize,
     pub(crate) bytes: Range<usize>,
-    slot: FontSlot,
     pub(crate) x0: f64,
     pub(crate) x1: f64,
     /// How wide it is without the blanks after its last letter, which hang over the end of a
@@ -102,8 +102,8 @@ pub(crate) struct Piece {
 
 impl Piece {
     /// The letters `bytes` of the run `run`, `wide` px wide, at the beginning of a line.
-    fn of(run: usize, bytes: Range<usize>, slot: FontSlot, wide: f64, solid: f64) -> Self {
-        Piece { run, bytes, slot, x0: 0.0, x1: wide, solid, level: None, apart: 0.0 }
+    fn of(run: usize, bytes: Range<usize>, wide: f64, solid: f64) -> Self {
+        Piece { run, bytes, x0: 0.0, x1: wide, solid, level: None, apart: 0.0 }
     }
 
     fn wide(&self) -> f64 {
@@ -158,7 +158,12 @@ impl LaidLine {
 struct Ruler<'f> {
     fonts: &'f FontCache,
     faces: FaceCache<'f>,
+    upright: Upright,
 }
+
+/// How long the place of a letter is that stands below another one, by its size. Guessed: as
+/// high as a line of a slide.
+const STACKED: f64 = 1.2;
 
 /// The letters of a piece as they are drawn, and where each typed one stands.
 struct Shown {
@@ -224,8 +229,8 @@ fn is_mark(c: char) -> bool {
 }
 
 impl<'f> Ruler<'f> {
-    fn new(fonts: &'f FontCache) -> Self {
-        Ruler { fonts, faces: FaceCache::new() }
+    fn new(fonts: &'f FontCache, upright: Upright) -> Self {
+        Ruler { fonts, faces: FaceCache::new(), upright }
     }
 
     fn face(&self, run: &BodyRun, family: &str) -> Option<&'f LoadedFont> {
@@ -233,10 +238,25 @@ impl<'f> Ruler<'f> {
         self.fonts.resolve(family, weight, run.italic).or_else(|| self.fonts.resolve(DEFAULT_FONT_FAMILY, 400, false))
     }
 
-    /// `text` as `run` shows it, all of it in the face of its first letter. A letter that the
-    /// face does not have is taken for as wide as those of most faces are: 1 em for an East
-    /// Asian one, else half of that.
+    /// `text` as `run` shows it, all of it in the face of its first letter, and how far along
+    /// the line each letter is.
     fn show(&self, run: &BodyRun, text: &str) -> Shown {
+        let mut shown = self.across(run, text);
+        if let (Upright::All, Some(first)) = (self.upright, text.chars().next()) {
+            let step = (pt_to_px(run.look(first).1) * STACKED + run.spacing).max(0.0);
+            let mut letters = letters(text).into_iter().map(|letter| letter.start).peekable();
+            let mut x = 0.0;
+            for stop in &mut shown.stops {
+                stop.2 = x;
+                x += if letters.next_if_eq(&stop.0).is_some() { step } else { 0.0 };
+            }
+        }
+        shown
+    }
+
+    /// The same in a line across. A letter that the face does not have is taken for as wide as
+    /// those of most faces are: 1 em for an East Asian one, else half of that.
+    fn across(&self, run: &BodyRun, text: &str) -> Shown {
         let mut shown = Shown { text: String::with_capacity(text.len()), stops: Vec::with_capacity(text.len() + 1) };
         for (at, c) in text.char_indices() {
             shown.stops.push((at, shown.text.len(), 0.0));
@@ -287,13 +307,13 @@ impl<'f> Ruler<'f> {
         shown
     }
 
-    /// How far the baseline of a letter of `run` is below the top of its line, and how high the
+    /// How far the baseline of the letter `c` of `run` is below the top of its line, and how high the
     /// line is before the paragraph changes it. A letter of a face for another script counts
     /// with that and with the Latin one. A sign of a symbol font counts as the letters of the
     /// run around it.
-    fn line_of(&self, run: &BodyRun, slot: FontSlot, em_line: Option<f64>) -> (f64, f64) {
+    fn line_of(&self, run: &BodyRun, c: char, em_line: Option<f64>) -> (f64, f64) {
         let of = |family: &str| self.face(run, family).map(|face| font_metrics(face, run.line_pt));
-        let own = run.family_of(slot);
+        let own = run.family_of(c);
         let (latin, other) = (of(&run.family), (*own != run.family).then(|| of(own)).flatten());
         let most = |get: fn(&FontMetrics) -> f64| latin.iter().chain(&other).map(get).reduce(f64::max);
         let em = pt_to_px(run.line_pt);
@@ -316,7 +336,7 @@ fn spacing_of(run: &BodyRun, text: &str) -> f64 {
 
 /// `text` lies in its box, `paragraphs` one below the other.
 pub(crate) fn lay<'p>(paragraphs: &'p [BodyParagraph], room: &Room, fonts: &FontCache) -> Laid<'p> {
-    let ruler = Ruler::new(fonts);
+    let ruler = Ruler::new(fonts, room.flow.upright);
     let (x, y, w, h) = room.frame;
     let columns = Columns::of(room);
     let one = columns.as_ref().map(|columns| Room { frame: (x, y, columns.wide, h), foot: f64::INFINITY, ..room.clone() });
@@ -351,9 +371,15 @@ pub(crate) fn lay<'p>(paragraphs: &'p [BodyParagraph], room: &Room, fonts: &Font
     let right = if room.is_centred { x + (w - near - far) / 2.0 } else { 0.0 };
     for paragraph in &mut laid {
         paragraph.bullet_x += right;
-        paragraph.lines.iter_mut().for_each(|line| line.move_by(right, down));
+        for line in &mut paragraph.lines {
+            // The first line of a text that goes upwards is as far from the foot of its box as
+            // it would be from the top.
+            let up = if room.flow.is_upwards { 2.0 * (y - line.top - down) + h - line.height } else { 0.0 };
+            line.move_by(right, down + up);
+        }
     }
-    Laid { paragraphs: laid, covered: (near + right, y + down, far - near, at - y) }
+    let top = if room.flow.is_upwards { 2.0 * y + h - at - down } else { y + down };
+    Laid { paragraphs: laid, covered: (near + right, top, far - near, at - y) }
 }
 
 /// The columns of a text that has more than one (`bodyPr@numCol`, `@spcCol` and `@rtlCol`,
@@ -459,7 +485,7 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
             None => (first, first, 0.0),
         };
         // The way from the bullet to the text, until the first line has its place.
-        let laid = LaidParagraph { of, bullet_x: begin - first, lines: Vec::new() };
+        let laid = LaidParagraph { of, bullet_x: begin - first, lines: Vec::new(), upright: ruler.upright };
         let levels = bidi::levels(text, of.is_rtl);
         Fill { of, text, room, ruler, wraps, has_space_before: false, at, full: 0.0, rest, pen: first, bullet, levels, pieces: Vec::new(), open: None, laid }
     }
@@ -488,7 +514,7 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
                     if c == '\t' {
                         self.put_tab(n, from, to < ink_end);
                     } else {
-                        self.add(Piece::of(n, from..to, FontSlot::Ascii, 0.0, 0.0));
+                        self.add(Piece::of(n, from..to, 0.0, 0.0));
                         self.end_line(true);
                         ink_end = last_letter(to);
                     }
@@ -501,7 +527,7 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
                     let turns = |at, other| self.levels.as_ref().is_some_and(|levels| levels[at] != levels[from] || is_blank(other) != is_blank(c));
                     let other = letters.find(|&(at, c)| from + at >= end || matches!(c, '\t' | BREAK) || run.look(c) != look || turns(from + at, c));
                     let to = other.map_or(end, |(at, _)| from + at);
-                    word.push(self.piece(n, from..to, slot_of(c)));
+                    word.push(self.piece(n, from..to));
                     if may_end.peek() == Some(&to) {
                         self.put(&mut word);
                     }
@@ -512,7 +538,7 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
                 }
             }
             if run.text.is_empty() && self.pieces.is_empty() && word.is_empty() {
-                self.add(Piece::of(n, from..from, FontSlot::Ascii, 0.0, 0.0));
+                self.add(Piece::of(n, from..from, 0.0, 0.0));
             }
         }
         self.put(&mut word);
@@ -523,12 +549,12 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
     }
 
     /// The letters `bytes` of the run `run`.
-    fn piece(&self, run: usize, bytes: Range<usize>, slot: FontSlot) -> Piece {
+    fn piece(&self, run: usize, bytes: Range<usize>) -> Piece {
         let text = &self.text[bytes.clone()];
         let shown = self.ruler.show(&self.of.runs[run], text);
         let solid = shown.x_at(text.trim_end_matches(is_blank).len());
         let level = self.levels.as_ref().map(|levels| levels[bytes.start]);
-        Piece { level, ..Piece::of(run, bytes, slot, shown.width(), solid) }
+        Piece { level, ..Piece::of(run, bytes, shown.width(), solid) }
     }
 
     /// Add `piece` at the end of the line.
@@ -584,7 +610,7 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
             }
             let to = letters.get(next).map_or(text.len(), |letter| letter.0);
             // By itself a part can have another width than in the word.
-            self.add(self.piece(piece.run, piece.bytes.start + from..piece.bytes.start + to, piece.slot));
+            self.add(self.piece(piece.run, piece.bytes.start + from..piece.bytes.start + to));
             if next < letters.len() {
                 self.end_line(false);
             }
@@ -617,13 +643,13 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
         if stop.align != TabAlign::L {
             self.open = Some((self.pieces.len(), stop));
         }
-        self.add(Piece::of(run, at..at + 1, FontSlot::Ascii, wide, wide));
+        self.add(Piece::of(run, at..at + 1, wide, wide));
     }
 
     /// Move what follows the last tab to its stop, if that is not a left one
     /// (§20.1.10.80). Up to here it stands right behind the tab, which is as wide as it has to
     /// be once all of its text is there. In a text from right to left, left and right are
-    /// guessed to change sides, as in Word.
+    /// guessed to change sides, as they do in Word documents.
     ///
     /// Guessed: text that has no room before the stop goes past it. Text that would end after
     /// the line ends with it.
@@ -710,9 +736,10 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
         let (mut ascent, mut full) = (0.0_f64, 0.0_f64);
         let mut before = None;
         for piece in pieces.iter().filter(|piece| !(has_letters && is_end(piece))) {
-            let kind = Some((piece.run, piece.slot));
+            let c = self.text[piece.bytes.clone()].chars().next().unwrap_or(' ');
+            let kind = Some((piece.run, self.of.runs[piece.run].family_of(c)));
             if kind != before {
-                let (a, h) = self.ruler.line_of(&self.of.runs[piece.run], piece.slot, self.room.em_line);
+                let (a, h) = self.ruler.line_of(&self.of.runs[piece.run], c, self.room.em_line);
                 (ascent, full, before) = (ascent.max(a), full.max(h), kind);
             }
         }
@@ -854,7 +881,7 @@ struct Stops<'l, 'f> {
 
 impl<'l, 'f> Stops<'l, 'f> {
     fn new(of: &'l LaidParagraph<'l>, fonts: &'f FontCache) -> Self {
-        Stops { of, text: of.of.text(), ruler: Ruler::new(fonts), last: None }
+        Stops { of, text: of.of.text(), ruler: Ruler::new(fonts, of.upright), last: None }
     }
 
     fn shown(&mut self, piece: &Piece) -> &Shown {
@@ -995,6 +1022,9 @@ pub(crate) fn paint_found(p: &dyn Painter, (x, y, w, h): Xywh, fill: &str, alpha
 #[derive(Debug, Default)]
 pub(crate) struct Letters {
     words: Vec<Word>,
+    /// The letters that stand upright in lines that go down, where they are once the whole text
+    /// is turned back by a quarter about its corner.
+    upright: Vec<Word>,
     lines: Vec<Line>,
 }
 
@@ -1032,19 +1062,20 @@ fn shared(text: &str, before: Option<&Rc<str>>) -> Rc<str> {
 
 impl Letters {
     pub(crate) fn of(laid: &Laid, fonts: &FontCache) -> Self {
-        let ruler = Ruler::new(fonts);
+        let mut ruler = Ruler::new(fonts, Upright::None);
         let mut letters = Letters::default();
-        for LaidParagraph { of, bullet_x, lines } in &laid.paragraphs {
+        for LaidParagraph { of, bullet_x, lines, upright } in &laid.paragraphs {
+            ruler.upright = *upright;
             if let (Some(bullet), Some(line)) = (&of.bullet, lines.first()) {
                 // The number 1. runs from the right in such a paragraph, and its full stop is at
                 // the left of it, as in Word.
-                let level = of.is_rtl.then_some(Way::Around);
+                let way = of.is_rtl.then_some(Way::Around);
                 let wide = if of.is_rtl { ruler.width(&bullet.run) } else { 0.0 };
                 let mut x = *bullet_x;
                 for text in pieces_of(&bullet.run) {
                     let own = ruler.show(&bullet.run, text).width();
                     let at = if of.is_rtl { 2.0 * *bullet_x + wide - x - own } else { x };
-                    letters.add(&bullet.run, text, (at, line.baseline), level, &ruler);
+                    letters.add(&bullet.run, text, (at, line), way, &ruler);
                     x += own;
                 }
             }
@@ -1053,7 +1084,7 @@ impl Letters {
                 for piece in &line.pieces {
                     let run = piece.run_in(of);
                     let way = piece.level.map(|_| if piece.is_rtl() { Way::Left } else { Way::Right });
-                    letters.add(&run, &text[piece.bytes.clone()], (piece.x0, line.baseline), way, &ruler);
+                    letters.add(&run, &text[piece.bytes.clone()], (piece.x0, line), way, &ruler);
                 }
                 let mut seen: Vec<&Piece> = line.pieces.iter().filter(|piece| of.runs[piece.run].has_lines()).collect();
                 seen.sort_by(|a, b| a.x0.total_cmp(&b.x0));
@@ -1063,14 +1094,40 @@ impl Letters {
         letters
     }
 
-    /// Add `text`, which `run` has in one face, from `x` on to the right. It runs that `way`, or
-    /// as the canvas has it.
-    fn add(&mut self, run: &BodyRun, text: &str, (x, baseline): (f64, f64), way: Option<Way>, ruler: &Ruler) {
+    /// Add `text`, which `run` has in one face, to `line`, from `x` on to the right. It runs that
+    /// `way`, or as the canvas has it.
+    fn add(&mut self, run: &BodyRun, text: &str, (x, line): (f64, &LaidLine), way: Option<Way>, ruler: &Ruler) {
         let Some(first) = text.chars().next().filter(|_| !text.trim().is_empty()) else { return };
         let (family, font_pt) = run.look(first);
         let font = shared(&css_font(run.italic, run.bold, font_pt, family), self.words.last().map(|word| &word.font));
         let color = shared(&run.color, self.words.last().map(|word| &word.color));
-        let baseline = baseline - run.rise;
+        let baseline = line.baseline - run.rise;
+        let shown = ruler.show(run, text);
+        if text.contains(|c| ruler.upright.has(c)) {
+            // How far down the baseline is in the middle of a line of these letters alone.
+            let (ascent, height) = ruler.line_of(run, first, Some(STACKED));
+            let (middle, down) = (line.top + line.height / 2.0 - run.rise, ascent - height / 2.0);
+            let close = if run.spacing == 0.0 { Cow::Borrowed(run) } else { Cow::Owned(BodyRun { spacing: 0.0, ..run.clone() }) };
+            for letter in letters(text) {
+                let (begin, end) = (shown.x_at(letter.start), shown.x_at(letter.end));
+                let (own, c) = (&text[letter.clone()], text[letter].chars().next().unwrap_or(' '));
+                let own = ruler.across(&close, own);
+                let (font, color) = (font.clone(), color.clone());
+                if own.text.trim().is_empty() {
+                    continue;
+                }
+                if !ruler.upright.has(c) {
+                    self.words.push(Word { font, color, x: x + begin, baseline, text: own.text });
+                    continue;
+                }
+                // A full stop and a comma stand at the foot of their square, on the left, and in
+                // a text that goes down at its head, on the right.
+                let aside = if matches!(c, '、' | '。' | '，' | '．') { pt_to_px(font_pt) * 0.6 } else { 0.0 };
+                let place = (x + (begin + end - run.spacing) / 2.0 + down - aside, -middle - own.width() / 2.0 + aside);
+                self.upright.push(Word { font, color, x: place.1, baseline: place.0, text: own.text });
+            }
+            return;
+        }
         let mut word = |x, text: &str| {
             let text = match way {
                 None => text.to_string(),
@@ -1079,7 +1136,6 @@ impl Letters {
             };
             self.words.push(Word { font: font.clone(), color: color.clone(), x, baseline, text });
         };
-        let shown = ruler.show(run, text);
         if spacing_of(run, text) == 0.0 {
             return word(x, &shown.text);
         }
@@ -1118,16 +1174,27 @@ impl Letters {
 
     /// Paint them, moved by (`left`, `top`).
     pub(crate) fn paint(&self, p: &dyn Painter, (left, top): (f64, f64)) -> Result<(), JsValue> {
-        let mut before: Option<&Word> = None;
-        for word in &self.words {
-            if before.is_none_or(|before| before.font != word.font) {
-                p.set_font(&word.font);
+        let words = |words: &[Word], (left, top): (f64, f64)| -> Result<(), JsValue> {
+            let mut before: Option<&Word> = None;
+            for word in words {
+                if before.is_none_or(|before| before.font != word.font) {
+                    p.set_font(&word.font);
+                }
+                if before.is_none_or(|before| before.color != word.color) {
+                    p.set_fill_style_str(&word.color);
+                }
+                p.fill_text(&word.text, left + word.x, top + word.baseline)?;
+                before = Some(word);
             }
-            if before.is_none_or(|before| before.color != word.color) {
-                p.set_fill_style_str(&word.color);
-            }
-            p.fill_text(&word.text, left + word.x, top + word.baseline)?;
-            before = Some(word);
+            Ok(())
+        };
+        words(&self.words, (left, top))?;
+        if !self.upright.is_empty() {
+            p.save();
+            p.rotate(-std::f64::consts::FRAC_PI_2)?;
+            let painted = words(&self.upright, (-top, left));
+            p.restore();
+            painted?;
         }
         for line in &self.lines {
             p.set_fill_style_str(&line.color);

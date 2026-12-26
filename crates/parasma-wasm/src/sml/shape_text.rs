@@ -233,7 +233,8 @@ impl ShapeText {
         let body = &*self.body.body_pr;
         let anchor = text_body::text_anchor(body.anchor);
         let is_centred = body.anchor_ctr.unwrap_or(false);
-        let ends = ends && at.cuts.1 && !is_centred && matches!(anchor, VAnchor::Top);
+        let flow = Flow::of(body);
+        let ends = ends && at.cuts.1 && !is_centred && !flow.is_upwards && matches!(anchor, VAnchor::Top);
         Room {
             frame: at.inner,
             anchor,
@@ -243,7 +244,7 @@ impl ShapeText {
             keeps_outer: body.spc_first_last_para.unwrap_or(false),
             keeps_top: false,
             foot: if ends { at.outer.1 + at.outer.3 } else { f64::INFINITY },
-            flow: Flow::of(body),
+            flow,
         }
     }
 }

@@ -16,7 +16,7 @@
 
 use std::rc::Rc;
 
-use ooxml_dml::types::{BlipFillProperties, CTShapeProperties, CTTextBodyProperties, STTextVerticalType};
+use ooxml_dml::types::{BlipFillProperties, CTShapeProperties, CTTextBodyProperties};
 
 use crate::engine::effect::OuterShadow;
 use crate::engine::fonts::FontCache;
@@ -405,10 +405,7 @@ fn build_shape(sp: &Sp, group: GroupTransform, slide: &Slide, size: (i64, i64), 
         }
         None => (frame, text_transform, paint.text.for_text(&transform, &text_transform, false)),
     };
-    // Declared: East Asian and stacked vertical text runs across its box, where its letters are
-    // upright as they should be, but in lines and not in columns.
-    let on_end = text_quarter(&body).filter(|_| matches!(body.vert, Some(STTextVerticalType::Vert | STTextVerticalType::Vert270)));
-    let (quarter, stood) = on_end.unwrap_or((0, |insets| insets));
+    let (quarter, stood) = text_quarter(&body).unwrap_or((0, |insets| insets));
     let (fx, fy, fw, fh) = frame;
     let (tx, ty, tw, th) = if quarter == 0 { frame } else { (fx + (fw - fh) / 2.0, fy + (fh - fw) / 2.0, fh, fw) };
     let insets = stood(text_insets(&body)).inside(stood(outline_insets), tw);
