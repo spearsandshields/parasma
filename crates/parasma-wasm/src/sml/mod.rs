@@ -155,8 +155,7 @@ pub(crate) struct SmlRenderer {
     chart_parts: Vec<(String, PartBytes)>,
     /// Per-sheet load warnings, for later surfacing via documentInfo.
     warnings: Vec<SheetWarning>,
-    /// The print-page box every sheet paginates into (one shared print page;
-    /// per-sheet page sizing is not implemented).
+    /// The room for cells on a page, the same for every worksheet ([`grid::PAPER`]).
     page_box: PageBox,
     /// Per-sheet closed-form geometry, measured in the fonts of the last layout.
     geoms: RefCell<HashMap<usize, Rc<GeomState>>>,
@@ -413,12 +412,6 @@ impl SmlRenderer {
         self.found.borrow_mut().clear();
     }
 
-    /// The print-page box (px). The Viewer mirrors this into its shared
-    /// `page_size` so `pageSize()` returns the SML print-page geometry.
-    pub(crate) fn page_box(&self) -> PageBox {
-        self.page_box
-    }
-
     /// Whether the sheet can be seen (§18.2.19 `@state`): it can where the workbook
     /// does not say.
     pub(crate) fn sheet_state(&self, sheet_idx: usize) -> SheetState {
@@ -527,7 +520,7 @@ impl SmlRenderer {
     }
 
     /// The page of its own that page `idx` of the document is laid out on. Only a chart
-    /// sheet has one, and the others share [`Self::page_box`]. Page 0 is that of the first
+    /// sheet has one, and the others share [`grid::PAPER`]. Page 0 is that of the first
     /// sheet before it is laid out, too.
     pub(crate) fn chart_page(&self, idx: usize) -> Option<ChartPage> {
         let plan = self.page_map.borrow().get(idx).map(|slot| slot.plan);

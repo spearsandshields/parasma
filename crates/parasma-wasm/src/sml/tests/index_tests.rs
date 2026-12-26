@@ -230,7 +230,7 @@ fn index_matches_renderer_on_wide_24_col_fixture() {
 #[test]
 fn index_matches_renderer_on_two_sheet_workbook_with_empty_sheet() {
     // Sheet "One" has data; sheet "Two" is EMPTY (self-closing sheetData) —
-    // the empty-sheet synthesis: the index's geom must reproduce the 25×10 default grid.
+    // the empty-sheet synthesis: the index's geom must reproduce the 25×9 default grid.
     let sheet1 = r#"<?xml version="1.0"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <dimension ref="A1:B2"/>

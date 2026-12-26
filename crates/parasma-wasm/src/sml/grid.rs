@@ -186,22 +186,26 @@ impl SheetPage {
     }
 }
 
-/// Print-page box the sheet paginates into (the shared print-page geometry the
-/// Viewer will reuse). Page-local origin is the top-left of the content area.
+/// What a page has room for between its margins: the header gutters and the cells
+/// beside and below them. Page-local origin is its top left corner.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PageBox {
     // `width` drives column-band tiling: the usable width per page is
     // `width - row_gutter`, and a sheet wider than that splits into bands emitted
-    // downThenOver (§18.3.1.63). `height` drives row pagination.
+    // downThenOver (§18.3.1.63). `height`, less the column gutter, drives row pagination.
     pub(crate) width: f64,
     pub(crate) height: f64,
 }
 
+/// The paper of a worksheet and each of its margins, px: US Letter with an inch.
+/// Declared: the paper, the margins and the scale that the sheet asks for (§18.3.1.62,
+/// §18.3.1.63) are not followed.
+pub(crate) const PAPER: (f64, f64) = (816.0, 1056.0);
+pub(crate) const MARGIN: f64 = 96.0;
+
 impl Default for PageBox {
-    /// US Letter at 96 DPI (816×1056 px) — the default WML page box; SML reuses
-    /// it as the print-page (per-sheet page sizing is not implemented).
     fn default() -> Self {
-        PageBox { width: 816.0, height: 1056.0 }
+        PageBox { width: PAPER.0 - 2.0 * MARGIN, height: PAPER.1 - 2.0 * MARGIN }
     }
 }
 
@@ -238,9 +242,7 @@ impl ColBand {
 /// single-oversized guard of [`split_rows`]: a column
 /// wider than the whole usable width still gets its own band rather than
 /// producing a zero-column band. `usable_w` is the page content width after the
-/// row gutter is reserved (gutters consume width); margins are an origin shift
-/// applied at paint time, so — exactly like the height path which uses the bare
-/// `PageBox.height` — they are NOT subtracted here. `col_px` is the §18.3.1.13
+/// row gutter is reserved (gutters consume width); a [`PageBox`] has no margins. `col_px` is the §18.3.1.13
 /// pixel width of a 1-based column ([`col_px`]), and `lefts` has the left edge of each
 /// on the sheet.
 fn split_col_bands(col_px: &dyn Fn(u32) -> f64, lefts: &[f64], (min_col, max_col): Stretch, titles: Option<Stretch>, usable_w: f64) -> Vec<ColBand> {
@@ -316,12 +318,12 @@ fn split_rows(heights: &RowHeights, (min_row, max_row): Stretch, titles: Option<
 type RowRange = (u32, u32, f64, f64);
 
 /// Synthesized used range for an EMPTY sheet: enough rows/columns to read
-/// as a blank spreadsheet grid while fitting one default print page (10 default
-/// 8-char columns ≈ 610px wide, 25 default 15pt rows ≈ 500px tall).
+/// as a blank spreadsheet grid while fitting one print page (9 default
+/// 8-char columns ≈ 550px wide, 25 default 15pt rows ≈ 500px tall).
 /// (`pub(crate)`: the Grid-v2 index synthesizes the SAME default range so its
 /// closed-form extent matches `paginate`'s synthesis exactly.)
 pub(crate) const EMPTY_SHEET_DEFAULT_ROWS: u32 = 25;
-pub(crate) const EMPTY_SHEET_DEFAULT_COLS: u32 = 10;
+pub(crate) const EMPTY_SHEET_DEFAULT_COLS: u32 = 9;
 
 /// Lay a sheet out into print pages.
 ///
@@ -600,6 +602,7 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
     // page-independent (the last row of all areas), so it is computed once here.
     let row_gutter_w = row_gutter_width_for_max_row(areas.iter().map(|area| area.max_row).max().unwrap_or(max_row));
     let usable_w = (page.width - row_gutter_w).max(1.0);
+    let usable_h = (page.height - COL_GUTTER_H).max(1.0);
     let last_col = areas.iter().map(|area| area.max_col).max().unwrap_or(max_col);
     let mut lefts = vec![0.0];
     lefts.extend((1..last_col).map(col_px).scan(0.0, |x, width| {
@@ -607,7 +610,7 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
         Some(*x)
     }));
     let title_cols = input.prints.cols.filter(|&(from, to)| (from..=to).map(col_px).sum::<f64>() < usable_w);
-    let title_rows = input.prints.rows.filter(|&(from, to)| heights.between(from, to + 1) < page.height);
+    let title_rows = input.prints.rows.filter(|&(from, to)| heights.between(from, to + 1) < usable_h);
 
     // The pages begin at A1, as in Excel, however far on the first cell is. Declared:
     // - What is empty before it is on paper as empty pages. Excel leaves some of them out.
@@ -626,7 +629,7 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
     for area in areas {
         let mut own = split_col_bands(col_px, &lefts, (area.min_col, area.max_col), title_cols, usable_w);
         // The row walk (§18.3.1.63): page row-ranges from heights alone.
-        let mut ranges = split_rows(heights, (area.min_row, area.max_row), title_rows, page.height);
+        let mut ranges = split_rows(heights, (area.min_row, area.max_row), title_rows, usable_h);
 
         if let Some((x, y)) = first {
             let across = own.iter().take(own.len() - 1).take_while(|band| band.x0 + band.content_w < x + 0.01).count();

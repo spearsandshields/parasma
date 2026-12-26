@@ -27,7 +27,7 @@ fn package(strings: &str, rows: &str) -> [(&'static str, String); 7] {
 
 fn open(parts: &[(&str, String)]) -> SmlRenderer {
     let parts: Vec<_> = parts.iter().map(|(name, xml)| (*name, xml.as_str())).collect();
-    SmlRenderer::from_xlsx(build_xlsx(&parts)).expect("from_xlsx")
+    super::roomy(SmlRenderer::from_xlsx(build_xlsx(&parts)).expect("from_xlsx"))
 }
 
 /// The texts of all cells, on the grid and on paper, where both have the same.

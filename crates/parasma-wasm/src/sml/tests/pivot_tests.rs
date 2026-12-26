@@ -516,8 +516,8 @@ fn a_pivot_table_that_begins_out_of_view_has_no_gridline_there() {
 /// the columns before it fill the others.
 #[test]
 fn a_page_that_begins_inside_a_pivot_table_has_no_gridline_there() {
-    let tall = (2..=4).map(|n| format!(r#"<row r="{n}" ht="255" customHeight="1"/>"#)).collect::<String>();
-    let r = plain(r#"<cols><col min="1" max="3" width="37" customWidth="1"/></cols>"#, &tall, "");
+    let tall = (2..=4).map(|n| format!(r#"<row r="{n}" ht="206" customHeight="1"/>"#)).collect::<String>();
+    let r = plain(r#"<cols><col min="1" max="3" width="28" customWidth="1"/></cols>"#, &tall, "");
     let fc = calibri_font_cache();
     let pages = r.paginate_all(&fc);
     let page = pages.iter().find(|page| (page.first_col, page.row_numbers[0]) == (4, 5)).expect("a page from D5 on");

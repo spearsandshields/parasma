@@ -2549,10 +2549,9 @@ impl Viewer {
         // (`chart::sml::{sheetIdx}::{relId}`) and cleared on every doc switch.
         self.chart_xml = RefCell::new(renderer.take_charts().into_iter().collect());
         // The SML print-page box → shared page_size. A chart sheet has its own (`chart_page`).
-        let pb = renderer.page_box();
         let mut geo = PageGeometry::us_letter();
-        geo.width_px = pb.width;
-        geo.height_px = pb.height;
+        (geo.width_px, geo.height_px) = sml::grid::PAPER;
+        (geo.margin_left_px, geo.margin_top_px) = (sml::grid::MARGIN, sml::grid::MARGIN);
         self.page_size = geo;
         self.loaded = LoadedDoc::Sml(renderer);
         Ok(())

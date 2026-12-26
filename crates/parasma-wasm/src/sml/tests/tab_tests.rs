@@ -38,7 +38,7 @@ pub(super) fn rels(all: &str) -> String {
 
 /// A workbook of its part `book`, its style sheet, the parts of its sheets and `others`.
 pub(super) fn open(book: &str, styles: &str, sheets: &[String], others: &[(&str, &str)]) -> SmlRenderer {
-    SmlRenderer::from_xlsx(package(book, styles, sheets, others)).expect("from_xlsx")
+    super::roomy(SmlRenderer::from_xlsx(package(book, styles, sheets, others)).expect("from_xlsx"))
 }
 
 /// The relationship of a workbook to those who wrote its threads.

@@ -241,7 +241,7 @@ mod tests {
     use super::*;
     use crate::sml::grid::{row_gutter_width_for_max_row, COL_GUTTER_H};
 
-    // A geom over a default 10-col × 25-row empty sheet (empty-sheet synthesis) built
+    // A geom over a default 9-col × 25-row empty sheet (empty-sheet synthesis) built
     // through the real index path, so the gutter width + rails match production.
     fn empty_geom() -> IndexGeom {
         let idx = crate::sml::index::SheetIndex::build(

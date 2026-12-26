@@ -93,7 +93,7 @@ pub(super) fn open(styles: &str, sheet: &str) -> SmlRenderer {
 pub(super) fn open_with(strings: &[&str], styles: &str, sheet: &str) -> SmlRenderer {
     let styles = format!(r#"<styleSheet xmlns="{NS}">{styles}</styleSheet>"#);
     let sheet = format!(r#"<worksheet xmlns="{NS}">{sheet}</worksheet>"#);
-    SmlRenderer::from_xlsx(build_xlsx(&[
+    super::roomy(SmlRenderer::from_xlsx(build_xlsx(&[
         ("[Content_Types].xml", CONTENT_TYPES),
         ("_rels/.rels", ROOT_RELS),
         ("xl/workbook.xml", WORKBOOK),
@@ -102,7 +102,7 @@ pub(super) fn open_with(strings: &[&str], styles: &str, sheet: &str) -> SmlRende
         ("xl/sharedStrings.xml", &sst(strings)),
         ("xl/worksheets/sheet1.xml", &sheet),
     ]))
-    .expect("from_xlsx")
+    .expect("from_xlsx"))
 }
 
 /// What the first sheet draws on the grid, and its first page on paper, and where the first cell

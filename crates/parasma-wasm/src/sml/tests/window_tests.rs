@@ -95,7 +95,7 @@ fn v2_window_reproduces_pinned_sparse_heights_geometry() {
 fn v2_window_matches_eager_continuous_on_drawing_and_d2_fixtures() {
     // No pinned constant for these two classes — assert window == eager
     // continuous DIRECTLY (picture extension + image boxes; empty-sheet
-    // 25×10 synthesis).
+    // 25×9 synthesis).
     let fc = calibri_font_cache();
 
     let bytes = drawing_tests::xlsx_with_drawing(drawing_tests::DRAWING_TWO_CELL);
@@ -112,13 +112,13 @@ fn v2_window_matches_eager_continuous_on_drawing_and_d2_fixtures() {
     let sheet2 =
         format!(r#"<?xml version="1.0"?><worksheet xmlns="{NS}"><sheetFormatPr defaultRowHeight="15"/><sheetData/></worksheet>"#);
     let r = renderer(build_xlsx_two_sheets(&sheet1, &sheet2, &sst(&["x"])));
-    // Sheet 2 (empty): full-range window over the synthesized 25×10 grid.
+    // Sheet 2 (empty): full-range window over the synthesized 25×9 grid.
     let gs = r.ensure_geom(1, &fc).expect("geom");
     let p = r
         .window_page(1, &fc, gs.geom.min_row, gs.geom.max_row, 0.0)
         .expect("window page");
     assert_eq!(p.row_rails.len(), 26, "25 default rows + bottom rail");
-    assert_eq!(p.col_rails.len(), 11, "10 default cols + right rail");
+    assert_eq!(p.col_rails.len(), 10, "9 default cols + right rail");
     assert!(p.cells.is_empty(), "the synthesized empty-sheet grid is empty");
 }
 
@@ -486,7 +486,7 @@ fn print_keeps_trailing_custom_height_rows() {
     let fc = calibri_font_cache();
     let r = renderer(xlsx_with(&sheet, &sst(&[])));
     let pages = r.paginate_all(&fc);
-    assert_eq!(*pages[0].row_numbers.last().unwrap(), 40, "the ht row prints");
+    assert_eq!(*pages.last().unwrap().row_numbers.last().unwrap(), 40, "the ht row prints");
 }
 
 // ─── lazy pagination ≡ the eager pagination (normal fixtures) ──────────────
@@ -520,7 +520,7 @@ fn lazy_pagination_matches_eager_on_normal_fixtures() {
             m.objects = r.drawings.get(&m.name).cloned().unwrap_or_default();
             // The model has no lines, so it is given the heights of fitted rows.
             m.heights = r.ensure_geom(i, &fc).expect("geom").geom.heights.clone();
-            eager.extend(grid::paginate(&m, r.page_box(), &()));
+            eager.extend(grid::paginate(&m, r.page_box, &()));
         }
 
         assert_eq!(lazy.len(), eager.len(), "{what}: lazy vs eager page count");

@@ -96,7 +96,7 @@ fn print_page_paint_stream_golden() {
     let r = SmlRenderer::from_xlsx(xlsx_with(ORACLE_SHEET_XML, &sst(&["Header", "Footer"])))
         .expect("from_xlsx");
     let model = r.materialize_model(0, &fc).expect("model");
-    let pages = grid::paginate(&model, grid::PageBox::default(), &());
+    let pages = grid::paginate(&model, super::ROOM, &());
     assert_eq!(pages.len(), 1, "the oracle fixture fits one print page");
     let rec = RecordingPainter::new();
     render::paint_sheet_page(

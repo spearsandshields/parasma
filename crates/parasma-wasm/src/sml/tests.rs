@@ -74,6 +74,15 @@ use ooxml_sml::workbook::Workbook;
 use super::fill::CellFill;
 use super::format::CellFormats;
 use super::grid::{self, chars_to_file_width, file_width_to_px, PageBox};
+
+/// Room for the sheets of the tests that are not about the paper.
+const ROOM: PageBox = PageBox { width: 816.0, height: 1056.0 };
+
+/// The workbook with pages that have it.
+fn roomy(mut r: SmlRenderer) -> SmlRenderer {
+    r.page_box = ROOM;
+    r
+}
 use super::model::{HAlign, SheetModel, ViewFlags};
 use super::SmlRenderer;
 use crate::engine::fonts::FontCache;
@@ -311,7 +320,7 @@ fn row_height_points_to_px_and_defaults() {
     assert_eq!(model.heights.default_px, 20.0);
     assert_eq!(model.rows[1].height_pt, Some(30.0));
 
-    let pages = grid::paginate(&model, PageBox::default(), &());
+    let pages = grid::paginate(&model, crate::sml::tests::ROOM, &());
     assert_eq!(pages.len(), 1);
     // pt→px: 15pt = 20px, 30pt = 40px (×4/3). Row rails: 0, 20, 60.
     let rails = &pages[0].row_rails;
@@ -331,7 +340,7 @@ fn explicit_col_width_geometry() {
   <sheetData><row r="1"><c r="A1" t="n"><v>1</v></c></row></sheetData>
 </worksheet>"#;
     let model = load_model(sheet, &[], &fc);
-    let pages = grid::paginate(&model, PageBox::default(), &());
+    let pages = grid::paginate(&model, crate::sml::tests::ROOM, &());
     assert_eq!(pages[0].col_rails, vec![0.0, 61.0]);
     assert_eq!(pages[0].cells[0].w, 61.0);
 }
@@ -353,7 +362,7 @@ fn sparse_rows_keep_used_range_rails() {
   </sheetData>
 </worksheet>"#;
     let model = load_model(sheet, &[], &fc);
-    let pages = grid::paginate(&model, PageBox::default(), &());
+    let pages = grid::paginate(&model, crate::sml::tests::ROOM, &());
     // 3 rows × 20px → rails 0,20,40,60. The middle (empty) row still occupies a
     // rail so the grid stays aligned.
     assert_eq!(pages[0].row_rails, vec![0.0, 20.0, 40.0, 60.0]);
@@ -375,7 +384,7 @@ fn pagination_splits_by_page_height() {
         "<?xml version=\"1.0\"?>\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><dimension ref=\"A1:A100\"/><sheetFormatPr defaultRowHeight=\"15\"/><sheetData>{rows}</sheetData></worksheet>"
     );
     let model = load_model(&sheet, &[], &fc);
-    let pages = grid::paginate(&model, PageBox::default(), &());
+    let pages = grid::paginate(&model, crate::sml::tests::ROOM, &());
     // 1056 / 20 = 52.8 → 52 rows per page → ceil(100/52) = 2 pages.
     assert_eq!(pages.len(), 2);
     assert_eq!(pages[0].row_rails.len(), 52 + 1);
@@ -420,7 +429,7 @@ fn oracle_model() -> SheetModel {
 #[test]
 fn oracle_geometry_hash_pinned() {
     let model = oracle_model();
-    let pages = grid::paginate(&model, PageBox::default(), &());
+    let pages = grid::paginate(&model, crate::sml::tests::ROOM, &());
     assert_eq!(pages.len(), 1, "oracle fits one page");
     let h = grid::geometry_hash(&pages);
     if std::env::var("SML_DUMP").is_ok() {
@@ -439,8 +448,8 @@ fn oracle_geometry_hash_pinned() {
 #[test]
 fn oracle_geometry_hash_deterministic() {
     // Same model, two independent paginations → identical hash.
-    let a = grid::geometry_hash(&grid::paginate(&oracle_model(), PageBox::default(), &()));
-    let b = grid::geometry_hash(&grid::paginate(&oracle_model(), PageBox::default(), &()));
+    let a = grid::geometry_hash(&grid::paginate(&oracle_model(), crate::sml::tests::ROOM, &()));
+    let b = grid::geometry_hash(&grid::paginate(&oracle_model(), crate::sml::tests::ROOM, &()));
     assert_eq!(a, b);
 }
 
@@ -462,7 +471,7 @@ fn gutter_labels_first_col_and_row_numbers_on_sparse_sheet() {
   </sheetData>
 </worksheet>"#;
     let model = load_model(sheet, &[], &fc);
-    let pages = grid::paginate(&model, PageBox::default(), &());
+    let pages = grid::paginate(&model, crate::sml::tests::ROOM, &());
     assert_eq!(pages.len(), 1);
     let p = &pages[0];
 
@@ -533,7 +542,7 @@ fn cell_at_round_trips_through_gutter_shifted_grid() {
   </sheetData>
 </worksheet>"#;
     let model = load_model(sheet, &[], &fc);
-    let pages = grid::paginate(&model, PageBox::default(), &());
+    let pages = grid::paginate(&model, crate::sml::tests::ROOM, &());
     let (row_gutter_w, col_gutter_h) = grid::gutter_dims(&pages[0]);
 
     // Center of B2 in page-local (grid) coordinates.
@@ -1700,7 +1709,7 @@ mod merge_tests {
         // A1:C1: B1/C1 are covered → dropped (they have no content anyway, but
         // the anchor A1 must expand to span all three columns).
         let m = merged_model();
-        let pages = grid::paginate(&m, PageBox::default(), &());
+        let pages = grid::paginate(&m, crate::sml::tests::ROOM, &());
         assert_eq!(pages.len(), 1);
         let p = &pages[0];
 
@@ -1723,7 +1732,7 @@ mod merge_tests {
         // A3:A4: anchor A3 spans rows 3+4; A4 (covered, empty) is dropped. The
         // anchor height = row3 + row4 heights (both default 15pt → 20px each).
         let m = merged_model();
-        let pages = grid::paginate(&m, PageBox::default(), &());
+        let pages = grid::paginate(&m, crate::sml::tests::ROOM, &());
         let p = &pages[0];
 
         // Row y-offsets: row1=22pt(29px... actually 22pt→29.33→pt_to_px). Compute
@@ -1780,7 +1789,7 @@ mod merge_tests {
 </worksheet>"#;
         let m = load_model(sheet, &[], &fc);
         assert_eq!(m.merges.iter().count(), 0);
-        let pages = grid::paginate(&m, PageBox::default(), &());
+        let pages = grid::paginate(&m, crate::sml::tests::ROOM, &());
         let b4 = pages[0].cells.iter().find(|c| c.text == "9").expect("B4");
         assert!(b4.merged.is_none());
     }
@@ -1838,11 +1847,11 @@ mod tiling_tests {
     fn wide_sheet_splits_into_column_bands() {
         let fc = calibri_font_cache();
         let model = twenty_four_col_model(&fc);
-        let pages = grid::paginate(&model, PageBox::default(), &());
+        let pages = grid::paginate(&model, crate::sml::tests::ROOM, &());
 
         // Every page fits within one band of the usable page width.
         let row_gutter = grid::row_gutter_width_for_max_row(3);
-        let usable = PageBox::default().width - row_gutter;
+        let usable = crate::sml::tests::ROOM.width - row_gutter;
         for (i, p) in pages.iter().enumerate() {
             assert!(
                 p.content_w <= usable + 0.01,
@@ -1878,7 +1887,7 @@ mod tiling_tests {
         // band, and band-local x rails restart at 0.
         let fc = calibri_font_cache();
         let model = twenty_four_col_model(&fc);
-        let pages = grid::paginate(&model, PageBox::default(), &());
+        let pages = grid::paginate(&model, crate::sml::tests::ROOM, &());
 
         for p in &pages {
             // Band-local rails always start at 0 (each band paints from its own
@@ -1914,7 +1923,7 @@ mod tiling_tests {
             body.push_str("</row>");
         }
         let model = wide_model("A1:X60", "", &body, &fc);
-        let pages = grid::paginate(&model, PageBox::default(), &());
+        let pages = grid::paginate(&model, crate::sml::tests::ROOM, &());
 
         assert_eq!(pages.len(), 4, "2 bands × 2 row-chunks = 4 pages");
 
@@ -1942,14 +1951,14 @@ mod tiling_tests {
         let pre = r#"<cols><col min="1" max="1" width="200" customWidth="1"/></cols>"#;
         let body = r#"<row r="1"><c r="A1" t="n"><v>1</v></c><c r="B1" t="n"><v>2</v></c><c r="C1" t="n"><v>3</v></c></row>"#;
         let model = wide_model("A1:C1", pre, body, &fc);
-        let pages = grid::paginate(&model, PageBox::default(), &());
+        let pages = grid::paginate(&model, crate::sml::tests::ROOM, &());
 
         // The oversized A is alone in band 1; B,C share band 2.
         assert_eq!(pages.len(), 2, "oversized column gets its own band");
         assert_eq!(pages[0].first_col, 1);
         assert_eq!(pages[0].col_rails.len() - 1, 1, "band 1 holds only column A");
         assert!(
-            pages[0].content_w > PageBox::default().width,
+            pages[0].content_w > crate::sml::tests::ROOM.width,
             "the oversized band exceeds the page width (not force-split mid-column)"
         );
         assert_eq!(pages[1].first_col, 2);
@@ -1980,7 +1989,7 @@ mod tiling_tests {
             "<?xml version=\"1.0\"?>\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><dimension ref=\"A1:X2\"/><sheetFormatPr defaultRowHeight=\"15\" baseColWidth=\"8\"/>{pre}<sheetData>{body}</sheetData><mergeCells count=\"1\"><mergeCell ref=\"A1:X1\"/></mergeCells></worksheet>"
         );
         let model = load_model(&sheet, &[], &fc);
-        let pages = grid::paginate(&model, PageBox::default(), &());
+        let pages = grid::paginate(&model, crate::sml::tests::ROOM, &());
         assert_eq!(pages.len(), 2, "2 bands");
 
         // Band 1: the A1 anchor is present, clamped to band 1's right edge.
@@ -2335,10 +2344,10 @@ mod color_ctx_tests {
 
         let blank = &pages[spans[1].first_page];
         assert!(blank.cells.is_empty(), "blank page has no cells");
-        // Synthesized default range: 25 rows × 10 cols → 26 row rails, 11 col
+        // Synthesized default range: 25 rows × 9 cols → 26 row rails, 10 col
         // rails, row numbers 1..=25, first col A.
         assert_eq!(blank.row_rails.len(), 26);
-        assert_eq!(blank.col_rails.len(), 11);
+        assert_eq!(blank.col_rails.len(), 10);
         assert_eq!(blank.row_numbers.first(), Some(&1));
         assert_eq!(blank.row_numbers.last(), Some(&25));
         assert_eq!(blank.first_col, 1);
@@ -3807,7 +3816,7 @@ mod search_tests {
         let bytes = xlsx_with(sheet, &sst(&["needle"]));
         let r = SmlRenderer::from_xlsx(bytes).expect("from_xlsx");
         let model = load_model(sheet, &["needle"], &fc);
-        let pages = grid::paginate(&model, PageBox::default(), &());
+        let pages = grid::paginate(&model, crate::sml::tests::ROOM, &());
         let hits = r.search_sheet(0, "needle", opts(), &fc);
         assert_eq!(hits.len(), 2, "both cells match");
         for h in &hits {
@@ -4076,7 +4085,7 @@ fn cell_at_reports_empty_cells_by_ref_not_null() {
   </sheetData>
 </worksheet>"#;
     let model = load_model(sheet, &[], &fc);
-    let pages = grid::paginate(&model, PageBox::default(), &());
+    let pages = grid::paginate(&model, crate::sml::tests::ROOM, &());
     let (row_gutter_w, col_gutter_h) = grid::gutter_dims(&pages[0]);
 
     // Locate B2's band center from the rails (no cell box exists for it).

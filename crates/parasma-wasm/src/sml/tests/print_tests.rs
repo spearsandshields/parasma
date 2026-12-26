@@ -205,3 +205,19 @@ fn many_areas_are_no_more_than_a_sheet() {
     assert_eq!(count("A:A", ""), 1_048_576u32.div_ceil(52), "the first has as many rows as there are");
     assert_eq!(count("XFD9", "$XFA:$XFB,$1:$40"), 1_600);
 }
+
+/// A page has its cells between the margins of the paper, and no cell is on none.
+#[test]
+fn all_cells_are_on_the_paper() {
+    let xml = format!(r#"<worksheet xmlns="{NS}"><sheetData>{}</sheetData></worksheet>"#, cells(1..=120, 20));
+    let book = format!(r#"<workbook xmlns="{NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>"#);
+    let r = SmlRenderer::from_xlsx(super::tab_tests::package(&book, STYLES, &[xml], &[])).expect("a workbook");
+    let pages = r.paginate_all(&calibri_font_cache());
+    for page in &pages {
+        let (beside, above) = grid::gutter_dims(page);
+        let (w, h) = page.size();
+        assert!(2.0 * grid::MARGIN + beside + w <= grid::PAPER.0, "{w} wide");
+        assert!(2.0 * grid::MARGIN + above + h <= grid::PAPER.1, "{h} high");
+    }
+    assert_eq!(pages.iter().map(|page| page.cells.len()).sum::<usize>(), 120 * 20);
+}

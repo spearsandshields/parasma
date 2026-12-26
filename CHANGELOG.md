@@ -334,6 +334,9 @@ are held stable regardless.
   repeats on every page are on every page. All of the sheet was there, and its headings
   on the first page only. An area that a formula works out, as with `OFFSET`, does not
   count. The Grid view shows the whole sheet, as before.
+- Spreadsheets: the Pages view keeps the cells within the margins of each page. A page was
+  filled as if it had none, so that its last rows and columns ran off the paper and were on
+  no page at all. A large sheet has more pages now.
 - Spreadsheets: pictures in the headers and footers of a sheet show in the Pages view, and
   so do watermarks, which are made of them. They lie below the cells. The first page and the
   even ones can have others. The texts of headers and footers do not show yet.
