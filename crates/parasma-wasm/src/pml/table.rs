@@ -362,6 +362,7 @@ impl Stands {
             keeps_outer: false,
             keeps_top: true,
             foot: f64::INFINITY,
+            flow: Default::default(),
         };
         (room, turn.matrix(frame))
     }

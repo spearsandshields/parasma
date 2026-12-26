@@ -326,6 +326,19 @@ fn a_text_without_width_in_its_outline_still_wraps() {
     }
 }
 
+/// A shape on a sheet has its columns as one on a slide has, and is not cut at its foot where
+/// the lines go on beside each other.
+#[test]
+fn a_text_stands_in_its_columns() {
+    let text = paragraphs(&["word"; 30]);
+    let seen = seen(&holds(&text_body(r#"numCol="2" spcCol="95250" vertOverflow="clip""#, "", &text)));
+    assert_eq!(seen.len(), 30);
+    let (first, last) = (&seen[0].at, &seen[29].at);
+    assert!(near(last.0 - first.0, (BOX.0 - 2.0 * INSETS.0 + 10.0) / 2.0), "{first:?} {last:?}");
+    assert!(seen.iter().all(|word| word.at.1 < CORNER.1 + BOX.1), "{last:?}");
+    assert!(seen.iter().any(|word| near(word.at.0, last.0) && near(word.at.1, first.1)), "{seen:?}");
+}
+
 /// `anchorCtr` centres the lines as one block, and `algn` each of them.
 #[test]
 fn a_block_of_lines_is_centred() {

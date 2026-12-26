@@ -19,7 +19,7 @@ use crate::engine::paint::Painter;
 use crate::engine::numfmt::MAX_CELL_CHARS;
 use crate::engine::raw_xml::{child, first_chars};
 use crate::engine::text_body::{
-    self, read_paragraphs, BodyParagraph, BodyRules, BodyTheme, TextStyleChain, ThemeFontScheme, VAnchor,
+    self, read_paragraphs, BodyParagraph, BodyRules, BodyTheme, Flow, TextStyleChain, ThemeFontScheme, VAnchor,
 };
 use crate::engine::text_lines::{lay, paint_found, Letters, Room};
 use crate::engine::transform::{Transform, Xywh};
@@ -243,6 +243,7 @@ impl ShapeText {
             keeps_outer: body.spc_first_last_para.unwrap_or(false),
             keeps_top: false,
             foot: if ends { at.outer.1 + at.outer.3 } else { f64::INFINITY },
+            flow: Flow::of(body),
         }
     }
 }

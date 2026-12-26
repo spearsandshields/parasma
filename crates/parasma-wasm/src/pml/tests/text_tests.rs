@@ -177,6 +177,21 @@ fn a_text_stands_as_its_layout_and_its_master_say() {
     assert!((shape.x + shape.w - x - w - emu_to_px(25_400)).abs() < 1e-9);
 }
 
+/// §21.1.2.1.1: columns can be in the layout, and the slide says how far apart they are.
+#[test]
+fn a_text_has_the_columns_of_its_layout() {
+    let layout = text(BODY, &box_at(0), r#"lIns="0" rIns="0" numCol="2""#, "", "<a:p/>");
+    let begins = |body: &str| {
+        let shape = Texts { layout: &layout, slide: &text(BODY, "", body, "", &HI.repeat(6)), ..Default::default() }.shape();
+        let laid = lay(&shape.paragraphs, &shape.room, &FontCache::new());
+        laid.paragraphs.iter().map(|p| p.lines[0].pieces[0].x0).collect::<Vec<_>>()
+    };
+    assert_eq!(begins("")[..], [0.0, 0.0, 0.0, 48.0, 48.0, 48.0]);
+    assert_eq!(begins(r#"spcCol="76200""#)[3], 52.0);
+    assert_eq!(begins(r#"rtlCol="1""#)[..4], [48.0, 48.0, 48.0, 0.0]);
+    assert_eq!(begins(r#"numCol="1""#)[3], 0.0);
+}
+
 /// §20.1.4.1.17: the style of a shape names a font and a colour for its text. They go over the
 /// style of the presentation and under its own list style.
 #[test]

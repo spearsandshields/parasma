@@ -27,7 +27,7 @@ use crate::engine::shape::{
     ShapeFill, ShapeOutline, ShapePaint,
 };
 use crate::engine::text_body::{
-    faces_of, read_paragraphs, resolve_scheme_color, text_anchor, text_insets, text_quarter, text_wrap, BodyParagraph, BodyTheme,
+    faces_of, read_paragraphs, resolve_scheme_color, text_anchor, text_insets, text_quarter, text_wrap, BodyParagraph, BodyTheme, Flow,
 };
 use crate::engine::text_lines::{lay, Room};
 use crate::engine::transform::{EmuBox, GroupTransform, Mat, Transform, Xywh};
@@ -428,6 +428,7 @@ fn build_shape(sp: &Sp, group: GroupTransform, slide: &Slide, size: (i64, i64), 
         keeps_outer: body.spc_first_last_para.unwrap_or(false),
         keeps_top: false,
         foot: f64::INFINITY,
+        flow: Flow::of(&body),
     };
     Some(SlideShape {
         x,

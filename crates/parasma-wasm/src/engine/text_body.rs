@@ -5,9 +5,9 @@
 //! The host brings what is its own: the styles that the text inherits, its box, and
 //! [`BodyRules`] for the rest.
 //!
-//! Deviations, declared: marked text (`a:highlight`), columns (`@numCol`), warped text
-//! (`a:prstTxWarp`), letters with an outline or without a plain fill, math (`a14:m`) and how
-//! letters of several sizes stand on a line (`@fontAlgn`) are not read.
+//! Deviations, declared: marked text (`a:highlight`), warped text (`a:prstTxWarp`), letters with
+//! an outline or without a plain fill, math (`a14:m`) and how letters of several sizes stand on
+//! a line (`@fontAlgn`) are not read.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -356,6 +356,32 @@ pub(crate) enum ParaAlign {
     Distribute,
     /// As [`Self::Justify`], but with wider gaps between all letters (`thaiDist`).
     DistributeLetters,
+}
+
+/// How the lines of a text lie in its box (`a:bodyPr`, §21.1.2.1.1): in how many columns, how
+/// far apart these are, px, and whether the first one is at the right.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Flow {
+    pub columns: usize,
+    pub gap: f64,
+    pub from_right: bool,
+}
+
+impl Default for Flow {
+    fn default() -> Self {
+        Flow { columns: 1, gap: 0.0, from_right: false }
+    }
+}
+
+impl Flow {
+    pub(crate) fn of(body: &CTTextBodyProperties) -> Self {
+        Flow {
+            // The most that there can be (`ST_TextColumnCount`, §20.1.10.65).
+            columns: body.num_col.unwrap_or(1).clamp(1, 16) as usize,
+            gap: body.spc_col.map_or(0.0, |gap| emu_to_px(gap.into())),
+            from_right: body.rtl_col.unwrap_or(false),
+        }
+    }
 }
 
 /// A tab stop (`a:tab`, §21.1.2.2.13): how far in it is, px, and what part of the text that

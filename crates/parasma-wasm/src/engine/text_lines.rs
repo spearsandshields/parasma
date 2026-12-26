@@ -27,7 +27,7 @@ use wasm_bindgen::JsValue;
 
 use super::fonts::{css_font, font_metrics, font_slot_class, text_has_complex, FaceCache, FontCache, FontMetrics, FontSlot, LoadedFont, DEFAULT_FONT_FAMILY};
 use super::paint::{GlyphFeatures, Kerning, Painter, SECOND_LINE_PX, STRIKE_RISE, UNDERLINE_DROP};
-use super::text_body::{slot_of, BodyParagraph, BodyRun, ParaAlign, TabStop, VAnchor, WrapMode, BREAK};
+use super::text_body::{slot_of, BodyParagraph, BodyRun, Flow, ParaAlign, TabStop, VAnchor, WrapMode, BREAK};
 use super::transform::Xywh;
 use super::units::pt_to_px;
 
@@ -49,8 +49,9 @@ pub(crate) struct Room {
     pub(crate) keeps_outer: bool,
     /// Whether a text that is too high begins at the top of the box, wherever it is held.
     pub(crate) keeps_top: bool,
-    /// Lines that begin below this are left out.
+    /// Lines that begin below this are left out, where the text has one column.
     pub(crate) foot: f64,
+    pub(crate) flow: Flow,
 }
 
 /// A text in lines.
@@ -74,6 +75,8 @@ pub(crate) struct LaidLine {
     pub(crate) baseline: f64,
     /// Its pieces from left to right, at least one. Each begins where the one before it ends.
     pub(crate) pieces: Vec<Piece>,
+    /// Where its column begins and ends. The only one has no sides.
+    column: (f64, f64),
 }
 
 /// Letters of one run in one face, or a tab, or the end of a line.
@@ -125,6 +128,12 @@ impl LaidLine {
 
     fn band(&self, (x0, x1): (f64, f64)) -> Xywh {
         (x0, self.top, x1 - x0, self.height)
+    }
+
+    fn move_by(&mut self, right: f64, down: f64) {
+        self.top += down;
+        self.baseline += down;
+        self.pieces.iter_mut().for_each(|piece| piece.move_by(right));
     }
 }
 
@@ -294,19 +303,25 @@ fn spacing_of(run: &BodyRun, text: &str) -> f64 {
 pub(crate) fn lay<'p>(paragraphs: &'p [BodyParagraph], room: &Room, fonts: &FontCache) -> Laid<'p> {
     let ruler = Ruler::new(fonts);
     let (x, y, w, h) = room.frame;
+    let columns = Columns::of(room);
+    let one = columns.as_ref().map(|columns| Room { frame: (x, y, columns.wide, h), foot: f64::INFINITY, ..room.clone() });
+    let one = one.as_ref().unwrap_or(room);
     let mut laid = Vec::with_capacity(paragraphs.len());
     let mut at = y;
     for (n, of) in paragraphs.iter().enumerate() {
-        if at >= room.foot {
+        if at >= one.foot {
             break;
         }
         let (is_first, is_last) = (n == 0, n + 1 == paragraphs.len());
         let text = of.text();
-        let mut fill = Fill::new(of, &text, room, &ruler, at);
+        let mut fill = Fill::new(of, &text, one, &ruler, at);
         fill.has_space_before = !is_first || room.keeps_outer;
         let (paragraph, foot, full) = fill.lines();
         laid.push(paragraph);
         at = foot + if is_last && !room.keeps_outer { 0.0 } else { of.after.of(full) };
+    }
+    if let Some(columns) = columns {
+        at = columns.fill(&mut laid, room, at);
     }
 
     let lines = || laid.iter().flat_map(|p| &p.lines);
@@ -321,13 +336,60 @@ pub(crate) fn lay<'p>(paragraphs: &'p [BodyParagraph], room: &Room, fonts: &Font
     let right = if room.is_centred { x + (w - near - far) / 2.0 } else { 0.0 };
     for paragraph in &mut laid {
         paragraph.bullet_x += right;
-        for line in &mut paragraph.lines {
-            line.top += down;
-            line.baseline += down;
-            line.pieces.iter_mut().for_each(|piece| piece.move_by(right));
-        }
+        paragraph.lines.iter_mut().for_each(|line| line.move_by(right, down));
     }
     Laid { paragraphs: laid, covered: (near + right, y + down, far - near, at - y) }
+}
+
+/// The columns of a text that has more than one (`bodyPr@numCol`, `@spcCol` and `@rtlCol`,
+/// §21.1.2.1.1): how wide each is, and how far one begins from the one before it.
+struct Columns {
+    count: usize,
+    wide: f64,
+    step: f64,
+}
+
+impl Columns {
+    /// Declared: a gap is at most as wide as a column would be without one, so that the columns
+    /// have some room and stay in their box.
+    fn of(room: &Room) -> Option<Self> {
+        let (_, _, w, _) = room.frame;
+        let count = room.flow.columns;
+        if count < 2 || w <= 0.0 || room.wrap != WrapMode::Square {
+            return None;
+        }
+        let step = (w + room.flow.gap.clamp(0.0, w / count as f64)) / count as f64;
+        Some(Columns { count, wide: w - step * (count - 1) as f64, step })
+    }
+
+    /// Put the lines of `laid`, which are all below each other down to `foot`, in these columns.
+    /// Gives how far down the longest of them goes.
+    ///
+    /// The standard has a column take what "will fill" it, and the next what is left. Guessed:
+    /// it is full where a line would end below the box, and has one line at least. The last one
+    /// takes all that is left, and runs over. The space before a paragraph is left out where it
+    /// begins a column.
+    fn fill(&self, laid: &mut [LaidParagraph], room: &Room, foot: f64) -> f64 {
+        let (x, y, _, h) = room.frame;
+        let (mut n, mut up, mut deepest) = (0, 0.0, y);
+        let mut is_empty = true;
+        for paragraph in laid {
+            for (i, line) in paragraph.lines.iter_mut().enumerate() {
+                if !is_empty && n + 1 < self.count && line.top + line.height - up > y + h + SLACK {
+                    (n, up) = (n + 1, line.top - y);
+                }
+                is_empty = false;
+                let right = self.step * if room.flow.from_right { self.count - 1 - n } else { n } as f64;
+                line.move_by(right, -up);
+                line.column = (x + right, x + right + self.wide);
+                deepest = deepest.max(line.top + line.height);
+                if i == 0 {
+                    paragraph.bullet_x += right;
+                }
+            }
+        }
+        deepest.max(foot - up)
+    }
 }
 
 /// Fills the lines of a paragraph, from its first word to its last.
@@ -620,7 +682,7 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
         // measured in PowerPoint below 100 %. Guessed above it, and for an exact height.
         let height = self.of.line.of(full);
         let ascent = if full > 0.0 { ascent * height / full } else { 0.0 };
-        self.laid.lines.push(LaidLine { top: self.at, height, baseline: self.at + ascent, pieces });
+        self.laid.lines.push(LaidLine { top: self.at, height, baseline: self.at + ascent, pieces, column: (f64::NEG_INFINITY, f64::INFINITY) });
         self.at += height;
         self.full = full;
         self.pen = self.rest;
@@ -761,9 +823,10 @@ impl<'l, 'f> Stops<'l, 'f> {
 
 impl Laid<'_> {
     /// The paragraph and the byte in it of the letter that begins nearest to a point: in the
-    /// line that is there, or in the nearest one above or below.
+    /// line that is there, or in the nearest one above or below, in the nearest column.
     pub(crate) fn byte_at(&self, (x, y): (f64, f64), fonts: &FontCache) -> (usize, usize) {
-        let away = |line: &LaidLine| (line.top - y).max(y - (line.top + line.height)).max(0.0);
+        let past = |at: f64, (from, to): (f64, f64)| (from - at).max(at - to).max(0.0);
+        let away = |line: &LaidLine| (past(x, line.column), past(y, (line.top, line.top + line.height)));
         let lines = self.paragraphs.iter().enumerate().flat_map(|(n, p)| p.lines.iter().map(move |line| (n, line)));
         // The line that begins where the one above ends has the point between them.
         let Some((n, line)) = lines.reduce(|a, b| if away(b.1) <= away(a.1) { b } else { a }) else { return (0, 0) };

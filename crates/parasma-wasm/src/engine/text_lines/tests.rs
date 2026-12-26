@@ -43,6 +43,7 @@ fn room(w: f64, h: f64) -> Room {
         keeps_outer: false,
         keeps_top: false,
         foot: f64::INFINITY,
+        flow: Flow::default(),
     }
 }
 
@@ -294,6 +295,82 @@ fn the_parts_of_a_broken_word_stay_in_their_box() {
     assert!(lines.len() > 5 && lines.iter().all(|line| line.ends().1 <= 150.0 + SLACK && line.ends().1 > 100.0));
     assert!(lines.windows(2).all(|two| two[0].bytes().end == two[1].bytes().start), "all letters are there");
     assert_eq!(laid.byte_at((-5.0, lines[2].top + 1.0), &fonts).1, lines[2].bytes().start);
+}
+
+// ─── Columns ───────────────────────────────────────────────────────────────────
+
+/// Two columns of 100 px and 20 px between them, which have room for three lines each.
+fn two_columns() -> Room {
+    Room { flow: Flow { columns: 2, gap: 20.0, from_right: false }, ..room(220.0, 3.0 * LINE + 5.0) }
+}
+
+/// The text of each line, where it begins and how far down it is, in lines.
+fn places(paragraphs: &[BodyParagraph], room: &Room) -> Vec<(String, f64, f64)> {
+    let tops = heights(paragraphs, room).into_iter().map(|line| px(line.0 / LINE));
+    lines(paragraphs, room).into_iter().zip(tops).map(|((text, x), top)| (text, px(x), top)).collect()
+}
+
+/// §21.1.2.1.1: the lines fill the first column and go on in the next one.
+#[test]
+fn a_text_fills_its_columns_one_after_the_other() {
+    let at = |text: &str, x, top| (text.to_string(), x, top);
+    let text = [of("aaaaaa bbbbbb cccccc dddddd eeeeee")];
+    let all = [at("aaaaaa ", 0.0, 0.0), at("bbbbbb ", 0.0, 1.0), at("cccccc ", 0.0, 2.0), at("dddddd ", 120.0, 0.0), at("eeeeee", 120.0, 1.0)];
+    assert_eq!(places(&text, &two_columns()), all);
+    // The last one takes the rest.
+    let more = places(&[of(&"aaaaaa ".repeat(9))], &two_columns());
+    assert_eq!((more[2].clone(), more[8].clone()), (at("aaaaaa ", 0.0, 2.0), at("aaaaaa ", 120.0, 5.0)));
+    // From right to left.
+    let turned = Room { flow: Flow { from_right: true, ..two_columns().flow }, ..two_columns() };
+    assert_eq!(places(&text, &turned).iter().map(|line| line.1).collect::<Vec<_>>(), [120.0, 120.0, 120.0, 0.0, 0.0]);
+    // Lines that do not wrap have one column.
+    let one = Room { wrap: WrapMode::None, ..two_columns() };
+    assert_eq!(places(&text, &one).len(), 1);
+}
+
+#[test]
+fn columns_are_held_where_the_longest_of_them_is() {
+    let text = [of("aaaaaa bbbbbb cccccc dddddd")];
+    let tops = |anchor| heights(&text, &Room { anchor, ..two_columns() }).iter().map(|line| line.0).collect::<Vec<_>>();
+    assert_eq!(tops(VAnchor::Bottom), [5.0, px(5.0 + LINE), px(5.0 + 2.0 * LINE), 5.0]);
+    // What they cover is the room of both.
+    let fonts = FontCache::new();
+    let (x, y, w, h) = lay(&text, &two_columns(), &fonts).covered;
+    assert_eq!((x, y, w, px(h)), (0.0, 0.0, 216.0, px(3.0 * LINE)));
+}
+
+/// The space before a paragraph is not at the head of a column, and its bullet goes with it.
+#[test]
+fn a_paragraph_goes_on_in_the_next_column() {
+    let bullet = || Some(Box::new(Bullet { run: run("•"), level: 0, number: None }));
+    let item = |text: &str| BodyParagraph { bullet: bullet(), indent_rest_px: 20.0, before: Height::Px(LINE), ..of(text) };
+    let all = [item("aa"), item("bb"), item("cc")];
+    assert_eq!(places(&all, &two_columns()).iter().map(|line| (line.1, line.2)).collect::<Vec<_>>(), [(20.0, 0.0), (20.0, 2.0), (140.0, 0.0)]);
+    let fonts = FontCache::new();
+    let laid = lay(&all, &two_columns(), &fonts);
+    assert_eq!(drawn(&laid, &fonts).iter().map(|word| word.0).collect::<Vec<_>>(), [0.0, 20.0, 0.0, 20.0, 120.0, 140.0]);
+}
+
+/// A point is in the nearest column, also below its last line.
+#[test]
+fn a_point_finds_the_letter_in_its_column() {
+    let (text, fonts) = ([of("aaaaaa bbbbbb cccccc dddddd")], FontCache::new());
+    let laid = lay(&text, &two_columns(), &fonts);
+    let at = |x, line: f64| laid.byte_at((x, (line + 0.5) * LINE), &fonts).1;
+    assert_eq!([at(2.0, 1.0), at(122.0, 0.0), at(122.0, 2.0), at(107.0, 2.0), at(113.0, 0.0)], [7, 21, 21, 21, 21]);
+    assert_eq!(laid.boxes(0, &(14..23), &fonts).len(), 2);
+}
+
+/// Whatever a file says of its columns, each has room and lies in the box.
+#[test]
+fn columns_stay_in_their_box() {
+    for (columns, gap) in [(2, 1e12), (16, 1e12), (16, 0.0), (16, -5.0), (3, f64::INFINITY)] {
+        let room = Room { flow: Flow { columns, gap, from_right: false }, ..room(300.0, 50.0) };
+        let all = [of(&"a b c ".repeat(40))];
+        let laid = lay(&all, &room, &FontCache::new()).paragraphs.remove(0);
+        assert!(laid.lines.iter().all(|line| line.ends().0 >= 0.0 && line.ends().0 < 300.0), "{columns} {gap}");
+        assert_eq!(laid.lines.iter().map(|line| line.bytes().len()).sum::<usize>(), 240, "{columns} {gap}");
+    }
 }
 
 // ─── Lines from side to side ───────────────────────────────────────────────────
