@@ -544,6 +544,9 @@ struct RawGroup<'a> {
     /// Whether the series of points have lines, and smooth ones, if they say nothing.
     has_lines: bool,
     is_smooth: bool,
+    /// Whether its lines are those of a 3-D chart: ribbons, which have their colour in their fill
+    /// and in `a:ln` a line round them, as a rule none.
+    are_ribbons: bool,
     bubbles: Bubbles,
     drops: Option<&'a dml::ChartLines>,
     spans: Option<&'a dml::ChartLines>,
@@ -568,6 +571,7 @@ impl<'a> RawGroup<'a> {
             hole: 0.0,
             has_lines: true,
             is_smooth: false,
+            are_ribbons: false,
             bubbles: Bubbles { scale: 1.0, is_width: false, has_negative: false },
             drops: None,
             spans: None,
@@ -621,6 +625,7 @@ fn raw_groups(plot: &dml::PlotArea) -> Vec<RawGroup<'_>> {
     }));
     all.extend(plot.line3_d_chart.iter().map(|l| RawGroup {
         axes: &l.ax_id,
+        are_ribbons: true,
         grouping: grouping(Some(&l.grouping)),
         ..RawGroup::new(Line, raw_series!(l.ser, cat, value, marker, smooth), l.vary_colors.as_deref(), l.d_lbls.as_deref())
     }));
@@ -949,6 +954,8 @@ impl Series {
         };
         let line = match &look.fill {
             Some(ShapeFill::Solid(color)) => color.clone(),
+            // A line has one colour. Declared: that of the middle.
+            Some(ShapeFill::Gradient { stops, .. }) if group.are_ribbons => stops[stops.len() / 2].1.clone(),
             _ => own.clone(),
         };
         // §21.2.2.52: a point that says nothing of its fill has that of its series, or its own
@@ -984,7 +991,11 @@ impl Series {
             reading.fitted.set(reading.fitted.get() - count * cost);
             raw.trends[..count].iter().filter_map(|own| Trend::read(own, &name, &points, all, colors)).collect()
         };
-        let mut line = if has_lines { colors.stroke(raw.sp_pr, solid(line, 2.25)) } else { Rc::default() };
+        let mut line = match has_lines {
+            true if group.are_ribbons => Rc::new(Look { fill: None, line: Some(solid(line, 2.25)) }),
+            true => colors.stroke(raw.sp_pr, solid(line, 2.25)),
+            false => Rc::default(),
+        };
         if !group.has_lines && raw.sp_pr.is_none_or(|sp_pr| sp_pr.line.is_none()) {
             line = Rc::default();
         }

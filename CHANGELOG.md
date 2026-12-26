@@ -93,7 +93,8 @@ are held stable regardless.
   that takes its text from a cell does not show that text.
 - Charts: in a chart of horizontal bars the first series is the lowest bar of each category,
   as in Office. It was the highest. A legend beside such bars, or beside stacked columns or
-  areas, lists the series from the bottom up.
+  areas, lists the series from the bottom up. A 3-D line chart, which is drawn flat, has its
+  lines, which showed only where the file gives its ribbons an outline.
 - Documents, spreadsheets and presentations: a picture has the colours that its file gives
   it: greyscale, black and white, two tones, more or less brightness and contrast, or one
   colour of it transparent. It had its own colours. The tones can differ from those in

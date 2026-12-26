@@ -305,6 +305,22 @@ fn line_markers_and_smoothing() {
     assert!(moves >= 2, "two runs of line");
 }
 
+/// The lines of a 3-D chart are ribbons: Excel writes their colour as a fill, and `a:ln` without
+/// a fill for the line round them.
+#[test]
+fn the_ribbons_of_a_3d_line_chart_are_lines_in_their_fill() {
+    let line_color = |fill: &str| {
+        let look = format!("<c:spPr>{fill}<a:ln><a:noFill/></a:ln></c:spPr>");
+        let s = ser(0, 0, &look, "", &[(0, "1"), (1, "2")], 2);
+        let m = model(&chart_xml(&format!(r#"<c:line3DChart><c:grouping val="standard"/>{s}<c:axId val="1"/><c:axId val="2"/></c:line3DChart>{AXES}"#), ""));
+        group(&m).series[0].line.line.as_ref().map(|line| line.color.clone())
+    };
+    assert_eq!(line_color(r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#).as_deref(), Some("#ff0000"));
+    let stop = |at: u32, color: &str| format!(r#"<a:gs pos="{at}"><a:srgbClr val="{color}"/></a:gs>"#);
+    let shades = format!("<a:gradFill><a:gsLst>{}{}{}</a:gsLst></a:gradFill>", stop(0, "111111"), stop(50000, "00FF00"), stop(100_000, "333333"));
+    assert_eq!(line_color(&shades).as_deref(), Some("#00ff00"));
+}
+
 /// 3-D bar charts are drawn as flat bar charts.
 #[test]
 fn three_d_bars_draw_flat() {
