@@ -170,6 +170,12 @@ are held stable regardless.
   that claims to be larger than it is. A series now has at most 1,048,576
   points, one for each row of a sheet, and the series of a chart together four
   times that.
+- Documents: the text of a table cell that the file turns runs up or down the cell, as a
+  heading at the side of a table does. It was drawn across, over many short lines, and
+  made its row far too high. A row is as high as its other cells and its least height
+  make it, and higher where the turned text needs that. Such a text can be selected,
+  found and clicked where it stands, East Asian letters stay upright where the file says
+  so, and pictures stay upright.
 - Documents: a table with text around it stands where the file puts it, and the
   text goes around it, as in Word. It stood in the text like any other table,
   at the left. One without room on its page goes on over the next pages, and

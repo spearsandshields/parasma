@@ -17,6 +17,7 @@ use crate::wml::paragraph::{
     paragraph_gap_parts, space_below, ParagraphCache, ParagraphGap, ParagraphLayout,
 };
 use crate::wml::table::{CellBorderEdge, TableCache};
+use crate::wml::turned::LineTurn;
 
 /// One laid-out block of the body, of a story (`wml::story`) or of a table cell,
 /// in document order.
@@ -481,8 +482,8 @@ fn link_rects_in(lines: &[PagedLine], rows: &[PagedTableRow], out: &mut Vec<Link
             let mut x = seg.x_start;
             let mut run: Option<LinkRect> = None;
             for item in &seg.items {
-                let drawn = item.drawn_at(x, line.baseline_y);
-                let (ix, iy, w, h) = drawn.map_or((x, line.top(), item.width, line.line_height), |(frame, turn)| turn.bounds(frame));
+                let drawn = item.drawn_at(x, line.baseline_y).map(|(frame, turn)| line.stood(item, frame, turn));
+                let (ix, iy, w, h) = drawn.map_or_else(|| line.on_page((x, line.top(), item.width, line.line_height)), |(frame, turn)| turn.bounds(frame));
                 match (&item.link, run.as_mut()) {
                     (Some(t), Some(r)) if r.target == *t => {
                         let (right, bottom) = ((r.x + r.w).max(ix + w), (r.y + r.h).max(iy + h));
@@ -551,10 +552,13 @@ pub(crate) struct PagedLine {
     pub(crate) bar_tabs: Vec<f64>,
     pub(crate) is_first_line: bool,
     pub(crate) is_last_line: bool,
+    /// How it stands on the page. All the other fields tell of the line as it
+    /// is before it turns (`wml::turned`).
+    pub(crate) turn: LineTurn,
 }
 
 impl PagedLine {
-    /// The drawings set in the line, each with where it draws
+    /// The drawings set in the line, each with where it draws on the page
     /// ([`Item::drawn_at`]).
     pub(crate) fn drawings(&self) -> impl Iterator<Item = (&Item, Xywh, Transform)> {
         self.segments.iter().flat_map(|seg| {
@@ -564,7 +568,11 @@ impl PagedLine {
                 Some((item, at))
             })
         })
-        .filter_map(|(item, x)| item.drawn_at(x, self.baseline_y).map(|(frame, turn)| (item, frame, turn)))
+        .filter_map(|(item, x)| {
+            let (frame, turn) = item.drawn_at(x, self.baseline_y)?;
+            let (frame, turn) = self.stood(item, frame, turn);
+            Some((item, frame, turn))
+        })
     }
 
     /// Where the line starts, and with it what marks the line: a selection, a
@@ -597,33 +605,21 @@ impl PagedLine {
         self
     }
 
+    /// Move the line right by `dx` and down by `dy`.
+    pub(crate) fn shift(&mut self, dx: f64, dy: f64) {
+        self.segments.iter_mut().for_each(|segment| segment.x_start += dx);
+        self.bar_tabs.iter_mut().for_each(|x| *x += dx);
+        self.content_left += dx;
+        self.content_right += dx;
+        self.baseline_y += dy;
+    }
+
     /// This line moved right by `dx` and down by `dy`: a text box's line
     /// put on the page at the box's origin.
     pub(crate) fn offset(&self, dx: f64, dy: f64) -> PagedLine {
-        PagedLine {
-            para: self.para,
-            segments: self
-                .segments
-                .iter()
-                .map(|s| LineSegment {
-                    x_start: dx + s.x_start,
-                    ..s.clone()
-                })
-                .collect(),
-            baseline_y: dy + self.baseline_y,
-            ascent: self.ascent,
-            para_shading: self.para_shading.clone(),
-            line_height: self.line_height,
-            content_left: dx + self.content_left,
-            content_right: dx + self.content_right,
-            border_top: self.border_top.clone(),
-            border_bottom: self.border_bottom.clone(),
-            border_left: self.border_left.clone(),
-            border_right: self.border_right.clone(),
-            bar_tabs: self.bar_tabs.iter().map(|&x| dx + x).collect(),
-            is_first_line: self.is_first_line,
-            is_last_line: self.is_last_line,
-        }
+        let mut line = self.clone();
+        line.shift(dx, dy);
+        line
     }
 }
 
@@ -680,7 +676,7 @@ impl PagedLine {
         glyphs.begin_line(indent, tag);
         let PagedLine {
             segments, para, para_shading, border_top, border_bottom, border_left,
-            border_right, bar_tabs, is_first_line, is_last_line,
+            border_right, bar_tabs, is_first_line, is_last_line, turn,
             // ── owned by the LINE stream (`geometry_dump`) — see the doc above ──
             baseline_y: _, ascent: _, line_height: _, content_left: _, content_right: _,
         } = self;
@@ -700,6 +696,9 @@ impl PagedLine {
         }
         if !bar_tabs.is_empty() {
             let _ = write!(out, " bars{}", bar_tabs.len());
+        }
+        if *turn != LineTurn::default() {
+            let _ = write!(out, " {turn:?}");
         }
         out.push('\n');
         for (si, seg) in segments.iter().enumerate() {

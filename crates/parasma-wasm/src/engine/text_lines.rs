@@ -1149,9 +1149,7 @@ impl Letters {
                     self.words.push(Word { font, color, x: x + begin, baseline, text: own.text });
                     continue;
                 }
-                // A full stop and a comma stand at the foot of their square, on the left, and in
-                // a text that goes down at its head, on the right.
-                let aside = if matches!(c, '、' | '。' | '，' | '．') { pt_to_px(font_pt) * 0.6 } else { 0.0 };
+                let aside = pt_to_px(font_pt) * Upright::aside(c);
                 let place = (x + (begin + end - run.spacing) / 2.0 + down - aside, -middle - own.width() / 2.0 + aside);
                 self.upright.push(Word { font, color, x: place.1, baseline: place.0, text: own.text });
             }

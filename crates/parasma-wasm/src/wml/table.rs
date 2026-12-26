@@ -38,6 +38,7 @@ use crate::wml::paragraph::{
     paragraph_gap, paragraph_gap_parts, space_below, style_chain, ParaPlace, ParagraphLayout,
 };
 use crate::wml::render::layout_text_box;
+use crate::wml::turned::{Stand, TextFlow, TurnedText};
 use crate::wml::table_grid::{resolve_grid, tbl_width, CellSlot, RowShape, TableFit, TableGrid, TableHost, TblWidth, PX_PER_TWIP};
 
 // ─── Table layout cache ─────────────────────────────────────────────────────
@@ -98,7 +99,13 @@ pub(crate) struct TableCellCache {
     pub(crate) x_px: f64,
     pub(crate) width_px: f64,
     pub(crate) fill_color: Option<String>,
+    /// §17.4.83. `Top` for a text that lies on its side, which stands from the
+    /// top margin on, and has its own in [`TurnedText`].
     pub(crate) v_align: CellVAlign,
+    /// §17.4.72 textDirection, and what is set of a text that lies on its side
+    /// (`wml::turned`). Boxed: few cells have one.
+    pub(crate) flow: TextFlow,
+    pub(crate) turned: Option<Box<TurnedText>>,
     /// A cell merged into one above it holds no content. Its borders are its
     /// own, for its row's part of the merged cell; its fill and diagonals are
     /// those of the cell it is merged into.
@@ -337,14 +344,15 @@ impl TableCache {
                 merges.place(self, (row_idx, ci), rows.len(), y_top, &mut paged);
                 return paged;
             }
-            let content_top = y_top + above + cell.mar_top + cell.v_offset(height_px - above);
+            let inner_height = height_px - above;
+            let content_top = y_top + above + cell.mar_top + cell.v_offset(inner_height);
             if let (Some(sink), Some(fl)) = (floats.as_deref_mut(), &cell.float_layout) {
                 for d in &fl.draws {
                     let (dx, dy) = d.origin();
                     d.emit_at(cell_x + dx, content_top + dy, &mut sink.images, &mut sink.text_boxes);
                 }
             }
-            cell.placed(cell_x, content_top)
+            cell.placed(cell_x, content_top, inner_height)
         }).collect();
         rows.push(self.paged_row(row_idx, cells, y_top, height_px));
         let bottom = y_top + height_px;
@@ -500,24 +508,26 @@ impl TableRowCache {
 
 impl TableCellCache {
     /// The cell as it is drawn whole, with its left edge at `x` and its
-    /// content's top at `content_top`: its content as the pack around a float
+    /// content's top at `content_top`, in `inner_height` px between the borders
+    /// above and below it: its content as the pack around a float
     /// that WRAPS (§20.4.2.17) left it, else by the shared cell walk
     /// ([`flatten_cell`]).
-    pub(crate) fn placed(&self, x: f64, content_top: f64) -> PagedTableCell {
+    pub(crate) fn placed(&self, x: f64, content_top: f64, inner_height: f64) -> PagedTableCell {
         if let Some(wrapped) = self.wrapped() {
             let lines = wrapped.lines.iter().map(|l| l.offset(x, content_top)).collect();
             let nested = wrapped.nested.iter().map(|r| r.offset(x, content_top)).collect();
             return self.paged(x, lines, nested);
         }
         let content = flatten_cell(self, x);
+        let longer = content.longer_by(inner_height - self.mar_top);
         let lines = content.lines.into_iter().map(|proto| {
             let mut line = proto.line;
-            line.baseline_y += content_top;
+            line.baseline_y += content_top + proto.follows * longer;
             line
         }).collect();
         let nested = content.nested.into_iter().map(|n| {
             let mut row = n.row;
-            row.shift_down(content_top);
+            row.shift_down(content_top + n.follows * longer);
             row
         }).collect();
         self.paged(x, lines, nested)
@@ -573,6 +583,14 @@ impl TableCellCache {
         if let Some(w) = self.wrapped() {
             return w.content_height + v_margin_total;
         }
+        if let Some(text) = &self.turned {
+            return text.reach + v_margin_total;
+        }
+        self.text_height() + v_margin_total
+    }
+
+    /// How high the cell's text is as it is laid out: from its first line down.
+    pub(crate) fn text_height(&self) -> f64 {
         let mut total = 0.0_f64;
         let mut lowest = 0.0_f64;
         let mut prev_para: Option<&ParagraphLayout> = None;
@@ -600,7 +618,12 @@ impl TableCellCache {
         // makes the row ~15px taller. Dropping it (only summing gaps *between*
         // paragraphs) made every such row ~15px short and the whole table
         // visibly shorter than Word's.
-        (total + space_below(prev_para)).max(lowest) + v_margin_total
+        (total + space_below(prev_para)).max(lowest)
+    }
+
+    /// How wide it is between its side margins.
+    pub(crate) fn text_width(&self) -> f64 {
+        cell_text_width(self.width_px, self.mar_left, self.mar_right)
     }
 }
 
@@ -622,6 +645,9 @@ pub(crate) struct CellLineProto {
     /// What has to fit under that where the page ends there: the borders below
     /// the nested rows the line is in, less what `under` holds of them.
     closing: f64,
+    /// By how much it moves down in a cell that is one higher than its text is
+    /// laid out for ([`CellContent::length`]).
+    follows: f64,
     pub(crate) line: PagedLine,
 }
 
@@ -821,13 +847,15 @@ impl CutCell {
         (starts || y + CUT_EPS >= self.at.from) && (ends || y < part.next.from + CUT_EPS)
     }
 
-    /// What `part` draws, with its content's top at `content_top` on the page:
+    /// What `part` draws, with its content's top at `content_top` on the page and
+    /// the cell's foot at `foot`, its bottom margin with it:
     /// its lines, and the rows of the tables nested in it. Each of those has a
     /// border above and below it on every page, the outer rows' outside the
     /// inner ones'. A merged cell of them is one box on each page, from the
     /// first of its rows there.
-    fn drawn(&self, part: &CellPart, content_top: f64) -> (Vec<PagedLine>, Vec<PagedTableRow>) {
+    fn drawn(&self, part: &CellPart, content_top: f64, foot: f64) -> (Vec<PagedLine>, Vec<PagedTableRow>) {
         let reopening = self.reopening();
+        let longer = self.content.longer_by(foot - content_top);
         let on_page = |y: f64| content_top + reopening + (y - self.at.from);
         let mut boxes: Vec<(f64, f64)> = Vec::new();
         let nested = if part.next.lines == self.at.lines { Vec::new() } else {
@@ -837,7 +865,7 @@ impl CutCell {
                 let opens = self.at.from - reopening + n.around.above + n.own.above / 2.0;
                 let closes = part.bottom + part.closing - n.around.below - n.own.below / 2.0;
                 let (top, bottom) = (n.row.y_top.max(opens), (n.row.y_top + n.row.height_px).min(closes));
-                let mut row = PagedTableRow::new(n.row.cells.clone(), on_page(top), bottom - top);
+                let mut row = PagedTableRow::new(n.row.cells.clone(), on_page(top) + n.follows * longer, bottom - top);
                 for m in &n.merged {
                     let cell = &mut row.cells[m.cell];
                     cell.v_merged_away = boxes.contains(&(cell.x, m.top));
@@ -849,7 +877,7 @@ impl CutCell {
         };
         let lines = self.lines_to(part.next.lines).map(|proto| {
             let mut line = proto.line.clone();
-            line.baseline_y = on_page(line.baseline_y);
+            line.baseline_y = on_page(line.baseline_y) + proto.follows * longer;
             line
         }).collect();
         (lines, nested)
@@ -967,9 +995,9 @@ impl RowCut {
     }
 
     /// Cell `i` of `cells`, which stands in `cell`, as it is drawn in the
-    /// fragment with its left edge at `x`.
-    pub(crate) fn cell(&self, cells: &[CutCell], i: usize, cell: &TableCellCache, x: f64) -> PagedTableCell {
-        let (lines, nested) = cells[i].drawn(&self.parts[i], cells[i].content_top(self.content_top));
+    /// fragment with its left edge at `x`, where that ends at `bottom`.
+    pub(crate) fn cell(&self, cells: &[CutCell], i: usize, cell: &TableCellCache, x: f64, bottom: f64) -> PagedTableCell {
+        let (lines, nested) = cells[i].drawn(&self.parts[i], cells[i].content_top(self.content_top), bottom);
         let mut paged = cell.paged(x, lines, nested);
         paged.v_merged_away = cells[i].over.is_some();
         paged
@@ -1154,7 +1182,7 @@ impl OpenMerge {
         if cell.wrapped().is_some() {
             if starts {
                 let content_top = here.content_top + cell.v_offset(inner_height);
-                let placed = cell.placed(here.x, content_top);
+                let placed = cell.placed(here.x, content_top, inner_height);
                 (merged.lines, merged.nested) = (placed.lines, placed.nested);
                 merged.floats = draws.map(|d| (here.x, content_top, d)).collect();
                 self.at = CellAt { lines: merged.lines.len(), from: cell.needed_height() - cell.mar_top };
@@ -1167,7 +1195,7 @@ impl OpenMerge {
         let part = cut.part(end, room);
         let ends = ends || end == cut.by_bottom.len();
         let content_top = here.content_top + if starts && ends { cell.v_offset(inner_height) } else { 0.0 };
-        (merged.lines, merged.nested) = cut.drawn(&part, content_top);
+        (merged.lines, merged.nested) = cut.drawn(&part, content_top, bottom);
         if ends || end > self.at.lines {
             merged.floats = draws
                 .filter(|d| cut.holds(&part, starts, ends, d.origin().1))
@@ -1229,6 +1257,17 @@ pub(crate) struct CellContent {
     /// needs for its first row ([`TableRowCache::start_height`]). 0 in a cell
     /// with neither.
     start: f64,
+    /// How high the cell is that a text on its side is laid out for, from the
+    /// content's top to the cell's foot (`wml::turned`); `None` for any other.
+    length: Option<f64>,
+}
+
+impl CellContent {
+    /// How much higher than that a cell is with `height` px from its content's top
+    /// down.
+    fn longer_by(&self, height: f64) -> f64 {
+        self.length.map_or(0.0, |length| height - length)
+    }
 }
 
 /// A row of a table nested in a cell, as [`PagedTableCell::nested`] draws it.
@@ -1252,6 +1291,8 @@ pub(crate) struct NestedRow {
     start: f64,
     /// The row's cells that are in a vertical merge.
     merged: Vec<NestedMerge>,
+    /// As that of a line ([`CellLineProto::follows`]).
+    follows: f64,
 }
 
 /// The heights of the borders above and below rows, px.
@@ -1278,6 +1319,7 @@ struct NestedMerge {
 pub(crate) fn flatten_cell(cell: &TableCellCache, cell_x: f64) -> CellContent {
     let mut content = CellContent::default();
     content.start = push_cell(cell, cell_x, 0.0, &mut content);
+    content.length = cell.turned.as_ref().map(|text| text.length + cell.mar_bottom);
     content
 }
 
@@ -1285,6 +1327,65 @@ pub(crate) fn flatten_cell(cell: &TableCellCache, cell_x: f64) -> CellContent {
 /// at 0, or a cell nested in it at its place there. Returns how far down that
 /// content has to fit for the cell to start on a page ([`CellContent::start`]).
 fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellContent) -> f64 {
+    if let Some(text) = &cell.turned {
+        return push_turned(cell, text, cell_x, top, content);
+    }
+    let frame = TextFrame {
+        left: cell_x + cell.mar_left,
+        outer_right: cell_x + cell.width_px,
+        mar_right: cell.mar_right,
+        width: cell.text_width(),
+        mar_bottom: cell.mar_bottom,
+    };
+    let first_line = content.lines.len();
+    let start = push_blocks(&cell.blocks, cell.flow, &frame, top, content);
+    if cell.flow.turn.turns_letters_back {
+        content.lines[first_line..].iter_mut().for_each(|proto| proto.line.turn.turns_letters_back = true);
+    }
+    start
+}
+
+/// Where [`push_blocks`] sets a text: between `left` and `mar_right` px left of
+/// `outer_right`, which is `width` px, with `mar_bottom` px under it.
+struct TextFrame {
+    left: f64,
+    outer_right: f64,
+    mar_right: f64,
+    width: f64,
+    mar_bottom: f64,
+}
+
+/// [`push_cell`] for a cell whose `text` lies on its side (`wml::turned`): laid
+/// out in a frame of its own, and each line and row of that then put in the cell.
+/// To a page all of it is one piece, as high as it is long.
+fn push_turned(cell: &TableCellCache, text: &TurnedText, cell_x: f64, top: f64, content: &mut CellContent) -> f64 {
+    let stand = Stand { flow: cell.flow, area: (cell_x + cell.mar_left, top, cell.text_width(), text.length) };
+    let frame = TextFrame { left: 0.0, outer_right: text.length, mar_right: 0.0, width: text.length, mar_bottom: 0.0 };
+    let spare = (cell.text_width() - cell.text_height()).max(0.0);
+    let down = match text.align {
+        CellVAlign::Top => 0.0,
+        CellVAlign::Center => spare / 2.0,
+        CellVAlign::Bottom => spare,
+    };
+    let mut own = CellContent::default();
+    push_blocks(&cell.blocks, cell.flow, &frame, down, &mut own);
+    let (bottom, foot) = (top + text.reach, top + text.reach + cell.mar_bottom);
+    for mut proto in own.lines {
+        stand.line(&mut proto.line);
+        proto.line.turn.turns_letters_back |= cell.flow.turn.turns_letters_back;
+        content.lines.push(CellLineProto { rel_top: top, height: text.reach, under: cell.mar_bottom, closing: 0.0, ..proto });
+    }
+    for nested in own.nested {
+        content.nested.extend(stand.cells(&nested.row).map(|row| NestedRow {
+            row, top, bottom, end: bottom, own: Borders::default(), around: Borders::default(),
+            text_bottom: foot, start: foot, merged: Vec::new(), follows: nested.follows,
+        }));
+    }
+    foot
+}
+
+/// Flatten `blocks`, the text of a cell that stands by `flow`, from `top` down.
+fn push_blocks(blocks: &[BlockCache], flow: TextFlow, frame: &TextFrame, top: f64, content: &mut CellContent) -> f64 {
     let first_line = content.lines.len();
     // The nested row the cell opens with, where no text is above it.
     let mut opening_row = None;
@@ -1292,13 +1393,14 @@ fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellCon
     // Where the lowest table ends that floats in it.
     let mut lowest = top;
     let mut prev_para: Option<&ParagraphLayout> = None;
-    for block in &cell.blocks {
+    for block in blocks {
         match block {
             BlockCache::Paragraph(pc) => {
                 cur += paragraph_gap(prev_para, &pc.layout);
                 cur += pc.layout.border_reserve_top();
                 let n = pc.lines.len();
-                let (box_left, box_right) = (cell_x + cell.mar_left, cell_x + cell.width_px - cell.mar_right);
+                let (box_left, box_right) = (frame.left, frame.outer_right - frame.mar_right);
+                let follows = flow.follows(Some(pc.layout.alignment));
                 for (li, line) in pc.lines.iter().enumerate() {
                     cur += pc.room_above(li);
                     let lh = pc.height(li..li + 1).advance;
@@ -1308,20 +1410,21 @@ fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellCon
                         height: lh,
                         under: 0.0,
                         closing: 0.0,
+                        follows,
                         line: PagedLine {
                             segments: pc.placed_line(
                                 li,
-                                cell_x + cell.width_px,
-                                cell_x + cell.mar_left,
-                                cell.mar_right,
+                                frame.outer_right,
+                                frame.left,
+                                frame.mar_right,
                             ),
                             para: pc.para_id.unwrap_or(PARA_SENTINEL),
                             baseline_y: cur + ascent,
                             ascent,
                             line_height: lh,
                             bar_tabs: pc.tab_stops.bar_xs(
-                                cell_x + cell.mar_left + pc.layout.indent_left_px,
-                                cell_x + cell.width_px - cell.mar_right - pc.layout.indent_right_px,
+                                frame.left + pc.layout.indent_left_px,
+                                frame.outer_right - frame.mar_right - pc.layout.indent_right_px,
                                 pc.layout.base_rtl),
                             ..Default::default()
                         }.decorated(&pc.layout, li, n, box_left, box_right),
@@ -1332,8 +1435,8 @@ fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellCon
                 prev_para = Some(&pc.layout);
             }
             BlockCache::Table(nested) => {
-                let left = cell_x + cell.mar_left;
-                let room = cell_text_width(cell.width_px, cell.mar_left, cell.mar_right);
+                let (left, room) = (frame.left, frame.width);
+                let (lines, rows) = (content.lines.len(), content.nested.len());
                 if content.lines.len() == first_line && !nested.rows.is_empty() {
                     opening_row.get_or_insert(content.nested.len());
                 }
@@ -1345,10 +1448,13 @@ fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellCon
                 cur += space_below(prev_para) + nested.moved.1;
                 prev_para = None;
                 cur = push_nested_table(nested, left + nested.moved.0, room, cur, content);
+                let follows = flow.follows(None);
+                content.lines[lines..].iter_mut().for_each(|line| line.follows = follows);
+                content.nested[rows..].iter_mut().for_each(|row| row.follows = follows);
             }
         }
     }
-    let end = (cur + space_below(prev_para)).max(lowest) + cell.mar_bottom;
+    let end = (cur + space_below(prev_para)).max(lowest) + frame.mar_bottom;
     if let Some(last) = content.lines[first_line..].iter_mut().max_by(|a, b| a.bottom().total_cmp(&b.bottom())) {
         let under = (end - last.bottom()).max(0.0);
         last.under += under;
@@ -1409,7 +1515,7 @@ fn push_nested_table(
         let bottom = if r + 1 == nested.rows.len() { end } else { cur };
         content.nested.push(NestedRow {
             row: paged, top: row_top, bottom, end, own, around: Borders::default(),
-            text_bottom: cur, start: row_top + own.below, merged,
+            text_bottom: cur, start: row_top + own.below, merged, follows: 0.0,
         });
 
         let (mut starts, mut text_bottom) = (Vec::new(), None);
@@ -1722,7 +1828,7 @@ fn build_cell_float_layout(
                 // Cell-local x here — the emit site translates the whole line
                 // (segments/content edges/bar_tabs) by the cell origin.
                 bar_tabs: pc.tab_stops.bar_xs(text_left, text_right, pc.layout.base_rtl),
-                is_first_line: false, is_last_line: false,
+                is_first_line: false, is_last_line: false, turn: Default::default(),
             });
             cursor += lh;
         }
@@ -1817,23 +1923,41 @@ impl TableCache {
     fn settle(&mut self, draft: TableDraft, text_width: f64, font_cache: &FontCache) {
         self.col_widths_px = draft.grid.widths(text_width, &draft.contents);
         let mut drafts = draft.cells.into_iter();
-        for ((row, source), above) in self.rows.iter_mut().zip(draft.rows).zip(&self.borders_px) {
-            for (cell, draft) in row.cells.iter_mut().zip(drafts.by_ref()) {
-                cell.settle(draft, &self.col_widths_px, font_cache);
+        // The cells whose text lies on its side. How long that is depends on the
+        // heights of the rows, which can depend on it.
+        let mut turned: Vec<((usize, usize), CellDraft)> = Vec::new();
+        for (r, ((row, source), above)) in self.rows.iter_mut().zip(draft.rows).zip(&self.borders_px).enumerate() {
+            for (c, (cell, draft)) in row.cells.iter_mut().zip(drafts.by_ref()).enumerate() {
+                turned.extend(cell.settle(draft, &self.col_widths_px, font_cache).map(|draft| ((r, c), draft)));
             }
             row.own_height_px = own_height_px(source, &row.cells, *above);
+            if !row.exact {
+                for cell in row.cells.iter_mut().filter(|c| c.merge == CellMerge::None) {
+                    if let Some(needed) = cell.turned_height(row.own_height_px - above, font_cache) {
+                        row.own_height_px = row.own_height_px.max(above + needed);
+                    }
+                }
+            }
             row.height_px = row.own_height_px;
         }
         for r in 0..self.rows.len() {
             for i in 0..self.rows[r].cells.len() {
                 let CellMerge::Into { row: first, cell } = self.rows[r].cells[i].merge else { continue };
-                let merged = &self.rows[first].cells[cell];
-                if merged.merge != (CellMerge::From { last: r }) || self.rows[r].exact { continue }
-                let lacks = merged.needed_height() - self.merged_height(first, r);
+                if self.rows[first].cells[cell].merge != (CellMerge::From { last: r }) || self.rows[r].exact { continue }
+                let height = self.merged_height(first, r);
+                let merged = &mut self.rows[first].cells[cell];
+                let lacks = merged.turned_height(height, font_cache).unwrap_or_else(|| merged.needed_height()) - height;
                 if lacks > CUT_EPS {
                     self.rows[r].height_px += lacks;
                 }
             }
+        }
+        for ((r, c), draft) in turned {
+            let height = match self.rows[r].cells[c].merge {
+                CellMerge::From { last } => self.merged_height(r, last),
+                _ => self.rows[r].height_px - self.border_above(r),
+            };
+            self.rows[r].cells[c].settle_turned(draft, height, font_cache);
         }
         let (width, height) = (self.col_widths_px.iter().sum(), self.height());
         if let Some(floating) = &mut self.floating {
@@ -1859,14 +1983,22 @@ impl TableCache {
 
 impl TableCellCache {
     /// Place the cell on columns `col_widths_px` wide and settle what is in
-    /// it.
-    fn settle(&mut self, draft: CellDraft, col_widths_px: &[f64], font_cache: &FontCache) {
+    /// it. Where its text lies on its side, that has to wait for the height of
+    /// the cell ([`Self::settle_turned`]), and `draft` comes back.
+    fn settle<'a>(&mut self, draft: CellDraft<'a>, col_widths_px: &[f64], font_cache: &FontCache) -> Option<CellDraft<'a>> {
         let slot = CellSlot { col: self.col_start, span: self.col_span };
         let width_px: f64 = col_widths_px[slot.columns(col_widths_px.len())].iter().sum();
         let resized = width_px != self.width_px;
         self.width_px = width_px;
         self.x_px = col_widths_px[..self.col_start].iter().sum();
-        let text_width = cell_text_width(width_px, self.mar_left, self.mar_right);
+        self.no_height = draft.hide_mark && self.blocks.iter().all(|b| match b {
+            BlockCache::Paragraph(pc) => pc.lines.iter().all(|l| l.items.is_empty()),
+            BlockCache::Table(_) => false,
+        });
+        if self.turned.is_some() {
+            return Some(draft);
+        }
+        let text_width = self.text_width();
         let mut nested = draft.nested.into_iter();
         for block in &mut self.blocks {
             match block {
@@ -1879,12 +2011,29 @@ impl TableCellCache {
                 }
             }
         }
-        self.no_height = draft.hide_mark && self.blocks.iter().all(|b| match b {
-            BlockCache::Paragraph(pc) => pc.lines.iter().all(|l| l.items.is_empty()),
-            BlockCache::Table(_) => false,
-        });
         set_text_around(&mut self.blocks, &Host { pages: [None; 2], left: 0.0, top: 0.0, width: text_width }, font_cache);
         self.float_layout = build_cell_float_layout(&self.blocks, draft.box_stories, width_px, self.mar_left, self.mar_right, font_cache);
+        None
+    }
+
+    /// The height its text and vertical margins need, where that lies on its side
+    /// and the rest of its row, or its rows, make the cell `height` px high.
+    fn turned_height(&mut self, height: f64, font_cache: &FontCache) -> Option<f64> {
+        self.turned.as_ref()?;
+        let margins = self.mar_top + self.mar_bottom;
+        Some(margins + if self.no_height { 0.0 } else { self.turned_reach(height - margins, font_cache) })
+    }
+
+    /// [`Self::settle`] the text that lies on its side in a cell `height` px high.
+    fn settle_turned(&mut self, draft: CellDraft, height: f64, font_cache: &FontCache) {
+        let mut nested = draft.nested.into_iter();
+        self.lay_turned(height - self.mar_top - self.mar_bottom, font_cache, |table, length| {
+            if let Some(draft) = nested.next() {
+                table.settle(draft, length, font_cache);
+            }
+        });
+        self.float_layout = build_cell_float_layout(&self.blocks, draft.box_stories, self.width_px, self.mar_left, self.mar_right, font_cache)
+            .map(|floats| CellFloatLayout { wrapped: None, ..floats });
     }
 }
 
@@ -2055,6 +2204,12 @@ fn build_table<'a>(
             }
             let cell_content_width = cell_text_width(cell_width, mar.left, mar.right);
 
+            // §17.4.72 textDirection.
+            let flow = cell.properties()
+                .and_then(|p| p.text_direction.as_ref())
+                .or_else(|| sources.iter().find_map(|src| src.tc_pr?.text_direction.as_ref()))
+                .map_or(TextFlow::default(), |direction| TextFlow::of_direction(direction.value));
+
             let mut cell_blocks: Vec<BlockCache> = Vec::new();
             let mut content = ContentWidth::default();
             let mut nested_drafts = Vec::new();
@@ -2072,6 +2227,9 @@ fn build_table<'a>(
                             }
                             let mut cache = layout_paragraph(font_cache, p, cell_content_width, marker.as_ref(), style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels, &style_rprs, &style_pprs, None, ParaPlace::Cell, capture.as_deref_mut())?;
                             crate::wml::render::layout_inline_text_boxes(&mut cache, font_cache, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels)?;
+                            if flow.is_on_end() {
+                                cache.keep_drawings_upright(flow.turn);
+                            }
                             content = content.or_wider(cache.content_px());
                             cell_blocks.push(BlockCache::Paragraph(cache));
                         }
@@ -2092,8 +2250,8 @@ fn build_table<'a>(
                 }
             }
             // Beside a drawing that text goes around, tables stay in the text
-            // (declared at `wml::floating_table`).
-            if wraps_around_a_drawing(&cell_blocks) {
+            // (declared at `wml::floating_table`), and in a text on its side.
+            if flow.is_on_end() || wraps_around_a_drawing(&cell_blocks) {
                 for block in &mut cell_blocks {
                     if let BlockCache::Table(table) = block {
                         table.floating = None;
@@ -2115,8 +2273,6 @@ fn build_table<'a>(
             if let Some(BlockCache::Paragraph(last)) = cell_blocks.last_mut() {
                 last.layout.space_after = last.layout.space_after.at_cell_bottom(last.layout.list);
             }
-            contents.push(content.beside(mar.left + mar.right));
-
             // Identically bordered paragraphs in the cell share one box.
             crate::wml::paragraph::join_border_boxes(cell_blocks.iter_mut().map(|b| match b {
                 BlockCache::Paragraph(pc) => Some(&mut pc.layout),
@@ -2157,14 +2313,16 @@ fn build_table<'a>(
                 box_stories: floating_box_stories(&cell_blocks, font_cache, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels)?,
                 nested: nested_drafts,
             });
-            cells.push(TableCellCache {
+            let mut cached = TableCellCache {
                 blocks: cell_blocks,
                 col_start: slot.col,
                 col_span: slot.span,
                 x_px: 0.0,
                 width_px: cell_width,
                 fill_color,
-                v_align,
+                v_align: if flow.is_on_end() { CellVAlign::Top } else { v_align },
+                flow,
+                turned: None,
                 merge,
                 no_height: false,
                 border_top: cell_bdr_top,
@@ -2177,7 +2335,12 @@ fn build_table<'a>(
                 mar_left: mar.left,
                 mar_right: mar.right,
                 float_layout: None,
-            });
+            };
+            if flow.is_on_end() {
+                content = cached.turn(v_align, content, font_cache);
+            }
+            contents.push(content.beside(mar.left + mar.right));
+            cells.push(cached);
         }
 
         // §17.4.6 cantSplit: the row's own, else its style's for the row.
@@ -3019,6 +3182,8 @@ mod tests {
             width_px: 100.0,
             fill_color: fill.map(str::to_string),
             v_align: CellVAlign::Top,
+            flow: Default::default(),
+            turned: None,
             merge,
             no_height: false,
             border_top: Some(border.clone()),

@@ -52,5 +52,8 @@ pub(crate) use crate::engine::symbol_font;
 pub(crate) mod table;
 pub(crate) mod table_grid;
 pub(crate) mod text_frame;
+pub(crate) mod turned;
+#[cfg(test)]
+mod turned_tests;
 pub(crate) mod vml;
 pub(crate) mod word_faces;

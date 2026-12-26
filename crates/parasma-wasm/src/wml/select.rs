@@ -660,14 +660,10 @@ fn nearest_area<T: Copy>(areas: &[(Xywh, T)], x: f64, y: f64) -> Option<T> {
     }
 }
 
-/// The box a line takes up, as wide as its paragraph.
-fn line_area(line: &PagedLine) -> Xywh {
-    (line.content_left, line.top(), line.content_right - line.content_left, line.line_height)
-}
-
 /// The line a click at `(x, y)` reads in the last table row of `stretches`, the
 /// page's up to that row: one of the cell the point is in, of the paragraphs
-/// `within`. A cell merged into the one above it (§17.4.84) shows that cell's
+/// `within`. Lines that go up or down (`wml::turned`) stand beside one another, so
+/// among those it is the nearest to the side first. A cell merged into the one above it (§17.4.84) shows that cell's
 /// text.
 fn nearest_line_in_row<'a>(stretches: &[Stretch<'a>], x: f64, y: f64, within: &Range<u32>) -> Option<&'a PagedLine> {
     let is_readable = |line: &PagedLine| within.contains(&line.para);
@@ -686,7 +682,11 @@ fn nearest_line_in_row<'a>(stretches: &[Stretch<'a>], x: f64, y: f64, within: &R
         text.lines.iter().any(is_readable).then_some(((cell.x, row.y_top, cell.width_px, row.height_px), text))
     }).collect();
     let cell = nearest_area(&cells, x, y)?;
-    let lines: Vec<(Xywh, &PagedLine)> = cell.lines.iter().filter(|l| is_readable(l)).map(|l| (line_area(l), l)).collect();
+    let mut lines: Vec<(Xywh, &PagedLine)> = cell.lines.iter().filter(|l| is_readable(l)).map(|l| (l.box_on_page(), l)).collect();
+    if lines.iter().all(|(_, line)| line.turn.is_on_end()) {
+        lines.iter_mut().for_each(|((x, y, w, h), _)| (*x, *y, *w, *h) = (*y, *x, *h, *w));
+        return nearest_area(&lines, y, x);
+    }
     nearest_area(&lines, x, y)
 }
 
@@ -710,7 +710,7 @@ pub(crate) fn hit_test_impl(page: &PageLayout, x: f64, y: f64, within: &Range<u3
     let reach = if is_above_notes { page.elements.len() } else { usize::MAX };
     let stretches: Vec<Stretch> = stretches(page).take(reach).collect();
     let areas: Vec<(Xywh, usize)> = stretches.iter().enumerate().filter_map(|(i, stretch)| match stretch {
-        Stretch::Line(line) => is_readable(line).then(|| (line_area(line), i)),
+        Stretch::Line(line) => is_readable(line).then(|| (line.box_on_page(), i)),
         Stretch::Row(row) => {
             let left = row.cells.iter().map(|c| c.x).fold(f64::INFINITY, f64::min);
             let right = row.cells.iter().map(|c| c.x + c.width_px).fold(left, f64::max);
@@ -723,7 +723,7 @@ pub(crate) fn hit_test_impl(page: &PageLayout, x: f64, y: f64, within: &Range<u3
         Stretch::Line(line) => line,
         Stretch::Row(_) => nearest_line_in_row(&stretches[..=i], x, y, within)?,
     };
-    Some(resolve_x_on_line(line, x))
+    Some(resolve_x_on_line(line, line.point_in_line((x, y)).0))
 }
 
 /// The `selectionRects` core: the upright box each tint of
@@ -806,7 +806,7 @@ fn selection_tints(page: &PageLayout, start: TextPos, end: TextPos) -> Vec<Place
         rects.extend(
             merge_spans(intervals)
                 .into_iter()
-                .map(|(l, r)| Placed::upright((l, top, r - l, h))),
+                .map(|(l, r)| Placed::upright(line.on_page((l, top, r - l, h)))),
         );
     });
     rects
@@ -977,6 +977,7 @@ fn object_picture(it: &Item) -> Option<&ImageItem> {
 fn inline_image_box(line: &PagedLine, x_cursor: f64, it: &Item) -> Option<Placed> {
     it.image.as_ref()?;
     let (frame, turn) = it.drawn_at(x_cursor, line.baseline_y)?;
+    let (frame, turn) = line.stood(it, frame, turn);
     Some(Placed { frame, turn })
 }
 
@@ -1570,6 +1571,7 @@ mod tests {
             bar_tabs: Vec::new(),
             is_first_line: true,
             is_last_line: true,
+            turn: Default::default(),
         }
     }
 

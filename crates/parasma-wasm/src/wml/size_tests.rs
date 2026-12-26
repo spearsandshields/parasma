@@ -18,7 +18,7 @@ const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relations
 
 /// A document of `body`, with `parts`, each a kind of relationship and the
 /// inside of its root element.
-fn docx(body: &str, parts: &[(&str, &str)]) -> Vec<u8> {
+pub(super) fn docx(body: &str, parts: &[(&str, &str)]) -> Vec<u8> {
     const PACKAGE: &str = "http://schemas.openxmlformats.org/package/2006";
     let rels = |inner: &str| format!(r#"<Relationships xmlns="{PACKAGE}/relationships">{inner}</Relationships>"#);
     let word = |root: &str, inner: &str| {
@@ -40,7 +40,7 @@ fn docx(body: &str, parts: &[(&str, &str)]) -> Vec<u8> {
     build_docx(&files.iter().map(|(name, text)| (*name, text.as_bytes())).collect::<Vec<_>>())
 }
 
-fn open(body: &str, parts: &[(&str, &str)]) -> Viewer {
+pub(super) fn open(body: &str, parts: &[(&str, &str)]) -> Viewer {
     let mut viewer = Viewer::new().expect("Viewer::new");
     load_test_fonts(&mut viewer);
     viewer.load_docx(docx(body, parts)).expect("load_docx");
@@ -59,7 +59,7 @@ fn body_items<T>(viewer: &Viewer, read: impl Fn(&Item) -> T) -> Vec<T> {
 }
 
 /// What the first page draws.
-fn first_page(viewer: &Viewer) -> Vec<DrawCmd> {
+pub(super) fn first_page(viewer: &Viewer) -> Vec<DrawCmd> {
     viewer.run_layout_native().expect("layout");
     let painter = RecordingPainter::new();
     viewer.paint_wml_page(0, &painter, None).expect("paint");

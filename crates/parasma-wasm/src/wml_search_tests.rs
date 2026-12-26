@@ -52,6 +52,7 @@ fn line(items: Vec<Item>, baseline_y: f64, is_first_line: bool) -> PagedLine {
         bar_tabs: Vec::new(),
         is_first_line,
         is_last_line: false,
+        turn: Default::default(),
     }
 }
 

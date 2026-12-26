@@ -271,6 +271,12 @@ pub(crate) fn size_against(geo: &PageGeometry) -> PageScope {
     PageScope(PAGE.with(|p| p.replace(Some(page))))
 }
 
+/// How high the text of the page being laid out can be, between its margins, px
+/// ([`size_against`]); `None` where no page is published.
+pub(crate) fn page_text_height() -> Option<f64> {
+    PAGE.with(|p| p.get()).map(|page| page.height - page.top - page.bottom)
+}
+
 /// The page shapes were sized against before [`size_against`], put back when
 /// this is dropped.
 #[must_use = "the page holds only while the guard lives"]

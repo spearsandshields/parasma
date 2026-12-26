@@ -1234,7 +1234,7 @@ fn resolve_row_auto_colours(row: &mut PagedTableRow, backdrop: Option<&str>) {
                 .segments
                 .first()
                 .map_or(line.content_left, |s| s.x_start);
-            let (x, y) = (start.max(line.content_left), line.baseline_y);
+            let (x, y, ..) = line.on_page((start.max(line.content_left), line.baseline_y, 0.0, 0.0));
             // An outer row comes before those in its cells.
             let under = filled.iter().rev().find(|(top, c)| {
                 (*top..top + c.height_px).contains(&y) && (c.x..c.x + c.width_px).contains(&x)
@@ -2082,14 +2082,14 @@ fn bookmark_page_y(page: &PageLayout, name: &str) -> Option<f64> {
         match el {
             PageElement::Line(line) => {
                 if line_has(line, name) {
-                    return Some(line.top());
+                    return Some(line.box_on_page().1);
                 }
             }
             PageElement::TableRow(row) => {
                 for cell in &row.cells {
                     for line in &cell.lines {
                         if line_has(line, name) {
-                            return Some(line.top());
+                            return Some(line.box_on_page().1);
                         }
                     }
                 }
@@ -4018,6 +4018,7 @@ impl Viewer {
                                 bar_tabs: $cache.tab_stops.bar_xs(dleft, dright, $cache.layout.base_rtl),
                                 is_first_line: is_first_batch && i == 0,
                                 is_last_line: i + 1 == n,
+                                turn: Default::default(),
                             }));
                             notes.take(&note_book, refs, height_here, y_in_page, content_height);
                             y_in_page += lh;
@@ -4140,6 +4141,7 @@ impl Viewer {
                                 $cache.layout.base_rtl),
                             is_first_line: i == 0,
                             is_last_line: i + 1 == n,
+                            turn: Default::default(),
                         }));
                         notes.take(&note_book, &refs, height, y_in_page, current.setup.frame.body_height);
                         y_in_page += lh;
@@ -4252,7 +4254,7 @@ impl Viewer {
                         let mut paged_cells = Vec::with_capacity(row.cells.len());
                         let frag_bottom_page = frag_top_page + frag_height;
                         for (ci, cell) in row.cells.iter().enumerate() {
-                            let mut paged = cut.cell(&cut_cells, ci, cell, cell_xs[ci]);
+                            let mut paged = cut.cell(&cut_cells, ci, cell, cell_xs[ci], frag_bottom_page);
                             let Some(text) = table.text_ending_in($row_idx, cell) else {
                                 $merges.place(table, ($row_idx, ci), current.elements.len(), frag_top_page, &mut paged);
                                 paged_cells.push(paged);
@@ -4957,6 +4959,7 @@ impl Viewer {
                                             cache.layout.base_rtl),
                                         is_first_line: is_first_batch && pidx == 0,
                                         is_last_line: end.as_last,
+                                        turn: Default::default(),
                                     }));
                                     notes.take(&note_book, &refs, height_here, y_in_page, current.setup.frame.body_height);
                                     y_in_page += lh;
@@ -5060,6 +5063,7 @@ impl Viewer {
                                     cache.layout.base_rtl),
                                 is_first_line: is_first,
                                 is_last_line,
+                                turn: Default::default(),
                             }));
                             let lines = line_idx..line_idx + 1;
                             notes.take(&note_book, &cache.refs_of(lines.clone()), cache.height(lines), y_in_page,
@@ -5410,7 +5414,7 @@ impl Viewer {
                                             &mut current.positioned_text_boxes);
                                     }
                                 }
-                                paged_cells.push(cell.placed(cell_x, cell_y_origin));
+                                paged_cells.push(cell.placed(cell_x, cell_y_origin, inner_height));
                             }
 
                             current.push(PageElement::TableRow(table.paged_row(row_idx, paged_cells, row_y_top, height_px)));
@@ -7302,7 +7306,8 @@ impl Viewer {
                                 .first()
                                 .and_then(|id| id_color.get(id).copied())
                                 .unwrap_or("#FFD400");
-                            rects.push(CommentRect { x: rx, y: top, w: run_w, h, ids: rids, color });
+                            let (x, y, w, h) = line.on_page((rx, top, run_w, h));
+                            rects.push(CommentRect { x, y, w, h, ids: rids, color });
                         }
                         run_w = 0.0;
                         if !ids.is_empty() {
@@ -7317,7 +7322,8 @@ impl Viewer {
                         .first()
                         .and_then(|id| id_color.get(id).copied())
                         .unwrap_or("#FFD400");
-                    rects.push(CommentRect { x: rx, y: top, w: run_w, h, ids: rids, color });
+                    let (x, y, w, h) = line.on_page((rx, top, run_w, h));
+                    rects.push(CommentRect { x, y, w, h, ids: rids, color });
                 }
             }
         };
@@ -7584,11 +7590,9 @@ impl Viewer {
                     (a.min(b), a.max(b))
                 });
                 let l = lines[on_line[0].line];
-                rects.extend(wml::select::merge_spans(covered.collect()).into_iter().map(|(x0, x1)| SearchRect {
-                    x: x0,
-                    y: l.top(),
-                    w: x1 - x0,
-                    h: l.line_height,
+                rects.extend(wml::select::merge_spans(covered.collect()).into_iter().map(|(x0, x1)| {
+                    let (x, y, w, h) = l.on_page((x0, l.top(), x1 - x0, l.line_height));
+                    SearchRect { x, y, w, h }
                 }));
             }
             if !rects.is_empty() {

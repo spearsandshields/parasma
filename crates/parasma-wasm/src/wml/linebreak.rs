@@ -34,6 +34,7 @@ use crate::engine::paint::{RunStyle, Underline, VertAlign};
 use crate::engine::units::{emu_to_px, pt_to_px};
 use crate::engine::vml::VmlRule;
 use crate::wml::bidi::{bidi_reorder_line, Explicits};
+use crate::engine::geom::Insets;
 use crate::wml::drawing::{
     extract_drawing_shape, BoxContent, ExtractedTextBox, Room,
     drawing_is_hidden, is_layout_control, own_picture_rel_ids, parse_anchor, picture_style, TextBoxFrame,
@@ -3516,6 +3517,25 @@ impl Item {
     fn inline_drawing(&self) -> Option<((f64, f64), Room, Transform)> {
         let picture = self.image.as_ref().map(|i| ((i.width_px, i.height_px), i.room, Transform::of_style(i.style.as_deref())));
         picture.or_else(|| self.text_box.as_ref().map(|t| ((t.width_px, t.height_px), t.room, t.frame.transform)))
+    }
+
+    /// Take the room of the drawing set here in a line that is turned by a quarter,
+    /// `to_right` or to the left, while the drawing stays upright. A horizontal rule
+    /// turns with its line.
+    pub(crate) fn keep_upright(&mut self, to_right: bool) {
+        if self.is_rule() {
+            return;
+        }
+        let room = self.image.as_mut().map(|i| (i.width_px, i.height_px, &mut i.room));
+        let room = room.or_else(|| self.text_box.as_mut().map(|t| (t.width_px, t.height_px, &mut t.room)));
+        let Some((w, h, room)) = room else { return };
+        let page = Insets { left: room.left, top: room.top, right: room.right, bottom: room.bottom };
+        let Insets { left, top, right, bottom } = if to_right { page.turned_right() } else { page.turned_left() };
+        // The frame keeps its size and its middle, and is as wide as it was high.
+        let wider = (h - w) / 2.0;
+        *room = Room { left: left + wider, top: top - wider, right: right + wider, bottom: bottom - wider };
+        self.width = room.around((0.0, 0.0, w, h)).2;
+        self.content_width = self.width;
     }
 
     /// Where the drawing set here draws, the item's left edge at `x_left` on a

@@ -345,8 +345,8 @@ pub(crate) type Quarter = (i64, fn(Insets) -> Insets);
 pub(crate) fn text_quarter(body: &CTTextBodyProperties) -> Option<Quarter> {
     match body.vert? {
         STTextVerticalType::Horz => None,
-        STTextVerticalType::Vert270 => Some((16_200_000, |i| Insets { left: i.bottom, top: i.left, right: i.top, bottom: i.right })),
-        _ => Some((5_400_000, |i| Insets { left: i.top, top: i.right, right: i.bottom, bottom: i.left })),
+        STTextVerticalType::Vert270 => Some((16_200_000, Insets::turned_left)),
+        _ => Some((5_400_000, Insets::turned_right)),
     }
 }
 
@@ -408,6 +408,13 @@ impl Upright {
             Upright::EastAsian => font_slot_class(c) == FontSlot::EastAsia && !turns,
             Upright::All => true,
         }
+    }
+
+    /// How far to the right and up `c` moves where it stands upright, as a share of its size: a
+    /// full stop and a comma stand at the foot of their square, on the left, and in a text that
+    /// goes down at its head, on the right.
+    pub(crate) fn aside(c: char) -> f64 {
+        if matches!(c, '、' | '。' | '，' | '．') { 0.6 } else { 0.0 }
     }
 }
 

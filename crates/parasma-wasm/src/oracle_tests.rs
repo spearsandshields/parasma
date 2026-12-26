@@ -5295,6 +5295,7 @@ fn bar_tab_paints_vertical_rule_spanning_line_box() {
         bar_tabs: vec![240.0],
         is_first_line: true,
         is_last_line: true,
+        turn: Default::default(),
     };
     let p = RecordingPainter::new();
     let bitmaps = std::collections::HashMap::new();

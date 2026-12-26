@@ -414,6 +414,7 @@ pub(crate) fn position_part(
                             ),
                             is_first_line: false,
                             is_last_line: false,
+                            turn: Default::default(),
                         }
                         .decorated(
                             &pc.layout,

@@ -28,6 +28,8 @@ use crate::engine::fonts::{resolve_font_with_fallbacks, FaceCache, FontCache, Sh
 use crate::engine::geom::Insets;
 use crate::engine::images::{draw_picture, PictureStyle};
 use crate::engine::shape::Painted;
+use crate::engine::text_body::Upright;
+use crate::engine::text_lines::letters;
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::paint::{
     GlyphFeatures, Kerning, Painter, RunStyle, Underline, SECOND_LINE_PX, STRIKE_RISE, UNDERLINE_DROP,
@@ -43,6 +45,7 @@ use crate::wml::page::{
     PositionedTextBox, StoryFloats,
 };
 use crate::wml::paragraph::{ParagraphCache, TabLeader};
+use crate::wml::select::byte_to_x_local;
 use crate::wml::story::{layout_story, position_story, StoryCache};
 use crate::DEFAULT_TEXT_COLOR;
 
@@ -762,6 +765,8 @@ pub(crate) fn render_table_row(
     Ok(())
 }
 
+/// Draw a line of a table cell, a text box, a header or a footer, on its
+/// paragraph's shading and turned as it stands on the page (`wml::turned`).
 pub(crate) fn render_line(
     p: &dyn Painter,
     line: &PagedLine,
@@ -769,8 +774,10 @@ pub(crate) fn render_line(
     charts: &ChartPaint,
     ul_trail_space: bool,
 ) -> Result<(), JsValue> {
-    shade_line(p, line);
-    draw_line(p, line, bitmaps, charts, ul_trail_space)
+    line.paint_turned(p, || {
+        shade_line(p, line);
+        draw_line(p, line, bitmaps, charts, ul_trail_space)
+    })
 }
 
 /// Fill a line with its paragraph's shading (§17.3.1.31).
@@ -900,12 +907,13 @@ pub(crate) fn draw_line(
                 behind_text: false,
                 frame: tb.frame.clone(),
             };
-            render_text_box(p, &ptb, bitmaps, charts, ul_trail_space)?;
+            let paint = || render_text_box(p, &ptb, bitmaps, charts, ul_trail_space);
+            if item.is_rule() { paint()? } else { line.turn.undone().paint(p, (box_x, box_y, width_px, height_px), paint)? }
             x += item.width;
             continue;
         }
         if let (Some(img), Some(frame)) = (&item.image, frame) {
-            paint_picture(p, &img.rel_id, frame, img.style.as_deref(), charts)?;
+            line.turn.undone().paint(p, frame, || paint_picture(p, &img.rel_id, frame, img.style.as_deref(), charts))?;
         } else {
             // The canvas puts a string's trailing spaces on its own base side,
             // the right (UAX #9 L1), isolate or not. So a word that has them on
@@ -932,7 +940,12 @@ pub(crate) fn draw_line(
             let text_y = line.baseline_y - rise - item.style.baseline_shift_px;
 
             let (run, order) = (item.shaped.as_ref(), TextOrder::of(item));
-            let paint = || paint_run_text(p, &item.style, run, text, order, text_x, text_y);
+            let turns_back = line.turn.turns_letters_back && text.contains(|c| Upright::EastAsian.has(c));
+            let paint = || if turns_back {
+                paint_letters_turned_back(p, item, text, (text_x, text_y))
+            } else {
+                paint_run_text(p, &item.style, run, text, order, text_x, text_y)
+            };
             let join = item.join.as_ref();
             match join.and_then(|join| join.stretch(item.content_width)) {
                 Some(by) => {
@@ -1125,6 +1138,33 @@ pub(crate) fn paint_run_text(
             draw(&text, gx + glyphs[0].x_offset, y - glyphs[0].y_offset)?;
         }
         gx += glyphs.iter().map(|g| g.x_advance).sum::<f64>();
+    }
+    Ok(())
+}
+
+/// Draw the `text` of `item`, whose East Asian letters turn back by a quarter
+/// about their middle, on the baseline from `(x, y)` on: they stand upright in a
+/// line that goes down.
+///
+/// Declared, not measured in Word: the middle of such a letter is 0.38 of its size
+/// over the baseline, the middle of the square that it fills in most fonts.
+fn paint_letters_turned_back(p: &dyn Painter, item: &Item, text: &str, (x, y): (f64, f64)) -> Result<(), JsValue> {
+    let em = pt_to_px(item.style.font_pt);
+    let own = |c: char| Upright::EastAsian.has(c);
+    // What does not turn back is drawn in one piece.
+    let letters = letters(text);
+    let is_own = |letter: &std::ops::Range<usize>| text[letter.clone()].starts_with(own);
+    for piece in letters.chunk_by(|a, b| !is_own(a) && !is_own(b)) {
+        let bytes = piece[0].start..piece[piece.len() - 1].end;
+        let [from, to] = [bytes.start, bytes.end].map(|byte| byte_to_x_local(item, byte));
+        let shown = &text[bytes];
+        let Some(first) = shown.chars().next().filter(|c| own(*c)) else {
+            p.paint_glyph_run(&item.style, shown, x + from, y)?;
+            continue;
+        };
+        let (aside, middle) = (em * Upright::aside(first), (x + (from + to) / 2.0, y - em * 0.38, 0.0, 0.0));
+        Transform::of(Some(-5_400_000), false, false)
+            .paint(p, middle, || p.paint_glyph_run(&item.style, shown, x + from + aside, y - aside))?;
     }
     Ok(())
 }

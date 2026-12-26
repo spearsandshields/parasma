@@ -154,6 +154,17 @@ impl Insets {
         Insets { left: across + x_off, top: down + y_off, right: across - x_off, bottom: down - y_off }
     }
 
+    /// These insets of a box, as a text in it has them that is turned by a
+    /// quarter to the right: its lines start at the top of the box.
+    pub(crate) fn turned_right(self) -> Self {
+        Insets { left: self.top, top: self.right, right: self.bottom, bottom: self.left }
+    }
+
+    /// [`Self::turned_right`] for a quarter to the left: they start at its foot.
+    pub(crate) fn turned_left(self) -> Self {
+        Insets { left: self.bottom, top: self.left, right: self.top, bottom: self.right }
+    }
+
     /// These insets of a text, from the sides of a box `width` px wide in which
     /// the rectangle for it is `room` in ([`Insets::for_text`]).
     ///
