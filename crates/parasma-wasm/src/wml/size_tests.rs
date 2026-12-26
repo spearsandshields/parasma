@@ -146,10 +146,21 @@ fn the_words_of_a_run_share_its_style() {
     assert!(kept.len() < 60, "{}", kept.len());
 }
 
-/// Each run looked at all the text before it, and each cell at all of its row.
+/// Each run looked at all the text before it, and a mark in it at all the marks of
+/// its kind. A field looked at all the fields around it, and a cell at its row.
 #[test]
 fn a_paragraph_of_many_runs_and_a_row_of_many_cells_take_their_time_once() {
-    let runs = "<w:r><w:t>x</w:t></w:r>".repeat(40_000);
+    let field = r#"<w:r><w:fldChar w:fldCharType="begin"/><w:fldChar w:fldCharType="separate"/></w:r>"#;
+    let marks = concat!(
+        r#"<w:noBreakHyphen/><w:sym w:font="Wingdings" w:char="F0FC"/><w:t>x</w:t>"#,
+        r#"<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="dot"/>"#,
+    );
+    let runs = [
+        "<w:r><w:t>x</w:t></w:r>".repeat(100_000),
+        field.repeat(30_000),
+        format!("<w:r>{}</w:r>", marks.repeat(30_000)),
+    ];
+    let runs = runs.concat();
     let columns = r#"<w:gridCol w:w="1"/>"#.repeat(20_000);
     let row = |cells: usize| format!("<w:tr>{}</w:tr>", "<w:tc><w:p/></w:tc>".repeat(cells));
     let spanning = r#"<w:tr><w:tc><w:tcPr><w:gridSpan w:val="20000"/></w:tcPr><w:p/></w:tc></w:tr>"#.repeat(2_000);

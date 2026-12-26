@@ -419,6 +419,7 @@ pub(crate) fn collect_items(
                                 STFldCharType::Begin => field_stack.push(FieldFrame {
                                     locked: field::locked(fc.fld_lock.as_deref()),
                                     form: fc.ff_data.as_deref(),
+                                    in_code: field_stack.last().is_some_and(|around| !around.is_in_result()),
                                     ..FieldFrame::default()
                                 }),
                                 STFldCharType::Separate => {
@@ -437,7 +438,7 @@ pub(crate) fn collect_items(
                                     // A live or document field with no stored
                                     // result still shows its value, in the
                                     // end mark's formatting.
-                                    let visible = field_stack.iter().all(|f| f.in_result);
+                                    let visible = field_stack.last().is_none_or(FieldFrame::is_in_result);
                                     if let Some(text) = frame.running_head.take() {
                                         if visible {
                                             let mark = RunEntry { link: frame.link.clone().or(entry.link.clone()), ..entry.clone() };
@@ -462,11 +463,10 @@ pub(crate) fn collect_items(
                 // Ordinary run: plain text, or a field's result region. A run
                 // inside any enclosing field's instruction (a nested field's
                 // result is part of the outer field's code) is not shown.
-                if !field_stack.is_empty() {
-                    if !field_stack.iter().all(|f| f.in_result) {
+                if let Some(frame) = field_stack.last_mut() {
+                    if !frame.is_in_result() {
                         return;
                     }
-                    let frame = field_stack.last_mut().expect("non-empty");
                     let entry = RunEntry { link: frame.link.clone().or(entry.link), ..entry };
                     if frame.shown.is_some() {
                         if !frame.emitted {
@@ -639,7 +639,7 @@ pub(crate) fn collect_items(
             let base = chunk_base;
             chunk_base += chunk.len();
             if chunk_idx > 0 {
-                let ptab = run_text.ptabs.iter().find(|(at, ..)| *at == base - 1);
+                let ptab = run_text.ptabs.binary_search_by_key(&(base - 1), |(at, ..)| *at).ok().map(|at| &run_text.ptabs[at]);
                 items.push(Item {
                     text: "\t".to_string(),
                     style: style.clone(),
@@ -2937,6 +2937,8 @@ struct FieldFrame<'a> {
     form: Option<&'a ooxml_wml::types::CTFFData>,
     /// True once the `fldChar(separate)` marker has been seen.
     in_result: bool,
+    /// Whether a field around it was in its instruction where it began.
+    in_code: bool,
     /// What it shows in place of its stored result, set when the
     /// instruction ends; `None` for a field whose stored result stays.
     shown: Option<Shown>,
@@ -2968,6 +2970,11 @@ enum Shown {
 }
 
 impl FieldFrame<'_> {
+    /// Whether what comes next is its result, and that of each field around it.
+    fn is_in_result(&self) -> bool {
+        self.in_result && !self.in_code
+    }
+
     /// Read the finished instruction: what it shows, its running head
     /// unless locked, and its link.
     fn resolve(&mut self, dates: &field::DocDates, ctx: &StyleContext) {
@@ -3052,7 +3059,7 @@ struct RunText {
     text: String,
     faces: Vec<FaceSpan>,
     /// Offsets of the break opportunities UAX #14 would report but the document
-    /// forbids — each follows a non-breaking hyphen, which draws as U+002D
+    /// forbids, in order — each follows a non-breaking hyphen, which draws as U+002D
     /// "without that hyphen being a line breaking position" (§17.3.3.18). Only
     /// within the run: one that ends it is a plain hyphen to
     /// [`hold_words`].
@@ -3168,7 +3175,8 @@ impl RunText {
 
     /// The span drawing the character at byte `at`, if any.
     fn face_at(&self, at: usize) -> Option<&FaceSpan> {
-        self.faces.iter().find(|f| f.range.contains(&at))
+        let next = self.faces.partition_point(|f| f.range.end <= at);
+        self.faces.get(next).filter(|f| f.range.contains(&at))
     }
 
     /// The break opportunities in `chunk`, which starts at byte `base` of the
@@ -3180,16 +3188,16 @@ impl RunText {
         let end = base + chunk.len();
         let mut out: Vec<(usize, bool)> = unicode_linebreak::linebreaks(chunk)
             .map(|(i, b)| (i, matches!(b, unicode_linebreak::BreakOpportunity::Mandatory)))
-            .filter(|(i, _)| *i == chunk.len() || !self.no_break.contains(&(base + i)))
+            .filter(|(i, _)| *i == chunk.len() || self.no_break.binary_search(&(base + i)).is_err())
             .collect();
-        for span in &self.faces {
-            for edge in [span.range.start, span.range.end] {
-                if edge > base && edge < end && !out.iter().any(|(i, _)| base + i == edge) {
-                    out.push((edge - base, false));
-                }
-            }
-        }
-        out.sort_unstable_by_key(|(i, _)| *i);
+        let first = self.faces.partition_point(|span| span.range.end <= base);
+        let spans = self.faces[first..].iter().take_while(|span| span.range.start < end);
+        out.extend(spans.flat_map(|span| [span.range.start, span.range.end])
+            .filter(|edge| *edge > base && *edge < end)
+            .map(|edge| (edge - base, false)));
+        // Of two at one place, the one that has to end the line.
+        out.sort_unstable_by_key(|(i, mandatory)| (*i, !mandatory));
+        out.dedup_by_key(|(i, _)| *i);
         out
     }
 }
