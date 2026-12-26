@@ -28,8 +28,9 @@
 //! - A page does not cut the text. It stands whole on the first page that has
 //!   room for it beside its row or its merged rows, aligned in the part of the
 //!   cell there, and it is never laid out longer than the text of a page is high.
-//! - Pictures, shapes and charts in the lines stay upright. A group or a turned
-//!   cell in a table that is turned itself has them as if that ran across.
+//! - Pictures, shapes and charts in the lines stay upright, with their room on the
+//!   page. Those in a table in such a text stay upright too, with the room that
+//!   they have where the table runs across.
 //! - What floats in the cell stands as if the text ran across. The text does not
 //!   go around it, and floating tables stand in the text.
 //! - A text box that is to fit its text keeps the size that the file has, which is
@@ -37,8 +38,8 @@
 //! - A VML box that is turned on its end and has vertical text shows that as it
 //!   says, seen on the page. Its text is as long as the box, and would stand on its
 //!   head if both turned it.
-//! - A table in such a box ends where the box does, and its cells do not cut their
-//!   text.
+//! - A table in a box with vertical text is cut where the box ends, and its cells do
+//!   not cut their own text.
 //!
 //! Deviations, declared:
 //! - The direction of a section (§17.6.20), which its cells take where nothing
@@ -456,8 +457,8 @@ impl TableCellCache {
     }
 
     /// The least length from `at_least` on at which the lines of the cell's
-    /// turned text fit in its width, or are as few as they can be. A search in so
-    /// many steps: each breaks the lines again.
+    /// turned text fit in its width; the greatest that it can use where they fit
+    /// at none. A search in so many steps: each breaks the lines again.
     pub(crate) fn turned_reach(&mut self, at_least: f64, fonts: &FontCache) -> f64 {
         const STEPS: usize = 12;
         let Some(needs) = self.turned.as_ref().map(|text| text.needs) else { return at_least };
@@ -470,9 +471,12 @@ impl TableCellCache {
             self.break_turned(length, fonts);
             self.text_height()
         };
-        let room = width.max(depth(long)) + 0.01;
+        let room = width + 0.01;
         if depth(short) <= room {
             return short;
+        }
+        if depth(long) > room {
+            return long;
         }
         for _ in 0..STEPS {
             if long - short < 1.0 {

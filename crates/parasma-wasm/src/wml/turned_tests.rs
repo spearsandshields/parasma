@@ -176,6 +176,12 @@ fn a_row_is_as_high_as_its_turned_text_needs() {
     assert!(high > word * 1.5, "{high}");
     let exact = row_height(r#"<w:trHeight w:val="600" w:hRule="exact"/>"#, "btLr", &text(&long));
     assert!((39.0..43.0).contains(&exact), "an exact height stays: {exact}");
+    // A cell too narrow for a line gets as high as its text is long, and that is
+    // one line.
+    let viewer = laid(&table(&[150], &[row("", &[cell(150, "btLr", "", &text("three short words"))])]));
+    let (lines, narrow) = first_cell(&viewer);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(narrow.2 < 12.0 && (80.0..130.0).contains(&narrow.3), "{narrow:?}");
     // All lines are in the cell.
     let viewer = laid(&table(&[1500], &[row("", &[cell(1500, "tbRl", "", &text(&long))])]));
     let (lines, cell) = first_cell(&viewer);

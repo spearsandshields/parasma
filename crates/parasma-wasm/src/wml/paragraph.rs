@@ -501,7 +501,13 @@ impl ParagraphCache {
     pub(crate) fn repack(&mut self, content_width: f64, font_cache: &FontCache) {
         self.tab_stops.edges = TabEdges::of(&self.layout, content_width);
         let items: Vec<Item> = match &self.logical_items {
-            Some(items) => items.clone(),
+            Some(items) => {
+                // A paragraph can be long, so not both at once.
+                if !items.is_empty() {
+                    self.lines = Vec::new();
+                }
+                items.clone()
+            }
             None => self.lines.iter_mut()
                 .flat_map(|l| l.items.drain(..).chain(l.dropped_space.take().map(|it| *it)))
                 .collect(),
