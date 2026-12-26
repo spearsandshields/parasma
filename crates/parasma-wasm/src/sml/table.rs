@@ -19,9 +19,9 @@ const REL_TABLE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/r
 /// That of a pivot table part (sheet rels → `xl/pivotTables/pivotTableN.xml`).
 const REL_PIVOT_TABLE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable";
 
-/// The most tables and pivot tables of a workbook that are read, where each column of page
-/// fields counts too, and the most bytes of their parts. Any number of sheets can lead to one
-/// part. Declared: the cells of those after that show their own formats alone.
+/// The most tables and pivot tables of a workbook that are read, where each page field counts
+/// too, and the most bytes of their parts. Any number of sheets can lead to one part. Declared:
+/// the cells of those after that show their own formats alone.
 const MOST_TABLES: usize = 4096;
 const MOST_BYTES: usize = 64 << 20;
 
@@ -349,7 +349,7 @@ pub(super) fn read_tables(pkg: &mut opc::OpcPackage<'_>, book: &WorkbookPart, mu
                 list.push(Area { cells, style: style.clone(), of: Of::PivotTable(Box::new(pivot)) });
                 for PageColumn { cells, filters: buttons } in pages {
                     if left > 0 && free(&list, cells) {
-                        left -= 1;
+                        left = left.saturating_sub((cells.max_row - cells.min_row) as usize + 1);
                         filters.extend(buttons);
                         list.push(Area { cells, style: style.clone(), of: Of::PageFields });
                     }

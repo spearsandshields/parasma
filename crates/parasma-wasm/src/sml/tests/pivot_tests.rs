@@ -310,6 +310,26 @@ fn a_sheet_can_lead_to_one_part_many_times() {
     assert_eq!(seen(&open(STRONG, FAR, &parts), 3, 9), [".........", ".hHHH.hHH", ".HAAL.HAA"]);
 }
 
+/// Each page field takes as much of what a workbook can have as a table does. Sixteen tables with
+/// 255 of them take all of it.
+#[test]
+fn page_fields_count_as_tables_of_the_workbook() {
+    let last = usual(&style(ALL));
+    let pages = format!("<pageFields>{}</pageFields>", r#"<pageField fld="4"/>"#.repeat(255));
+    let part = |n: u8| {
+        let col = char::from(b'A' + n);
+        let location = format!(r#"ref="{col}{0}300:{col}{1}302" firstHeaderRow="1" firstDataRow="1" firstDataCol="1" rowPageCount="255" colPageCount="1""#, 'A', 'B');
+        pivot(&location, COMPACT, (&[0], "i01 g"), (&[], "i00"), &pages)
+    };
+    let shown_after = |count: u8| {
+        let before: Vec<String> = (0..count).map(part).collect();
+        let parts: Vec<(&str, &str)> = before.iter().chain([&last]).map(|part| ("pivotTable", part.as_str())).collect();
+        seen(&open(STRONG, FAR, &parts), 3, 5)
+    };
+    assert_eq!(shown_after(15), [".....", ".hHHH", ".HAAL"]);
+    assert_eq!(shown_after(16), ["....."; 3]);
+}
+
 #[test]
 fn the_rows_that_do_not_show_count_in_the_stripes() {
     let sheet = r#"<sheetData><row r="1"><c r="A1"/></row><row r="5" hidden="1"/><row r="14"><c r="I14"><v>1</v></c></row></sheetData>"#;
