@@ -9,7 +9,6 @@
 use ooxml_wml::types::RunContent;
 use ooxml_xml::{PositionedNode, RawXmlElement, RawXmlNode};
 
-use crate::engine::geom::Insets;
 use crate::engine::images::PictureStyle;
 use crate::engine::raw_xml::{raw_attr, xml_local_name};
 use crate::engine::units::{parse_twips, twips_to_px};
@@ -25,6 +24,7 @@ use crate::wml::float_resolve::Anchor;
 use crate::wml::linked::text_box_content;
 use crate::wml::render::{fitted_size, FitToText};
 use crate::wml::section::PageGeometry;
+use crate::wml::turned::TextFlow;
 
 /// The elements of a `w:pict` or a `w:object`: its VML shapes and
 /// shapetypes, and an object's `o:OLEObject`.
@@ -171,6 +171,7 @@ pub(crate) fn legacy_vml(
         story,
         insets,
         fit_to_text,
+        flow,
     } = shape.kind
     {
         let content = text_box_content(elem, story)?;
@@ -181,10 +182,14 @@ pub(crate) fn legacy_vml(
                 _ => (200.0, 100.0),
             },
         );
-        if let Some(fit) = fit.filter(|_| fit_to_text) {
+        let (flow, text_transform) = TextFlow::of_vml(flow, shape.transform());
+        if let Some(fit) = fit.filter(|_| fit_to_text && !flow.is_on_end()) {
             size = fitted_size(fit, &content, size, insets, shape.paint(size).text);
         }
-        let text_box = text_box(&shape, content, insets, size);
+        let mut text_box = text_box(&shape, content, size);
+        text_box.frame.flow = flow;
+        text_box.frame.text_transform = text_transform;
+        text_box.frame.set_insets(insets, size);
         return Some((
             Legacy::Shape(Box::new(text_box)),
             anchor(elem, &shape.style, size),
@@ -343,16 +348,11 @@ fn relative_size(style: &VmlStyle, (width, height): (f64, f64)) -> (f64, f64) {
     (across, down)
 }
 
-/// The text box of `shape`, which holds `content` with `insets`, `size` px:
+/// The text box of `shape`, which holds `content`, `size` px:
 /// the shape ([`shape_of`]) with its story, or its part of one.
-///
-/// Declared, not measured in Word: the text turns with the box and is not
-/// mirrored, a vertical flip turning it half round, as a DrawingML text
-/// box's does ([`Transform::text`](crate::engine::transform::Transform::text)).
 fn text_box(
     shape: &VmlShape,
     content: BoxContent,
-    insets: Insets,
     size: (f64, f64),
 ) -> ExtractedTextBox {
     let mut text_box = shape_of(shape, size);
@@ -362,8 +362,6 @@ fn text_box(
         VmlTextAnchor::Middle => TextBoxAnchor::Center,
         VmlTextAnchor::Bottom => TextBoxAnchor::Bottom,
     };
-    text_box.frame.text_transform = text_box.frame.transform.text(None, false);
-    text_box.frame.insets = insets.inside(text_box.frame.text_room(), size.0);
     text_box
 }
 

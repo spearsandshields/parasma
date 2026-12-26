@@ -176,6 +176,10 @@ are held stable regardless.
   make it, and higher where the turned text needs that. Such a text can be selected,
   found and clicked where it stands, East Asian letters stay upright where the file says
   so, and pictures stay upright.
+- Documents: the vertical text of a text box or a shape runs up or down it, as its file
+  says, in both forms in which Word writes a text box. It was drawn across and cut at
+  the foot of a narrow box. Its lines wrap at the height of the box, its margins stay on
+  their sides, and search and links find it where it stands.
 - Documents: a table with text around it stands where the file puts it, and the
   text goes around it, as in Word. It stood in the text like any other table,
   at the left. One without room on its page goes on over the next pages, and

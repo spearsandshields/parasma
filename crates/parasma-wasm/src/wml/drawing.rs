@@ -31,6 +31,7 @@ use crate::wml::float_resolve::Anchor;
 use crate::wml::page::AnchoredImageLayout;
 use crate::wml::linked::{text_box_content, Link};
 use crate::wml::render::{fitted_size, FitToText};
+use crate::wml::turned::TextFlow;
 use ooxml_dml::types::{STSchemeColorVal, ShapeStyle};
 use ooxml_wml::ext::DrawingExt;
 use ooxml_wml::types::CTTxbxContent;
@@ -540,7 +541,8 @@ pub(crate) struct TextBoxFrame {
     /// model's; a VML box's fill and line are solid.
     pub(crate) paint: ShapePaint,
     /// Its inner margins, inside the text rectangle of its outline
-    /// ([`ShapePaint::text`]).
+    /// ([`ShapePaint::text`]), on the sides of the frame that its text is laid out
+    /// in ([`TextFlow::frame_insets`]).
     pub(crate) insets: Insets,
     pub(crate) anchor: TextBoxAnchor,
     /// The colour of text that sets none of its own: a shape style's
@@ -553,6 +555,8 @@ pub(crate) struct TextBoxFrame {
     /// How its text turns on the same frame: with the box, never mirrored
     /// ([`Transform::text`]).
     pub(crate) text_transform: Transform,
+    /// How the lines of its text run in the box.
+    pub(crate) flow: TextFlow,
 }
 
 impl Default for TextBoxFrame {
@@ -564,16 +568,22 @@ impl Default for TextBoxFrame {
             text_color: None,
             transform: Transform::default(),
             text_transform: Transform::default(),
+            flow: TextFlow::default(),
         }
     }
 }
 
 impl TextBoxFrame {
-    /// Where its outline lets its text stand, in the frame as the text lies.
+    /// Where its outline lets its text stand, in the frame that this is laid out in.
     pub(crate) fn text_room(&self) -> Insets {
         // How a frame turns does not depend on where it is.
         let place = |turn: &Transform| turn.matrix((0.0, 0.0, 0.0, 0.0));
-        self.paint.text.for_text(&place(&self.transform), &place(&self.text_transform), false)
+        self.flow.frame_insets(self.paint.text.for_text(&place(&self.transform), &place(&self.text_transform), false))
+    }
+
+    /// Take the inner margins `insets` of the box, which is `size` px.
+    pub(crate) fn set_insets(&mut self, insets: Insets, size: (f64, f64)) {
+        self.insets = self.flow.frame_insets(insets).inside(self.text_room(), self.flow.frame_size(size).0);
     }
 
     /// The colour the box's automatic text is read against
@@ -596,7 +606,7 @@ impl TextBoxFrame {
     pub(crate) fn dump_into(&self, out: &mut String) {
         use crate::engine::shape::{BlipLook, LineEnds, PictureFill};
         use std::fmt::Write;
-        let TextBoxFrame { paint, insets, anchor, text_color, transform, text_transform } = self;
+        let TextBoxFrame { paint, insets, anchor, text_color, transform, text_transform, flow } = self;
         let ShapePaint { geometry, text: _, fill, outline, ends, effects } = paint;
         let Insets { left, top, right, bottom } = insets;
         let fill_token = match fill {
@@ -639,6 +649,9 @@ impl TextBoxFrame {
             if *turn != Transform::default() {
                 let _ = write!(out, " {name}{}{}{}", turn.angle(), if turn.flip_h { "h" } else { "" }, if turn.flip_v { "v" } else { "" });
             }
+        }
+        if *flow != TextFlow::default() {
+            let _ = write!(out, " {flow:?}");
         }
     }
 }
@@ -861,7 +874,8 @@ fn wsp_frame(
     let body = child(wsp, "bodyPr");
     let body_rot = body.and_then(|b| raw_attr(b, "rot")).and_then(|v| v.trim().parse().ok());
     let upright = body.and_then(|b| raw_attr(b, "upright")).is_some_and(|v| matches!(v.trim(), "1" | "true"));
-    let mut frame = TextBoxFrame { transform, text_transform: transform.text(body_rot, upright), ..TextBoxFrame::default() };
+    let flow = body.map_or(TextFlow::default(), |body| TextFlow::of_shape(wsp, body));
+    let mut frame = TextBoxFrame { transform, text_transform: transform.text(body_rot, upright), flow, ..TextBoxFrame::default() };
     let style = child(wsp, "style").and_then(parse_as::<ShapeStyle>);
     let scheme = |v: &STSchemeColorVal| scheme_hex(theme, v);
     let paint = |size| match &props {
@@ -871,14 +885,14 @@ fn wsp_frame(
     frame.paint = paint(written);
     let insets = body.map_or_else(Insets::text_default, body_insets);
     let fits = body.is_some_and(|b| child(b, "spAutoFit").is_some());
-    let size = match fit.filter(|_| fits) {
+    let size = match fit.filter(|_| fits && !flow.is_on_end()) {
         Some((fit, content)) => fitted_size(fit, content, written, insets, frame.paint.text),
         None => written,
     };
     if size != written {
         frame.paint = paint(size);
     }
-    frame.insets = insets.inside(frame.text_room(), size.0);
+    frame.set_insets(insets, size);
     // Text colour from the style's font reference, whatever the geometry.
     frame.text_color = style.as_ref().and_then(|st| color_css(st.font_ref.color_choice.as_deref(), &scheme));
 

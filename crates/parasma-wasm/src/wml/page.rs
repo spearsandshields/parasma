@@ -858,7 +858,7 @@ pub(crate) struct PagedTableRow {
     pub(crate) height_px: f64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct PagedTableCell {
     /// The cell's lines and those of the tables nested in it, in the
     /// document's order.

@@ -229,7 +229,7 @@ impl Transform {
     /// from 45° up to 135° (both ends measured in Word), and half a turn on,
     /// from 225° up to 315° (declared, not measured).
     pub(crate) fn on_end(&self) -> bool {
-        (2_700_000..8_100_000).contains(&(self.angle() % 10_800_000))
+        (2_700_000..8_100_000).contains(&self.angle().rem_euclid(10_800_000))
     }
 
     /// Whether it rotates the frame: a flip alone leaves the frame where it is.
@@ -531,6 +531,10 @@ pub(crate) mod tests {
         assert_points(&[(x, y), (w, h)], &[(85.0, -55.0), (50.0, 200.0)], "bounds");
         for upright in [Transform::default(), Transform::of(None, true, true)] {
             assert_eq!(upright.bounds(frame), frame);
+        }
+        // A VML shape can turn to the left (`rotation:-90`).
+        for (degrees, on_end) in [(90.0_f64, true), (-90.0, true), (-270.0, true), (-180.0, false), (-10.0, false)] {
+            assert_eq!(Transform { rot: degrees.to_radians(), ..Transform::default() }.on_end(), on_end, "{degrees}");
         }
     }
 

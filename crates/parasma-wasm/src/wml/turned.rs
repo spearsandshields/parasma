@@ -1,5 +1,7 @@
 //! Text whose lines do not run across the page: that of a table cell with a
-//! text direction (`w:textDirection`, §17.4.72).
+//! text direction (`w:textDirection`, §17.4.72) and of a text box with
+//! vertical text (`bodyPr@vert`, §21.1.2.1.1; VML `layout-flow`, Part 4
+//! §19.1.2.22).
 //!
 //! Such a text is laid out as any other, in a frame that lies on its side: as
 //! wide as its cell is high, and as deep as that is wide. Then each line is put
@@ -30,20 +32,36 @@
 //!   cell in a table that is turned itself has them as if that ran across.
 //! - What floats in the cell stands as if the text ran across. The text does not
 //!   go around it, and floating tables stand in the text.
+//! - A text box that is to fit its text keeps the size that the file has, which is
+//!   the one Word fitted it to.
+//! - A VML box that is turned on its end and has vertical text shows that as it
+//!   says, seen on the page. Its text is as long as the box, and would stand on its
+//!   head if both turned it.
+//! - A table in such a box ends where the box does, and its cells do not cut their
+//!   text.
 //!
 //! Deviations, declared:
 //! - The direction of a section (§17.6.20), which its cells take where nothing
 //!   gives them one, and that of a paragraph (§17.3.1.41) are not read.
+//! - Letters that stand on one another (`wordArtVert`, `wordArtVertRtl`) turn as
+//!   those of `vert` do.
 
+use ooxml_dml::types::CTTextBodyProperties;
 use ooxml_wml::types::STTextDirection;
+use ooxml_xml::RawXmlElement;
 use wasm_bindgen::JsValue;
 
 use crate::engine::fonts::FontCache;
+use crate::engine::geom::Insets;
 use crate::engine::paint::Painter;
+use crate::engine::raw_xml::raw_attr;
+use crate::engine::text_body::{text_quarter, Flow, Upright};
 use crate::engine::transform::{Transform, Xywh};
+use crate::engine::typed_xml::parse_as;
+use crate::engine::vml::VmlFlow;
 use crate::wml::content_width::ContentWidth;
 use crate::wml::linebreak::Item;
-use crate::wml::page::{BlockCache, PagedLine, PagedTableCell, PagedTableRow};
+use crate::wml::page::{BlockCache, PagedLine, PagedTableCell, PagedTableRow, PlacedStory};
 use crate::wml::paragraph::{LineAlign, ParagraphCache, Side};
 use crate::wml::table::{CellDiagonals, CellVAlign, TableCellCache};
 use crate::wml::vml::page_text_height;
@@ -89,7 +107,7 @@ impl LineTurn {
     }
 }
 
-/// How the lines of a cell stand, and in which order.
+/// How the lines of a cell or a box stand, and in which order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TextFlow {
     pub(crate) turn: LineTurn,
@@ -116,9 +134,98 @@ impl TextFlow {
         }
     }
 
-    /// Whether the text lies on its side in its cell.
+    /// That of the text box of a shape, `wsp`, with the properties `body`
+    /// (§20.4.2.42, §21.1.2.1.1).
+    pub(crate) fn of_shape(wsp: &RawXmlElement, body: &RawXmlElement) -> Self {
+        if raw_attr(wsp, "normalEastAsianFlow").is_some_and(|v| matches!(v.trim(), "1" | "true")) {
+            return Self::of_direction(STTextDirection::TbV);
+        }
+        let body = raw_attr(body, "vert").and_then(|_| parse_as::<CTTextBodyProperties>(body));
+        body.map_or(Self::default(), |body| {
+            let (lines, angle) = (Flow::of(&body), text_quarter(&body).map_or(0, |(angle, _)| angle));
+            Self::new((angle / QUARTER) as u8, lines.upright == Upright::EastAsian, lines.is_upwards)
+        })
+    }
+
+    /// That of a VML text box, which `turn` turns, and how its text turns with it.
+    ///
+    /// Declared, not measured in Word: the text turns with the box and is not
+    /// mirrored, a vertical flip turning it half round, as a DrawingML text
+    /// box's does ([`Transform::text`]).
+    pub(crate) fn of_vml(flow: VmlFlow, turn: Transform) -> (Self, Transform) {
+        let own = match flow {
+            VmlFlow::Horizontal => Self::default(),
+            VmlFlow::HorizontalIdeographic => Self::new(0, true, false),
+            VmlFlow::Vertical => Self::new(1, false, false),
+            VmlFlow::VerticalIdeographic => Self::new(1, true, false),
+            VmlFlow::BottomToTop => Self::new(3, false, false),
+        };
+        if own.is_on_end() && turn.on_end() {
+            return (Self::new(0, own.turn.turns_letters_back, false), own.turn.transform());
+        }
+        (own, turn.text(None, false))
+    }
+
+    /// Whether the text lies on its side in its cell or box.
     pub(crate) fn is_on_end(self) -> bool {
         self.turn.is_on_end()
+    }
+
+    /// The size of the frame that the text of a box of `size` is laid out in.
+    pub(crate) fn frame_size(self, size: (f64, f64)) -> (f64, f64) {
+        if self.is_on_end() { (size.1, size.0) } else { size }
+    }
+
+    /// The `insets` of a box, as that frame has them.
+    pub(crate) fn frame_insets(self, insets: Insets) -> Insets {
+        let Insets { left, top, right, bottom } = match self.turn.quarters {
+            1 => insets.turned_right(),
+            3 => insets.turned_left(),
+            _ => insets,
+        };
+        if self.is_mirrored { Insets { left, top: bottom, right, bottom: top } } else { Insets { left, top, right, bottom } }
+    }
+
+    /// The text `story` of a box of `size`, laid out in that frame, put in the box.
+    pub(crate) fn stand(self, story: PlacedStory, size: (f64, f64)) -> PlacedStory {
+        let PlacedStory { mut lines, mut rows, mut floats } = story;
+        if self.turn.turns_letters_back {
+            let in_rows = rows.iter_mut().flat_map(|row| &mut row.cells).flat_map(|cell| &mut cell.lines);
+            lines.iter_mut().chain(in_rows).for_each(|line| line.turn.turns_letters_back = true);
+        }
+        if !self.is_on_end() {
+            return PlacedStory { lines, rows, floats };
+        }
+        let stand = Stand { flow: self, area: (0.0, 0.0, size.0, size.1) };
+        lines.iter_mut().for_each(|line| stand.line(line));
+        // The cells do not stand in rows any more, so one cell holds them all.
+        if !rows.is_empty() {
+            let mut all = PagedTableCell { width_px: size.0, height_px: size.1, ..PagedTableCell::default() };
+            for mut row in rows {
+                let mut nested = Vec::new();
+                for cell in &mut row.cells {
+                    all.lines.append(&mut cell.lines);
+                    nested.append(&mut cell.nested);
+                }
+                all.nested.push(row);
+                all.nested.append(&mut nested);
+            }
+            all.lines.iter_mut().for_each(|line| stand.line(line));
+            all.nested = all.nested.iter().flat_map(|row| stand.cells(row)).collect();
+            rows = vec![PagedTableRow::new(vec![all], 0.0, size.1)];
+        }
+        // What floats in them stays upright, with its middle where that was.
+        let moved = |(x, y, w, h): Xywh| {
+            let (cx, cy, ..) = stand.rect((x + w / 2.0, y + h / 2.0, 0.0, 0.0));
+            (cx - w / 2.0, cy - h / 2.0)
+        };
+        for ai in &mut floats.images {
+            (ai.x, ai.y) = moved(ai.frame());
+        }
+        for tb in &mut floats.text_boxes {
+            (tb.x, tb.y) = moved((tb.x, tb.y, tb.width_px, tb.height_px));
+        }
+        PlacedStory { lines, rows, floats }
     }
 }
 

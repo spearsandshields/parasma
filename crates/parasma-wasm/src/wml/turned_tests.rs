@@ -27,7 +27,7 @@ fn drawn_texts(cmds: &[DrawCmd]) -> Vec<(String, (f64, f64), f64)> {
             DrawCmd::Translate { x, y } => Mat { e: *x, f: *y, ..Mat::IDENTITY },
             DrawCmd::Rotate { angle } => Mat { a: angle.cos(), b: angle.sin(), c: -angle.sin(), d: angle.cos(), e: 0.0, f: 0.0 },
             DrawCmd::FillText { text, x, y } => {
-                out.push((text.replace('\u{200c}', "").trim().to_string(), now.apply(*x, *y), now.b.atan2(now.a).to_degrees().round()));
+                out.push((text.replace('\u{200c}', "").trim().to_string(), now.apply(*x, *y), now.b.atan2(now.a).to_degrees().round() + 0.0));
                 continue;
             }
             _ => continue,
@@ -391,6 +391,192 @@ fn a_turned_cell_of_no_width_or_no_height_or_no_end_is_laid_out() {
                 let (x, y, w, h) = line.box_on_page();
                 assert!([x, y, w, h].iter().all(|v| v.is_finite()), "{width} {height}");
             }
+        }
+    }
+}
+
+/// A DrawingML text box `w` by `h` px in a line of its own, with the attributes
+/// `body` of its `bodyPr`, no inner margins and `content`.
+fn text_box(w: u32, h: u32, wsp: &str, body: &str, content: &str) -> String {
+    let emu = |px: u32| px * 9525;
+    format!(
+        r#"<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="1" name="b"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" {wsp}><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent>{content}</w:txbxContent></wps:txbx><wps:bodyPr lIns="0" tIns="0" rIns="0" bIns="0" {body}/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#,
+        cx = emu(w), cy = emu(h),
+    )
+}
+
+/// A VML text box, 150 by 75 pt unless `shape` says more, with `textbox` in the
+/// style of its text.
+fn vml_box(shape: &str, textbox: &str, content: &str) -> String {
+    format!(r#"<w:p><w:r><w:pict><v:rect xmlns:v="urn:schemas-microsoft-com:vml" style="width:150pt;height:75pt;{shape}"><v:textbox style="{textbox}" inset="0,0,0,0"><w:txbxContent>{content}</w:txbxContent></v:textbox></v:rect></w:pict></w:r></w:p>"#)
+}
+
+/// The frame of the first drawing of the first page.
+fn first_box(viewer: &Viewer) -> Xywh {
+    let pages = viewer.pages.borrow();
+    let frame = pages[0].elements.iter().find_map(|e| match e {
+        PageElement::Line(line) => line.drawings().next().map(|(_, frame, _)| frame),
+        PageElement::TableRow(_) => None,
+    });
+    frame.expect("a box")
+}
+
+/// Where a text stands: at which side of `frame` its first line is, and the way
+/// it runs.
+fn stands(viewer: &Viewer, s: &str) -> (&'static str, f64) {
+    let (x, y, w, h) = first_box(viewer);
+    let texts = drawn_texts(&first_page(viewer));
+    let (_, at, angle) = texts.iter().find(|(text, ..)| text == s).unwrap_or_else(|| panic!("{s}: {texts:?}")).clone();
+    let near = |a: f64, b: f64| (a - b).abs() < 20.0;
+    let side = match (near(at.0, x), near(at.0, x + w), near(at.1, y), near(at.1, y + h)) {
+        (true, _, true, _) => "top left",
+        (_, true, true, _) => "top right",
+        (true, _, _, true) => "bottom left",
+        _ => "elsewhere",
+    };
+    (side, angle)
+}
+
+#[test]
+fn the_text_of_a_box_runs_as_its_properties_say() {
+    let content = text("one") + &text("two");
+    for (body, wanted) in [
+        ("", ("top left", 0.0)),
+        (r#"vert="horz""#, ("top left", 0.0)),
+        (r#"vert="vert""#, ("top right", 90.0)),
+        (r#"vert="eaVert""#, ("top right", 90.0)),
+        (r#"vert="vert270""#, ("bottom left", -90.0)),
+        (r#"vert="vert270" upright="1""#, ("bottom left", -90.0)),
+        (r#"vert="mongolianVert""#, ("top left", 90.0)),
+        (r#"vert="wordArtVertRtl""#, ("top right", 90.0)),
+    ] {
+        assert_eq!(stands(&laid(&text_box(200, 100, "", body, &content)), "one"), wanted, "{body}");
+    }
+    for (style, wanted) in [
+        ("", ("top left", 0.0)),
+        ("layout-flow:vertical", ("top right", 90.0)),
+        ("layout-flow:vertical-ideographic", ("top right", 90.0)),
+        ("layout-flow:vertical;mso-layout-flow-alt:bottom-to-top", ("bottom left", -90.0)),
+        ("mso-layout-flow-alt:bottom-to-top", ("bottom left", -90.0)),
+        ("layout-flow:horizontal-ideographic", ("top left", 0.0)),
+    ] {
+        assert_eq!(stands(&laid(&vml_box("", style, &content)), "one"), wanted, "{style}");
+    }
+}
+
+#[test]
+fn letters_of_a_box_stand_upright_where_it_says_so() {
+    let shown = |wsp: &str, body: &str| {
+        let texts = drawn_texts(&first_page(&laid(&text_box(200, 100, wsp, body, &text("ab日本")))));
+        texts.into_iter().map(|(text, _, angle)| format!("{text}{angle}")).collect::<Vec<_>>()
+    };
+    assert_eq!(shown("", r#"vert="eaVert""#), ["ab90", "日0", "本0"]);
+    assert_eq!(shown("", r#"vert="mongolianVert""#), ["ab90", "日0", "本0"]);
+    // Whatever `vert` says, the text flows as `tbV` does.
+    assert_eq!(shown(r#"normalEastAsianFlow="1""#, r#"vert="vert""#), ["ab0", "日-90", "本-90"]);
+}
+
+#[test]
+fn turned_text_in_a_box_wraps_at_its_height_and_aligns_across_its_width() {
+    let long = "words that need more than a line ".repeat(4);
+    let viewer = laid(&text_box(200, 100, "", r#"vert="vert""#, &text(&long)));
+    let frame = first_box(&viewer);
+    let texts = drawn_texts(&first_page(&viewer));
+    assert!(texts.len() > 4, "{texts:?}");
+    assert!(texts.iter().all(|(_, (x, y), _)| is_in((*x, *y, 0.0, 0.0), frame)), "{texts:?} in {frame:?}");
+    // `anchor` goes across the lines: `b` is the left of a text that goes down.
+    let across = |anchor: &str| {
+        let viewer = laid(&text_box(200, 100, "", &format!(r#"vert="vert" anchor="{anchor}""#), &text("one")));
+        let at = drawn_texts(&first_page(&viewer)).into_iter().find(|(text, ..)| text == "one").expect("drawn").1;
+        at.0 - first_box(&viewer).0
+    };
+    let (top, middle, bottom) = (across("t"), across("ctr"), across("b"));
+    assert!(top > 180.0 && (90.0..110.0).contains(&middle) && bottom < 20.0, "{top} {middle} {bottom}");
+}
+
+#[test]
+fn the_margins_of_a_box_stay_on_their_sides() {
+    let viewer = laid(&text_box(200, 100, "", r#"vert="vert270""#, &text("one")).replace(r#"lIns="0""#, r#"lIns="381000""#).replace(r#"bIns="0""#, r#"bIns="190500""#));
+    let (x, y, _, h) = first_box(&viewer);
+    let (_, at, _) = drawn_texts(&first_page(&viewer)).into_iter().find(|(text, ..)| text == "one").expect("drawn");
+    assert!((y + h - at.1 - 20.0).abs() < 0.01, "the lines start 20 px above the foot: {at:?}");
+    assert!((50.0..60.0).contains(&(at.0 - x)), "the first baseline is an ascent from 40 px in: {at:?}");
+}
+
+#[test]
+fn a_box_on_its_end_with_vertical_text_shows_it_as_it_says() {
+    for turn in ["rotation:-90", "rotation:270"] {
+        let viewer = laid(&vml_box(turn, "layout-flow:vertical;mso-layout-flow-alt:bottom-to-top", &text("one")));
+        let texts = drawn_texts(&first_page(&viewer));
+        assert_eq!(texts[0].2, -90.0, "{turn}: not on its head: {texts:?}");
+    }
+}
+
+#[test]
+fn a_table_and_a_shape_in_a_box_stand_with_its_text() {
+    let shape = r#"<w:p><w:r><w:pict><v:rect xmlns:v="urn:schemas-microsoft-com:vml" style="width:45pt;height:15pt" fillcolor="red"/></w:pict></w:r></w:p>"#;
+    let inner = table(&[700, 700], &[row("", &[
+        cell(700, "lrTb", r#"<w:shd w:val="clear" w:color="auto" w:fill="00FF00"/>"#, &text("in")), cell(700, "tbRl", "", &text("on")),
+    ])]);
+    let viewer = laid(&text_box(200, 150, "", r#"vert="vert""#, &(inner + shape + &text("after"))));
+    let frame = first_box(&viewer);
+    let pages = viewer.pages.borrow();
+    let PageElement::Line(line) = &pages[0].elements[0] else { panic!("the line of the box") };
+    let story = line.segments[0].items[0].text_box.as_ref().expect("its text");
+    let host = &story.rows[0].cells[0];
+    assert_eq!((host.width_px, host.height_px), (200.0, 150.0), "one cell holds the table");
+    let green = host.nested.iter().find(|r| r.cells[0].fill_color.is_some()).expect("the shaded cell");
+    assert!((green.height_px - 700.0 / 15.0).abs() < 0.1, "as high as its column is wide");
+    let (item, held, turn) = story.lines.iter().flat_map(|l| l.drawings()).next().expect("the shape");
+    assert_eq!((held.2, held.3, turn.angle(), item.width), (60.0, 20.0, 0, 20.0));
+    drop(pages);
+    let angle = |s: &str| drawn_texts(&first_page(&viewer)).into_iter().find(|(text, ..)| text == s).unwrap_or_else(|| panic!("{s}"));
+    assert_eq!((angle("in").2, angle("on").2, angle("after").2), (90.0, 180.0, 90.0));
+    for s in ["in", "on", "after"] {
+        let (x, y) = angle(s).1;
+        assert!(is_in((x, y, 0.0, 0.0), frame), "{s} at {x} {y} in {frame:?}");
+    }
+}
+
+#[test]
+fn a_match_and_a_link_in_a_box_are_where_its_letters_are() {
+    let link = r#"<w:p><w:hyperlink w:anchor="there"><w:r><w:t>link</w:t></w:r></w:hyperlink></w:p>"#;
+    for body in [r#"vert="vert""#, r#"vert="vert270""#] {
+        let viewer = laid(&text_box(200, 100, "", body, &(text("alpha beta") + link)));
+        let frame = first_box(&viewer);
+        let page = viewer.pages.borrow()[0].clone();
+        let hits = viewer.collect_search_rects(0, &page, "beta", SearchOpts::default());
+        let [found] = &hits[0].rects[..] else { panic!("one place") };
+        let links = page.link_rects();
+        let [link] = &links[..] else { panic!("one link") };
+        for (what, rect) in [("the match", (found.x, found.y, found.w, found.h)), ("the link", (link.x, link.y, link.w, link.h))] {
+            assert!(rect.3 > rect.2 && is_in(rect, frame), "{body}: {what} at {rect:?} in {frame:?}");
+        }
+        let at = drawn_texts(&first_page(&viewer)).into_iter().find(|(text, ..)| text.contains("beta")).expect("drawn").1;
+        assert!((found.x..found.x + found.w).contains(&at.0), "{body}: its baseline {at:?} is in {:?}", (found.x, found.w));
+    }
+}
+
+#[test]
+fn a_story_goes_on_from_one_box_with_vertical_text_to_the_next() {
+    let long = "words of a story in two boxes ".repeat(8);
+    let content = |n: u32| if n == 0 { format!(r#"<wps:txbx id="1"><w:txbxContent>{}</w:txbxContent></wps:txbx>"#, text(&long)) } else { r#"<wps:linkedTxbx id="1" seq="1"/>"#.to_string() };
+    let boxes: String = (0..2).map(|n| {
+        text_box(60, 100, "", r#"vert="vert""#, "@").replace(r#"<wps:txbx><w:txbxContent>@</w:txbxContent></wps:txbx>"#, &content(n))
+    }).collect();
+    let texts = drawn_texts(&first_page(&laid(&boxes)));
+    assert!(texts.iter().all(|(_, _, angle)| *angle == 90.0), "{texts:?}");
+    let highest = texts.iter().map(|(_, (_, y), _)| *y).fold(f64::INFINITY, f64::min);
+    assert!(texts.iter().any(|(_, (_, y), _)| *y > highest + 99.0), "both boxes have some: {texts:?}");
+}
+
+#[test]
+fn a_box_of_no_size_with_vertical_text_is_laid_out() {
+    let long = text(&"word ".repeat(2_000));
+    for (w, h) in [(0, 0), (0, 100), (200, 0), (30_000, 1)] {
+        for body in [r#"vert="vert""#, r#"vert="mongolianVert" anchor="ctr""#, r#"vert="vert270" lIns="9525000" tIns="9525000""#] {
+            let viewer = laid(&text_box(w, h, "", body, &(long.clone() + &text_box(5, 5, "", body, &long))));
+            first_page(&viewer);
         }
     }
 }

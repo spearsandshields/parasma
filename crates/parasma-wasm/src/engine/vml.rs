@@ -368,14 +368,40 @@ impl VmlRule {
     }
 }
 
+/// How the lines of a VML text box run: the `layout-flow` of its style, or
+/// `mso-layout-flow-alt`, which stands in for it where they go up (Part 4
+/// §19.1.2.22).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum VmlFlow {
+    #[default]
+    Horizontal,
+    HorizontalIdeographic,
+    Vertical,
+    VerticalIdeographic,
+    BottomToTop,
+}
+
+impl VmlFlow {
+    fn of(style: &[(String, String)]) -> Self {
+        let last = |key: &str| style.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        match (last("mso-layout-flow-alt"), last("layout-flow")) {
+            (Some("bottom-to-top"), _) => VmlFlow::BottomToTop,
+            (_, Some("horizontal-ideographic")) => VmlFlow::HorizontalIdeographic,
+            (_, Some("vertical")) => VmlFlow::Vertical,
+            (_, Some("vertical-ideographic")) => VmlFlow::VerticalIdeographic,
+            _ => VmlFlow::Horizontal,
+        }
+    }
+}
+
 /// What a VML shape holds, its first of a text box, a text path and a
 /// picture; or what it is, a horizontal rule; or nothing but its outline.
 pub(crate) enum VmlKind<'a> {
     /// `v:textbox` (Part 4 §19.1.2.22) holding a story, its `txbxContent`
     /// (§14.9.1), which the format reads; its inner margins;
-    /// and whether its style says `mso-fit-shape-to-text`,
+    /// whether its style says `mso-fit-shape-to-text`,
     /// that the shape stretches to fit its text, which the format lays out
-    /// to know how far. A `v:textbox` holding no story, as Word writes one
+    /// to know how far; and how its lines run. A `v:textbox` holding no story, as Word writes one
     /// on a plain shape, makes no text box: the shape is what else it holds or
     /// is. Word writes one so on a box linked to the box before it too, which
     /// the format gives an empty story before it is read here.
@@ -383,6 +409,7 @@ pub(crate) enum VmlKind<'a> {
         story: &'a RawXmlElement,
         insets: Insets,
         fit_to_text: bool,
+        flow: VmlFlow,
     },
     /// `v:textpath` (§19.1.2.23) on a plain-text WordArt shape, as in Word's
     /// text watermark: a line of text stretched across the shape.
@@ -794,11 +821,12 @@ impl<'a> VmlShape<'a> {
             .child("textbox")
             .and_then(|textbox| Some((textbox, raw_children(textbox, "txbxContent").next()?)));
         let kind = if let Some((textbox, story)) = text_box {
+            let style = Source::Element(textbox).style();
             VmlKind::TextBox {
                 story,
                 insets: insets(raw_attr(textbox, "inset")),
-                fit_to_text: Source::Element(textbox)
-                    .style()
+                flow: VmlFlow::of(&style),
+                fit_to_text: style
                     .iter()
                     .rev()
                     .find(|(k, _)| k == "mso-fit-shape-to-text")

@@ -54,7 +54,7 @@ use crate::engine::vml::next_textbox;
 use crate::wml::content_walk::{
     drawn_boxes, for_each_content_mut, paragraph_runs, run_is_hidden, walk_drawn, ContentMut,
 };
-use crate::wml::drawing::{find_txbx_content_in, BoxContent, ExtractedTextBox, GroupMember};
+use crate::wml::drawing::{find_txbx_content_in, BoxContent, ExtractedTextBox, GroupMember, TextBoxFrame};
 use crate::wml::linebreak::OPEN_COMMENT_IDS;
 use crate::wml::loader::{each_text_once, HdrFtrPart, Section};
 use crate::wml::page::PlacedStory;
@@ -73,7 +73,8 @@ pub(crate) struct Chain {
     laid: RefCell<(u64, Rc<Vec<Part>>)>,
 }
 
-/// What a box gives its part of a story.
+/// What a box gives its part of a story: the frame that this is laid out in,
+/// which lies on its side in one with vertical text (`wml::turned`).
 #[derive(Clone, Copy)]
 struct Slot {
     size: (f64, f64),
@@ -576,10 +577,10 @@ fn fill_slots(
     styles: &StyleContext,
     drafts: &mut Drafts,
 ) {
-    let mut fill = |content: &Option<BoxContent>, size: (f64, f64), insets: Insets| {
+    let mut fill = |content: &Option<BoxContent>, size: (f64, f64), frame: &TextBoxFrame| {
         if let Some(BoxContent::Linked(link)) = content {
             if let Some(slot) = draft(drafts, *link).and_then(|c| c.boxes.get_mut(link.part)) {
-                *slot = Some(Slot { size, insets });
+                *slot = Some(Slot { size: frame.flow.frame_size(size), insets: frame.insets });
             }
         }
     };
@@ -594,7 +595,7 @@ fn fill_slots(
                 frame,
             } in drawn_boxes(run, theme)
             {
-                fill(&content, size, frame.insets);
+                fill(&content, size, &frame);
                 let Some(BoxContent::Group(members)) = content else {
                     continue;
                 };
@@ -605,7 +606,7 @@ fn fill_slots(
                         content,
                     } = member
                     {
-                        fill(&content, (width, height), frame.insets);
+                        fill(&content, (width, height), &frame);
                     }
                 }
             }

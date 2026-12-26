@@ -33,6 +33,7 @@ use crate::wml::floating_table::{set_text_around, FloatingTable, Host};
 use crate::wml::table::{layout_table, OpenMerges, TableCache};
 use crate::wml::table_grid::TableHost;
 use crate::wml::text_frame::lift;
+use crate::wml::turned::TextFlow;
 
 /// A story laid out at its band's width: its blocks in document order, and
 /// the height of the stack they make.
@@ -237,6 +238,18 @@ impl StoryCache {
             }
         }
         total_height
+    }
+
+    /// Give the drawings set in its lines, which are to run by `flow`, the room that
+    /// they take there upright, in a text `width` px wide.
+    pub(crate) fn keep_drawings_upright(&mut self, flow: TextFlow, width: f64, font_cache: &FontCache) {
+        for block in &mut self.blocks {
+            if let BlockCache::Paragraph(para) = block {
+                para.keep_drawings_upright(flow.turn);
+                para.repack(width, font_cache);
+            }
+        }
+        self.total_height = Self::height_of(&self.blocks);
     }
 
     /// Set the story, a header's or a footer's, around its floating tables, on
