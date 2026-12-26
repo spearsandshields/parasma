@@ -11,7 +11,7 @@ use crate::engine::fonts::FontCache;
 use crate::engine::paint::Painter;
 
 use super::records::{self, EmrRecord};
-use super::{dib, render, EmfPicture};
+use super::{dc, dib, render, EmfPicture};
 
 fn parse(bytes: &[u8]) -> Option<EmfPicture> {
     super::parse(bytes, &mut usize::MAX.clone())
@@ -1128,4 +1128,19 @@ fn a_text_has_the_font_of_the_file_or_the_loaded_one_for_it() {
     let set: Vec<String> = rec.ops().into_iter().filter_map(|op| if let Op::Font(font) = op { Some(font) } else { None }).collect();
     let after = |faces: &str| format!("italic bold 20px {faces}sans-serif");
     assert_eq!(set, [after("\"Calibri\", \"carlito\", "), after("\"Unknown\", \"carlito\", "), after("")]);
+}
+
+/// Each kept state is hundreds of bytes for a record of eight.
+#[test]
+fn only_so_many_states_of_a_picture_are_kept() {
+    let mut dcs = dc::DcStack::new(super::transform::MapState::default());
+    dcs.dc.font.face = "outer".into();
+    dcs.save();
+    dcs.dc.font.face = "inner".into();
+    for _ in 0..100_000 {
+        dcs.save();
+    }
+    assert!(dcs.stack.len() < 10_000);
+    dcs.restore(i32::MIN);
+    assert_eq!((dcs.dc.font.face.as_str(), dcs.stack.len()), ("outer", 0));
 }

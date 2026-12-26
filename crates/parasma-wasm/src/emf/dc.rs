@@ -78,10 +78,13 @@ impl Default for Dc {
     }
 }
 
+/// The most states that [`DcStack::save`] keeps.
+const MAX_SAVED: usize = 4096;
+
 /// The DC stack + object table + open clip count that survive across records.
 pub(crate) struct DcStack {
     pub dc: Dc,
-    stack: Vec<Dc>,
+    pub(super) stack: Vec<Dc>,
     objects: Vec<Option<GdiObject>>,
     /// Total number of currently-open clip `save()`s (across all levels), so
     /// picture-end can balance them.
@@ -94,7 +97,12 @@ impl DcStack {
         DcStack { dc, stack: Vec::new(), objects: Vec::new(), open_clips: 0 }
     }
 
+    /// As the count of saves comes from the file, one that is deeper than any picture needs is
+    /// ignored: each keeps a whole state, for a record of eight bytes.
     pub(crate) fn save(&mut self) {
+        if self.stack.len() >= MAX_SAVED {
+            return;
+        }
         self.stack.push(self.dc.clone());
         // A fresh save level starts with no clips of its own.
         self.dc.clip_depth = 0;
@@ -106,7 +114,7 @@ impl DcStack {
     pub(crate) fn restore(&mut self, n: i32) -> u32 {
         // Number of levels to pop.
         let levels = if n < 0 {
-            (-n) as usize
+            n.unsigned_abs() as usize
         } else if n >= 1 {
             // Absolute: pop down to level n. saved-DC ordinals are 1-based counting
             // from the bottom; translate to a pop count.
