@@ -197,6 +197,9 @@ fn a_subheading_in_the_tabular_form_goes_on_below_its_item() {
     for (name, part, expected) in cases {
         assert_eq!(seen(&open(STRONG, FAR, &[("pivotTable", &part)]), 8, 6)[1..], expected, "{name}");
     }
+    // A total has no items, however many its line names.
+    let total = part([TABULAR; 2], "i03 i21 i12 i21 s01 g03", ALL);
+    assert_eq!(seen(&open("12", FAR, &[("pivotTable", &total)]), 8, 6)[5..], [".12...", "......", "......"]);
 
     // Its lines are around all of these cells.
     for view in views(&open_related(&boxed("firstRowSubheading"), FAR, &[("pivotTable", &part([TABULAR; 2], "i03 i21 i03 i12 s01 g", ALL))]), &calibri_font_cache()) {

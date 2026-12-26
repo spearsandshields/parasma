@@ -213,6 +213,18 @@ fn a_merged_label_has_one_sign() {
     }
 }
 
+/// On paper it can go on over the edge of a page, and has its sign where its text is.
+#[test]
+fn a_merged_label_over_two_pages_has_one_sign() {
+    let at = r#"ref="B2:E80" firstHeaderRow="1" firstDataRow="1" firstDataCol="3""#;
+    let lines = format!("i03{}", " i21".repeat(77));
+    let part = printed(&pivot(at, TABULAR, (&[0, 1, 2], &lines), (&[], "i00"), ""));
+    let sheet = r#"<sheetData><row r="3"><c r="B3"><v>5</v></c></row><row r="80"><c r="I80"/></row></sheetData><mergeCells><mergeCell ref="B3:B80"/></mergeCells>"#;
+    let pages = open_related("</dxfs>", sheet, &[("pivotTable", &part)]).paginate_all(&calibri_font_cache());
+    let labels = pages.iter().map(|page| page.cells.iter().filter(|cell| cell.ref_a1 == "B3").map(|cell| cell.sign.is_some()).collect::<Vec<_>>());
+    assert_eq!(labels.collect::<Vec<_>>(), [[true], [false]]);
+}
+
 /// The box is in the middle of its height.
 #[test]
 fn a_turned_label_stands_beside_its_sign() {
