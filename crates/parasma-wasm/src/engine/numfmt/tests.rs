@@ -124,6 +124,8 @@ fn the_calendar_is_that_of_the_parser() {
     for day in (1..120).chain((120..END_OF_DATES).step_by(1009)).chain(END_OF_DATES - 800..END_OF_DATES) {
         let (year, month, date) = date_of(day);
         assert_eq!(ooxml_sml::workbook::excel_date_to_ymd(f64::from(day)), Some((year as i32, month, date)), "{day}");
+        // The 29 February 1900 is the 1 March there.
+        assert_eq!(day_at(year, month, date), if day == 60 { 61 } else { day });
     }
 }
 

@@ -1131,6 +1131,15 @@ pub(crate) fn date_of(day: u32) -> (u32, u32, u32) {
     (400 * centuries + year + u32::from(month > 9), (month + 2) % 12 + 1, days - (153 * month + 2) / 5 + 1)
 }
 
+/// The day of a date of the year 1900 or later, the other way round than [`date_of`]. A day that its
+/// month does not have is in the next one.
+pub(crate) fn day_at(year: u32, month: u32, day: u32) -> u32 {
+    let (year, month) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = 365 * year + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day - 1;
+    let day = days - 693_900;
+    day + u32::from(day >= 60)
+}
+
 const MONTHS: [&str; 12] = [
     "January", "February", "March", "April", "May", "June", "July", "August", "September",
     "October", "November", "December",

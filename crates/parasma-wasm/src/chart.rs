@@ -17,6 +17,7 @@ use crate::engine::text_body::BodyTheme;
 use crate::engine::raw_xml::scan_attr_str;
 use crate::engine::transform::Xywh;
 
+mod axes;
 mod labels;
 mod layout;
 mod marks;
@@ -199,12 +200,14 @@ pub(crate) struct ChartCopyData {
 /// Extract the copy model from chart XML bytes (see `ChartCopyData`).
 pub(crate) fn copy_data(chart_xml: &[u8]) -> Option<ChartCopyData> {
     let colors = Colors { theme: &BodyTheme::default(), on_slide: false };
-    let Chart { group, .. } = Chart::read(&read::parse(chart_xml)?, colors)?;
+    let Chart { mut planes, .. } = Chart::read(&read::parse(chart_xml)?, colors)?;
     Some(ChartCopyData {
-        categories: group.categories,
-        series: group
-            .series
+        // Guessed: the categories of the first axes are those of the others too.
+        categories: std::mem::take(&mut planes[0].categories),
+        series: planes
             .into_iter()
+            .flat_map(|plane| plane.groups)
+            .flat_map(|group| group.series)
             .map(|s| (s.name, s.values.into_iter().map(|v| v.unwrap_or(f64::NAN)).collect()))
             .collect(),
     })

@@ -37,6 +37,10 @@ fn themed(xml: &[u8], theme: &BodyTheme) -> Chart {
     Chart::read(&read::parse(xml).expect("parses"), Colors { theme, on_slide: false }).expect("a chart")
 }
 
+fn group(chart: &Chart) -> &read::Group {
+    &chart.planes[0].groups[0]
+}
+
 /// The colour that fills what looks like `look`.
 fn color(look: &marks::Look) -> &str {
     match &look.fill {
@@ -47,12 +51,13 @@ fn color(look: &marks::Look) -> &str {
 
 /// The scale of the values in a chart with room for all of its steps.
 fn scale(chart: &Chart) -> Scale {
-    chart.scale(marks::Rect { x: 0.0, y: 0.0, w: 1e4, h: 1e4 }, false, 10.0, &|_| 0.0).0
+    chart.planes[0].scale((1e4, 1e4), 10.0, &|_| 0.0, chart.blanks).0
 }
 
 /// The label that the values' axis of a chart has at `v`.
 fn value_label(chart: &Chart, v: f64) -> String {
-    chart.val_axis.value_label(v, chart.group.value_format.as_deref(), false, chart.date1904)
+    let plane = &chart.planes[0];
+    plane.val.value_label(v, plane.value_format(), false, chart.date1904)
 }
 
 const AXES: &str = r#"<c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines/><c:crossAx val="1"/></c:valAx>"#;
@@ -75,8 +80,8 @@ fn value_reading_rules() {
 fn sparse_caches_keep_each_point_at_its_index() {
     let s = ser(0, 0, "", &str_cats(&["Q1", "Q2", "Q3"]), &[(0, "1"), (2, "3")], 3);
     let m = model(&chart_xml(&bar("col", "clustered", &s, ""), ""));
-    assert_eq!(m.group.series[0].values, vec![Some(1.0), None, Some(3.0)]);
-    assert_eq!(m.group.categories, vec!["Q1", "Q2", "Q3"]);
+    assert_eq!(group(&m).series[0].values, vec![Some(1.0), None, Some(3.0)]);
+    assert_eq!(m.planes[0].categories, vec!["Q1", "Q2", "Q3"]);
 }
 
 /// A point count is a claim, and a series is no longer than a sheet.
@@ -84,8 +89,8 @@ fn sparse_caches_keep_each_point_at_its_index() {
 fn a_claimed_point_count_has_a_limit() {
     let s = ser(0, 0, "", &str_cats(&["Q1"]), &[(0, "1"), (1_400_000, "2")], 1_500_000);
     let m = model(&chart_xml(&bar("col", "clustered", &s, ""), ""));
-    assert_eq!(m.group.series[0].values.len(), MAX_POINTS);
-    assert_eq!(m.group.series[0].values.iter().flatten().count(), 1, "a point past the limit is left out");
+    assert_eq!(group(&m).series[0].values.len(), MAX_POINTS);
+    assert_eq!(group(&m).series[0].values.iter().flatten().count(), 1, "a point past the limit is left out");
 }
 
 /// Names from a literal or "SeriesN", colours by c:idx, plotted by c:order.
@@ -95,9 +100,9 @@ fn series_identity() {
     let a = ser(3, 1, lit, "", &[(0, "1")], 1);
     let b = ser(5, 0, "", "", &[(0, "2")], 1);
     let m = model(&chart_xml(&bar("col", "clustered", &format!("{a}{b}"), ""), ""));
-    assert_eq!(m.group.series[0].name, "Series6", "order 0 first; no tx is SeriesN from idx");
-    assert_eq!(m.group.series[1].name, "Literal");
-    assert_eq!(color(&m.group.series[1].look), DEFAULT_COLORS[3], "colour by idx, not position");
+    assert_eq!(group(&m).series[0].name, "Series6", "order 0 first; no tx is SeriesN from idx");
+    assert_eq!(group(&m).series[1].name, "Literal");
+    assert_eq!(color(&group(&m).series[1].look), DEFAULT_COLORS[3], "colour by idx, not position");
 }
 
 /// Categories given as numbers keep their labels; none at all number 1..N.
@@ -105,9 +110,9 @@ fn series_identity() {
 fn categories_from_numbers_or_none() {
     let years = r#"<c:cat><c:numRef><c:f>S!A1</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="2"/><c:pt idx="0"><c:v>2023</c:v></c:pt><c:pt idx="1"><c:v>2024</c:v></c:pt></c:numCache></c:numRef></c:cat>"#;
     let m = model(&chart_xml(&bar("col", "clustered", &ser(0, 0, "", years, &[(0, "1"), (1, "2")], 2), ""), ""));
-    assert_eq!(m.group.categories, vec!["2023", "2024"]);
+    assert_eq!(m.planes[0].categories, vec!["2023", "2024"]);
     let m = model(&chart_xml(&bar("col", "clustered", &ser(0, 0, "", "", &[(0, "1"), (1, "2"), (2, "3")], 3), ""), ""));
-    assert_eq!(m.group.categories, vec!["1", "2", "3"]);
+    assert_eq!(m.planes[0].categories, vec!["1", "2", "3"]);
 }
 
 /// §21.2.2.93: no c:legend, no legend; legendPos and deleted entries.
@@ -127,9 +132,9 @@ fn legend_presence_position_and_deleted_entries() {
 fn bar_gap_and_overlap() {
     let s = ser(0, 0, "", "", &[(0, "1")], 1);
     let m = model(&chart_xml(&bar("col", "clustered", &s, r#"<c:gapWidth val="219"/><c:overlap val="-27"/>"#), ""));
-    assert!((m.group.gap_width - 2.19).abs() < 1e-9 && (m.group.overlap + 0.27).abs() < 1e-9);
+    assert!((group(&m).gap_width - 2.19).abs() < 1e-9 && (group(&m).overlap + 0.27).abs() < 1e-9);
     let m = model(&chart_xml(&bar("col", "stacked", &s, r#"<c:overlap val="0"/>"#), ""));
-    assert_eq!(m.group.overlap, 1.0);
+    assert_eq!(group(&m).overlap, 1.0);
 }
 
 /// Stacked series sit on the ones before; a 100 % stack sums to 1.
@@ -137,9 +142,9 @@ fn bar_gap_and_overlap() {
 fn stacking() {
     let two = format!("{}{}", ser(0, 0, "", "", &[(0, "1")], 1), ser(1, 1, "", "", &[(0, "3")], 1));
     let m = model(&chart_xml(&bar("col", "stacked", &two, ""), ""));
-    assert_eq!(m.group.plotted(0, m.blanks), vec![Some((0.0, 1.0)), Some((1.0, 4.0))]);
+    assert_eq!(group(&m).plotted(0, m.blanks), vec![Some((0.0, 1.0)), Some((1.0, 4.0))]);
     let m = model(&chart_xml(&bar("col", "percentStacked", &two, ""), ""));
-    assert_eq!(m.group.plotted(0, m.blanks), vec![Some((0.0, 0.25)), Some((0.25, 1.0))]);
+    assert_eq!(group(&m).plotted(0, m.blanks), vec![Some((0.0, 0.25)), Some((0.25, 1.0))]);
 }
 
 /// What a chart 400 by 300 px large draws in the font Carlito.
@@ -289,7 +294,7 @@ fn line_markers_and_smoothing() {
 fn three_d_bars_draw_flat() {
     let s = ser(0, 0, "", "", &[(0, "1")], 1);
     let xml = chart_xml(&format!(r#"<c:bar3DChart><c:barDir val="col"/><c:grouping val="clustered"/>{s}<c:axId val="1"/><c:axId val="2"/></c:bar3DChart>{AXES}"#), "");
-    assert_eq!(model(&xml).group.kind, ChartType::Bar);
+    assert_eq!(group(&model(&xml)).kind, ChartType::Bar);
 }
 
 /// Theme colours come from the host's theme; automatic colours cycle its
@@ -304,9 +309,9 @@ fn theme_point_and_ground_colours() {
     let xml = chart_xml(&bar("col", "clustered", &themed_series, ""), "");
     let m = themed(&xml, &theme);
     let colors = Colors { theme: &theme, on_slide: false };
-    assert_eq!(color(&m.group.series[0].look), "#445566");
-    assert_eq!(color(&m.group.point_look(0, 1, colors)), "#ff0000", "the dPt colours its bar");
-    assert_eq!(color(&m.group.point_look(0, 0, colors)), "#445566");
+    assert_eq!(color(&group(&m).series[0].look), "#445566");
+    assert_eq!(color(&group(&m).point_look(0, 1, colors)), "#ff0000", "the dPt colours its bar");
+    assert_eq!(color(&group(&m).point_look(0, 0, colors)), "#445566");
     assert_eq!(colors.palette(0), "#112233", "automatic colours from the theme");
     assert_eq!(color(&m.ground), "#ffffff");
     assert!(m.ground.line.is_some(), "a frame round it");
@@ -333,10 +338,10 @@ fn a_pie_without_varied_colours_is_one_colour() {
     let plain = Colors { theme: &BodyTheme::default(), on_slide: false };
     let xml = chart_xml(&format!(r#"<c:pieChart><c:varyColors val="0"/>{s}</c:pieChart>"#), "");
     let m = model(&xml);
-    assert_eq!(color(&m.group.point_look(0, 0, plain)), color(&m.group.point_look(0, 1, plain)));
+    assert_eq!(color(&group(&m).point_look(0, 0, plain)), color(&group(&m).point_look(0, 1, plain)));
     let xml = chart_xml(&format!(r#"<c:pieChart><c:varyColors val="1"/>{s}</c:pieChart>"#), "");
     let m = model(&xml);
-    assert_ne!(color(&m.group.point_look(0, 0, plain)), color(&m.group.point_look(0, 1, plain)));
+    assert_ne!(color(&group(&m).point_look(0, 0, plain)), color(&group(&m).point_look(0, 1, plain)));
 }
 
 /// §21.2.2.121 numFmt: axis labels use the axis format, or the data's when
@@ -363,12 +368,12 @@ fn axis_and_category_label_formats() {
     );
     let m = model(&chart_xml(&millions, ""));
     assert_eq!(value_label(&m, 1_500_000.0), "1.5");
-    assert_eq!(m.val_axis.unit, Some((1e6, Some("Millions"))));
+    assert_eq!(m.planes[0].val.unit, Some((1e6, Some("Millions"))));
 
     // Date serials as categories, in the cache's date format.
     let dates = r#"<c:cat><c:numRef><c:f>S!A1</c:f><c:numCache><c:formatCode>mmm-yy</c:formatCode><c:ptCount val="1"/><c:pt idx="0"><c:v>45292</c:v></c:pt></c:numCache></c:numRef></c:cat>"#;
     let m = model(&chart_xml(&bar("col", "clustered", &ser(0, 0, "", dates, &[(0, "1")], 1), ""), ""));
-    assert_eq!(m.group.categories, vec!["Jan-24"]);
+    assert_eq!(m.planes[0].categories, vec!["Jan-24"]);
 }
 
 /// §21.2.2.38: a chart says itself where the dates of its cache count from, and an
@@ -386,7 +391,7 @@ fn dates_of_a_chart_count_from_1904_if_it_says_so() {
         ("", "Dec-19", "2019"),
     ] {
         let m = model(xml.replace("<c:chart>", &format!("{element}<c:chart>")).as_bytes());
-        assert_eq!((&*m.group.categories[0], &*value_label(&m, 43830.0)), (category, value), "{element}");
+        assert_eq!((&*m.planes[0].categories[0], &*value_label(&m, 43830.0)), (category, value), "{element}");
     }
 }
 
@@ -395,7 +400,7 @@ fn dates_of_a_chart_count_from_1904_if_it_says_so() {
 fn pie_and_doughnut_geometry() {
     let s = ser(0, 0, "", &str_cats(&["a", "b"]), &[(0, "1"), (1, "1")], 2);
     let m = model(&chart_xml(&format!(r#"<c:doughnutChart><c:varyColors val="1"/>{s}<c:firstSliceAng val="90"/><c:holeSize val="75"/></c:doughnutChart>"#), ""));
-    assert_eq!((m.group.first_slice_deg, m.group.hole), (90.0, 0.75));
+    assert_eq!((group(&m).first_slice_deg, group(&m).hole), (90.0, 0.75));
 
     // The first slice starts at 3 o'clock after a 90° turn: its outer arc
     // begins at angle 0.
@@ -419,12 +424,12 @@ fn pie_and_doughnut_geometry() {
 fn more_chart_types_draw_as_their_nearest() {
     let s = ser(0, 0, "", &str_cats(&["a", "b"]), &[(0, "1"), (1, "2")], 2);
     let of_pie = chart_xml(&format!(r#"<c:ofPieChart><c:ofPieType val="pie"/><c:varyColors val="1"/>{s}</c:ofPieChart>"#), "");
-    assert_eq!(model(&of_pie).group.kind, ChartType::Pie);
+    assert_eq!(group(&model(&of_pie)).kind, ChartType::Pie);
     let stock = chart_xml(&format!(r#"<c:stockChart>{s}<c:axId val="1"/><c:axId val="2"/></c:stockChart>{AXES}"#), "");
-    assert_eq!(model(&stock).group.kind, ChartType::Line);
+    assert_eq!(group(&model(&stock)).kind, ChartType::Line);
     let bubble_ser = r#"<c:ser><c:idx val="0"/><c:order val="0"/><c:yVal><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>3</c:v></c:pt></c:numLit></c:yVal></c:ser>"#;
     let bubble = chart_xml(&format!(r#"<c:bubbleChart>{bubble_ser}<c:axId val="1"/><c:axId val="2"/></c:bubbleChart>{AXES}"#), "");
-    assert_eq!(model(&bubble).group.kind, ChartType::Scatter);
+    assert_eq!(group(&model(&bubble)).kind, ChartType::Scatter);
 }
 
 // ─── Titles, letters, places ────────────────────────────────────────────────
@@ -708,4 +713,163 @@ fn a_chart_has_a_limit_of_labels() {
     assert!((2_000..12_000).contains(&marks_of(&line(&s, ""), "")));
     let slices = format!("<c:pieChart>{s}</c:pieChart>");
     assert!(marks_of(&slices, "") < 20_000);
+}
+
+// ─── Several groups, axes ───────────────────────────────────────────────────
+
+/// An axis: its element, its number, what it holds beside the usual, and the axis it crosses.
+fn axis(kind: &str, id: u32, inner: &str, other: u32) -> String {
+    format!(r#"<c:{kind}><c:axId val="{id}"/><c:scaling/><c:axPos val="b"/>{inner}<c:crossAx val="{other}"/></c:{kind}>"#)
+}
+
+/// A group of `kind` on the axes `ids`.
+fn group_on(kind: &str, head: &str, series: &str, ids: [u32; 2]) -> String {
+    format!(r#"<c:{kind}>{head}{series}<c:axId val="{}"/><c:axId val="{}"/></c:{kind}>"#, ids[0], ids[1])
+}
+
+/// §21.2.2.145: a plot shows all of its groups, and each on its own axes. The second axis of the
+/// values stands at the right, where `c:crosses` has it, with its own scale and its title beyond
+/// its labels.
+#[test]
+fn groups_are_drawn_on_their_own_axes() {
+    let bars = named("Rain", &ser(0, 0, "", &str_cats(&["Jan", "Feb"]), &[(0, "10"), (1, "40")], 2));
+    let points = named("Heat", &ser(1, 1, "", &str_cats(&["Jan", "Feb"]), &[(0, "1000"), (1, "4000")], 2));
+    let head = r#"<c:barDir val="col"/><c:grouping val="clustered"/>"#;
+    let title = format!("<c:title>{}</c:title>", rich("Degrees"));
+    let plot = [
+        group_on("barChart", head, &bars, [1, 2]),
+        group_on("lineChart", r#"<c:grouping val="standard"/>"#, &points, [3, 4]),
+        axis("catAx", 1, "", 2),
+        axis("valAx", 2, "", 1),
+        axis("valAx", 4, &format!(r#"{title}<c:crosses val="max"/>"#), 3),
+        axis("catAx", 3, r#"<c:delete val="1"/>"#, 4),
+    ].concat();
+    let cmds = painted(&chart_xml(&plot, "<c:legend/>"));
+    let all = texts(&cmds);
+    let (own, second) = (shown(&all, "40"), shown(&all, "4000"));
+    assert!(own.x < 40.0 && second.x > 200.0, "{} {}", own.x, second.x);
+    assert_eq!(all.iter().filter(|text| text.text == "Jan").count(), 1, "the other axis of the categories is deleted");
+    assert!(shown(&all, "Degrees").x > second.x);
+    assert!(shown(&all, "Rain").y < shown(&all, "Heat").y, "both are in the legend");
+    // The point of 4000 is as high as the bar of 40.
+    let top = cmds.iter().filter_map(|cmd| match cmd { DrawCmd::FillRect { y, w, h, .. } if *w < 200.0 && *h > 20.0 => Some(*y), _ => None }).fold(300.0, f64::min);
+    let marker = cmds.iter().filter_map(|cmd| match cmd { DrawCmd::Ellipse { y, .. } => Some(*y), _ => None }).fold(300.0, f64::min);
+    assert!((top - marker).abs() < 0.01, "{top} {marker}");
+    // The copy has the series of both.
+    let copied = copy_data(&chart_xml(&plot, "")).expect("data");
+    assert_eq!(copied.series.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Rain", "Heat"]);
+}
+
+/// §21.2.2.33, §21.2.2.34, §21.2.2.207: an axis stands where it crosses the other one, and its
+/// labels beside it or at the side that the file names.
+#[test]
+fn axes_and_their_labels_stand_where_the_file_has_them() {
+    let s = ser(0, 0, "", &str_cats(&["Jan", "Feb", "Mar"]), &[(0, "-10"), (1, "10"), (2, "10")], 3);
+    let at = |cat: &str, val: &str| {
+        let plot = group_on("barChart", r#"<c:barDir val="col"/>"#, &s, [1, 2]) + &axis("catAx", 1, cat, 2) + &axis("valAx", 2, val, 1);
+        let all = texts(&painted(&chart_xml(&plot, "")));
+        let (jan, feb, zero, least, most) = (shown(&all, "Jan"), shown(&all, "Feb"), shown(&all, "0"), shown(&all, "-15"), shown(&all, "15"));
+        ((jan.y, least.y, zero.y, most.y), (zero.x, jan.x, feb.x))
+    };
+    let ((names, least, zero, _), (values, first, _)) = at("", "");
+    assert!(names > zero && names < least && values < first, "under the line of 0");
+    let ((names, least, ..), _) = at(r#"<c:tickLblPos val="low"/>"#, "");
+    assert!(names > least);
+    let ((names, _, _, most), _) = at(r#"<c:tickLblPos val="high"/>"#, "");
+    assert!(names < most);
+    let ((names, _, _, most), _) = at(r#"<c:crosses val="max"/>"#, "");
+    assert!(names < most);
+    let ((names, least, zero, _), _) = at(r#"<c:crossesAt val="-5"/>"#, "");
+    assert!(names > zero && names < least);
+    let (_, (values, first, second)) = at("", r#"<c:crossesAt val="2"/>"#);
+    assert!(first < values && values < second, "between the first category and the second: {first} {values} {second}");
+    let (_, (values, _, second)) = at("", r#"<c:crosses val="max"/>"#);
+    assert!(values > second);
+}
+
+/// §21.2.2.107, §21.2.2.32: the steps of an axis have marks, by themselves outside of the plot.
+/// Those of the categories stand between them, or on them if the values cross there.
+#[test]
+fn axes_have_marks_at_their_steps() {
+    let s = ser(0, 0, "", "", &[(0, "1"), (1, "2"), (2, "3")], 3);
+    // The short upright lines, by where they are across.
+    let marks = |cat: &str, val: &str| -> Vec<f64> {
+        let plot = group_on("lineChart", "", &s, [1, 2]) + &axis("catAx", 1, cat, 2) + &axis("valAx", 2, val, 1);
+        let cmds = painted(&chart_xml(&plot, ""));
+        cmds.windows(2).filter_map(|pair| match pair {
+            [DrawCmd::MoveTo { x, y }, DrawCmd::LineTo { x: to, y: down }] if x == to && (down - y).abs() < 10.0 => Some(*x),
+            _ => None,
+        }).collect()
+    };
+    let between = marks("", "");
+    assert_eq!(between.len(), 4, "{between:?}");
+    let on = marks("", r#"<c:crossBetween val="midCat"/>"#);
+    assert_eq!(on.len(), 3, "{on:?}");
+    assert!(marks(r#"<c:majorTickMark val="none"/>"#, "").is_empty());
+    assert_eq!(marks(r#"<c:tickMarkSkip val="3"/>"#, "").len(), 2);
+}
+
+fn days(serials: &[u32]) -> String {
+    let pts: String = serials.iter().enumerate().map(|(i, v)| format!(r#"<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>"#)).collect();
+    format!(r#"<c:cat><c:numRef><c:f>S!A1</c:f><c:numCache><c:formatCode>m/d/yyyy</c:formatCode><c:ptCount val="{}"/>{pts}</c:numCache></c:numRef></c:cat>"#, serials.len())
+}
+
+/// §21.2.2.39: the points of an axis of dates stand as far from each other as their dates are, and
+/// its labels are dates at even steps.
+#[test]
+fn an_axis_of_dates_has_room_for_the_days_between() {
+    let drawn = |serials: &[u32], inner: &str| {
+        let values: Vec<(u32, &str)> = (0..serials.len() as u32).map(|i| (i, "1")).collect();
+        let s = ser(0, 0, "", &days(serials), &values, serials.len() as u32);
+        let plot = group_on("lineChart", r#"<c:marker val="1"/>"#, &s, [1, 2]) + &axis("dateAx", 1, "", 2).replace("</c:dateAx>", &format!("{inner}</c:dateAx>")) + &axis("valAx", 2, "", 1);
+        let cmds = painted(&chart_xml(&plot, ""));
+        let points: Vec<f64> = cmds.iter().filter_map(|cmd| match cmd { DrawCmd::Ellipse { x, .. } => Some(*x), _ => None }).collect();
+        (points, texts(&cmds).into_iter().map(|text| text.text).collect::<Vec<_>>())
+    };
+    // The 1st, the 2nd and the 5th of January 2024.
+    let (points, names) = drawn(&[45292, 45293, 45296], "");
+    assert!(((points[2] - points[1]) / (points[1] - points[0]) - 3.0).abs() < 1e-6, "{points:?}");
+    assert!(names.contains(&"1/3/2024".to_owned()), "a day without a point: {names:?}");
+    // The first of four months stand evenly, though the months are not as long.
+    let (points, names) = drawn(&[45292, 45323, 45352, 45383], "");
+    assert!((points[1] - points[0] - points[2] + points[1]).abs() < 1e-6, "{points:?}");
+    assert!(names.contains(&"3/1/2024".to_owned()), "{names:?}");
+    let (_, names) = drawn(&[45292, 45323, 45352, 45383], r#"<c:majorUnit val="2"/><c:majorTimeUnit val="months"/>"#);
+    assert!(names.contains(&"3/1/2024".to_owned()) && !names.contains(&"2/1/2024".to_owned()), "{names:?}");
+}
+
+/// The values of a radar chart stand beside its first spoke, and its style fills it or marks it.
+#[test]
+fn a_radar_has_values_and_its_style() {
+    let s = ser(0, 0, "", &str_cats(&["a", "b", "c"]), &[(0, "1"), (1, "2"), (2, "3")], 3);
+    let radar = |style: &str| painted(&chart_xml(&(group_on("radarChart", &format!(r#"<c:radarStyle val="{style}"/>"#), &s, [1, 2]) + AXES), ""));
+    let marked = radar("marker");
+    let all = texts(&marked);
+    assert!(shown(&all, "3").x < 200.0);
+    let count = |cmds: &[DrawCmd], is: fn(&DrawCmd) -> bool| cmds.iter().filter(|cmd| is(cmd)).count();
+    let is_marker = |cmd: &DrawCmd| matches!(cmd, DrawCmd::Ellipse { .. });
+    assert_eq!((count(&marked, is_marker), count(&radar("standard"), is_marker)), (3, 0));
+    let is_fill = |cmd: &DrawCmd| matches!(cmd, DrawCmd::Fill);
+    assert!(count(&radar("filled"), is_fill) > count(&radar("standard"), is_fill));
+}
+
+/// Dates and axes of any numbers leave a chart that can be drawn.
+#[test]
+fn dates_and_crossings_of_any_numbers_are_drawn() {
+    for serials in [vec![0, 2_958_465], vec![60, 60], vec![4_000_000_000, 1], vec![45292]] {
+        let values: Vec<(u32, &str)> = (0..serials.len() as u32).map(|i| (i, "1")).collect();
+        let s = ser(0, 0, "", &days(&serials), &values, serials.len() as u32);
+        for unit in ["", r#"<c:majorUnit val="1"/><c:majorTimeUnit val="days"/>"#, r#"<c:baseTimeUnit val="years"/><c:majorUnit val="1e9"/>"#, r#"<c:majorUnit val="999999"/><c:majorTimeUnit val="years"/>"#] {
+            for at in ["1e300", "-1e300", "NaN", "0"] {
+                let plot = group_on("barChart", r#"<c:barDir val="col"/>"#, &s, [1, 2])
+                    + &axis("dateAx", 1, &format!(r#"<c:crossesAt val="{at}"/>"#), 2).replace("</c:dateAx>", &format!("{unit}</c:dateAx>"))
+                    + &axis("valAx", 2, &format!(r#"<c:crossesAt val="{at}"/>"#), 1);
+                let marks = marks_of(&plot, "");
+                assert!((1..10_000).contains(&marks), "{serials:?} {unit} {at}: {marks}");
+            }
+        }
+    }
+    // As many groups as there can be, each with axes of its own.
+    let many: String = (0..2_000).map(|i| group_on("lineChart", "", &ser(i, i, "", "", &[(0, "1")], 1), [2 * i, 2 * i + 1]) + &axis("catAx", 2 * i, "", 2 * i + 1) + &axis("valAx", 2 * i + 1, "", 2 * i)).collect();
+    assert!(marks_of(&many, "") < 50_000);
 }

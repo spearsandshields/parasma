@@ -8,7 +8,7 @@ use ooxml_dml::types::{self as dml, EGFillProperties, EGLineFillProperties, STSc
 use crate::engine::border::{Edge, LineStyle};
 use crate::engine::color::{apply_color_transforms, DmlTransform};
 use crate::engine::geom::PathCmd;
-use crate::engine::numfmt::{text_of, NumberFormat, RawValue};
+use crate::engine::numfmt::{date_of, day_0, day_at, day_of, text_of, NumberFormat, RawValue};
 use crate::engine::shape::{explicit_fill, line_dash, line_fill_css, line_width_px, ShapeFill};
 use crate::engine::text_body::{resolve_scheme_color, BodyTheme};
 use crate::engine::units::pt_to_px;
@@ -163,16 +163,29 @@ pub(super) struct Labels {
     pub leader: Option<Rc<Look>>,
 }
 
+/// The groups that have the same two axes, and what they share.
+pub(super) struct Plane {
+    /// The axis of the categories, or of the first values of points.
+    pub cat: Axis,
+    pub val: Axis,
+    pub groups: Vec<Group>,
+    /// One for each value of its series.
+    pub categories: Vec<String>,
+    /// Where its categories are along an axis of dates.
+    pub dates: Option<Dates>,
+}
+
 /// The series that are drawn in one way (§21.2.2.16 `c:barChart` and its like).
 pub(super) struct Group {
     pub kind: ChartType,
     pub is_horizontal: bool,
+    /// Whether the outlines of a radar chart are filled.
+    pub is_filled: bool,
     pub grouping: Grouping,
     /// Gap between category groups, as a fraction of a bar's width.
     pub gap_width: f64,
     /// Overlap between bars of one category, -1..1.
     pub overlap: f64,
-    pub categories: Vec<String>,
     pub series: Vec<Series>,
     /// Pie, doughnut (and a single series with varyColors): each point
     /// is its own colour and the legend lists the categories.
@@ -182,9 +195,6 @@ pub(super) struct Group {
     pub first_slice_deg: f64,
     /// A doughnut's hole, as a fraction of its radius (§21.2.2.82).
     pub hole: f64,
-    /// The first series' value format code (its cache's `formatCode`), what
-    /// a source-linked axis shows.
-    pub value_format: Option<String>,
 }
 
 /// Where a part of the chart stands by `c:manualLayout` (§21.2.2.95), in fractions of the chart.
@@ -221,12 +231,53 @@ pub(super) struct Title {
     pub look: Rc<Look>,
 }
 
+/// Where an axis crosses the other one (§21.2.2.33 `crosses`, §21.2.2.34 `crossesAt`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Crosses {
+    /// At 0, or at the end that is nearest to it. At the first category.
+    Zero,
+    Min,
+    Max,
+    /// At a value, a date or the number of a category.
+    At(f64),
+}
+
+/// Where the labels of an axis are (§21.2.2.207 `tickLblPos`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum LabelsAt {
+    Axis,
+    /// At the side of the plot where the other axis begins, and where it ends.
+    Low,
+    High,
+}
+
+/// The marks of the steps of an axis (§21.2.2.107 `majorTickMark`): whether they stand on the
+/// side of its labels, and on the other one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Ticks {
+    pub outer: bool,
+    pub inner: bool,
+}
+
 pub(super) struct Axis {
     pub is_deleted: bool,
     pub scaling: Scaling,
-    /// `tickLblPos none`: no labels.
-    pub has_labels: bool,
+    pub crosses: Crosses,
+    /// None for an axis without labels.
+    pub labels: Option<LabelsAt>,
+    /// How far its labels are from it, as a share of what is usual (§21.2.2.91 `lblOffset`).
+    pub offset: f64,
+    pub ticks: Ticks,
+    pub minor_ticks: Ticks,
+    /// Each which category has a label, and each which one a mark (§21.2.2.208 `tickLblSkip`,
+    /// §21.2.2.209 `tickMarkSkip`).
+    pub label_step: Option<usize>,
+    pub tick_step: Option<usize>,
+    /// Whether an axis of values crosses the other one on a category, and not between two
+    /// (§21.2.2.32 `crossBetween`).
+    pub is_mid: bool,
     pub gridlines: Option<Rc<Look>>,
+    pub minor_gridlines: Option<Rc<Look>>,
     pub line: Rc<Look>,
     pub letters: Lettering,
     pub title: Option<Title>,
@@ -249,9 +300,9 @@ pub(super) struct Legend {
 }
 
 pub(super) struct Chart {
-    pub group: Group,
-    pub val_axis: Axis,
-    pub cat_axis: Axis,
+    /// Those on the first axes, then those on the second. There is one at least, and each has a
+    /// group with a series.
+    pub planes: Vec<Plane>,
     pub title: Option<Title>,
     pub legend: Option<Legend>,
     /// Whether its dates count from 1904 (§21.2.2.38).
@@ -430,8 +481,11 @@ struct RawGroup<'a> {
     labels: Option<&'a dml::DataLabels>,
     /// Whether its series have markers if they say nothing.
     has_markers: bool,
+    /// Whether the outlines of a radar chart are filled.
+    is_filled: bool,
     first_slice: Option<&'a dml::FirstSliceAngle>,
     hole: f64,
+    axes: &'a [dml::CTUnsignedInt],
 }
 
 impl<'a> RawGroup<'a> {
@@ -446,8 +500,10 @@ impl<'a> RawGroup<'a> {
             vary: chart_bool(vary),
             labels,
             has_markers: false,
+            is_filled: false,
             first_slice: None,
             hole: 0.0,
+            axes: &[],
         }
     }
 }
@@ -472,6 +528,7 @@ fn raw_groups(plot: &dml::PlotArea) -> Vec<RawGroup<'_>> {
     };
     let mut all = Vec::new();
     all.extend(plot.bar_chart.iter().map(|b| RawGroup {
+        axes: &b.ax_id,
         is_horizontal: b.bar_dir.value == Some(BarDirectionType::Bar),
         grouping: bars(b.grouping.as_deref()),
         gap: chart_pct(b.gap_width.as_deref().and_then(|g| g.value.as_deref())),
@@ -479,17 +536,20 @@ fn raw_groups(plot: &dml::PlotArea) -> Vec<RawGroup<'_>> {
         ..RawGroup::new(Bar, raw_series!(b.ser, cat, value, invert), b.vary_colors.as_deref(), b.d_lbls.as_deref())
     }));
     all.extend(plot.bar3_d_chart.iter().map(|b| RawGroup {
+        axes: &b.ax_id,
         is_horizontal: b.bar_dir.value == Some(BarDirectionType::Bar),
         grouping: bars(b.grouping.as_deref()),
         gap: chart_pct(b.gap_width.as_deref().and_then(|g| g.value.as_deref())),
         ..RawGroup::new(Bar, raw_series!(b.ser, cat, value, invert), b.vary_colors.as_deref(), b.d_lbls.as_deref())
     }));
     all.extend(plot.line_chart.iter().map(|l| RawGroup {
+        axes: &l.ax_id,
         grouping: grouping(Some(&l.grouping)),
         has_markers: chart_bool(l.marker.as_deref()).unwrap_or(true),
         ..RawGroup::new(Line, raw_series!(l.ser, cat, value, marker, smooth), l.vary_colors.as_deref(), l.d_lbls.as_deref())
     }));
     all.extend(plot.line3_d_chart.iter().map(|l| RawGroup {
+        axes: &l.ax_id,
         grouping: grouping(Some(&l.grouping)),
         ..RawGroup::new(Line, raw_series!(l.ser, cat, value, marker, smooth), l.vary_colors.as_deref(), l.d_lbls.as_deref())
     }));
@@ -505,24 +565,34 @@ fn raw_groups(plot: &dml::PlotArea) -> Vec<RawGroup<'_>> {
         ..RawGroup::new(Doughnut, raw_series!(d.ser, cat, value, explode), d.vary_colors.as_deref(), d.d_lbls.as_deref())
     }));
     all.extend(plot.scatter_chart.iter().map(|s| RawGroup {
+        axes: &s.ax_id,
         has_markers: true,
         ..RawGroup::new(Scatter, raw_series!(s.ser, x_val, y_val, marker, smooth), s.vary_colors.as_deref(), s.d_lbls.as_deref())
     }));
     all.extend(plot.area_chart.iter().map(|a| RawGroup {
+        axes: &a.ax_id,
         grouping: grouping(a.grouping.as_deref()),
         ..RawGroup::new(Area, raw_series!(a.ser, cat, value), a.vary_colors.as_deref(), a.d_lbls.as_deref())
     }));
     all.extend(plot.area3_d_chart.iter().map(|a| RawGroup {
+        axes: &a.ax_id,
         grouping: grouping(a.grouping.as_deref()),
         ..RawGroup::new(Area, raw_series!(a.ser, cat, value), a.vary_colors.as_deref(), a.d_lbls.as_deref())
     }));
-    all.extend(plot.radar_chart.iter().map(|r| RawGroup::new(Radar, raw_series!(r.ser, cat, value, marker), r.vary_colors.as_deref(), r.d_lbls.as_deref())));
+    all.extend(plot.radar_chart.iter().map(|r| RawGroup {
+        axes: &r.ax_id,
+        has_markers: r.radar_style.value == Some(dml::RadarStyleType::Marker),
+        is_filled: r.radar_style.value == Some(dml::RadarStyleType::Filled),
+        ..RawGroup::new(Radar, raw_series!(r.ser, cat, value, marker), r.vary_colors.as_deref(), r.d_lbls.as_deref())
+    }));
     all.extend(plot.of_pie_chart.iter().map(|o| RawGroup::new(Pie, raw_series!(o.ser, cat, value, explode), o.vary_colors.as_deref(), o.d_lbls.as_deref())));
     all.extend(plot.stock_chart.iter().map(|st| RawGroup {
+        axes: &st.ax_id,
         has_markers: true,
         ..RawGroup::new(Line, raw_series!(st.ser, cat, value, marker, smooth), None, st.d_lbls.as_deref())
     }));
     all.extend(plot.bubble_chart.iter().map(|b| RawGroup {
+        axes: &b.ax_id,
         has_markers: true,
         ..RawGroup::new(Scatter, raw_series!(b.ser, x_val, y_val), b.vary_colors.as_deref(), b.d_lbls.as_deref())
     }));
@@ -539,11 +609,11 @@ impl Chart {
         let chart = &space.chart;
         let plot = &chart.plot_area;
         let date1904 = chart_bool(space.date1904.as_deref()).unwrap_or(false);
-        // One group in a chart, the first that there is.
-        let raw = raw_groups(plot).into_iter().next().filter(|raw| !raw.series.is_empty())?;
         let all = space.tx_pr.as_deref();
-        let group = Group::read(raw, date1904, all, colors);
-        let (val_axis, cat_axis) = axes(plot, group.kind, all, colors);
+        let planes = planes(plot, date1904, all, colors);
+        if planes.is_empty() {
+            return None;
+        }
         let ground = match colors.on_slide {
             true => Look::default(),
             false => {
@@ -554,9 +624,7 @@ impl Chart {
         };
         Some(Chart {
             title: chart_title(chart, all, colors),
-            group,
-            val_axis,
-            cat_axis,
+            planes,
             legend: chart.legend.as_deref().map(|own| legend(own, all, colors)),
             date1904,
             blanks: match chart.disp_blanks_as.as_deref().and_then(|d| d.value.as_ref()) {
@@ -571,31 +639,88 @@ impl Chart {
     }
 }
 
-impl Group {
-    fn read(mut raw: RawGroup, date1904: bool, all: Option<&dml::TextBody>, colors: Colors) -> Group {
-        let kind = raw.kind;
-        // §21.2.2.128 `order`: series plot and list in this order.
-        raw.series.sort_by_key(|s| s.order);
+/// The most groups that a chart has here. Declared: those after them are left out.
+const MAX_GROUPS: usize = 64;
 
+/// The groups of `plot` by their axes: those on its first ones, then the others.
+///
+/// Guessed: areas are under bars, bars under lines and lines under points, and all on the first
+/// axes under what is on the second. The legend has them in the same order.
+fn planes(plot: &dml::PlotArea, date1904: bool, all: Option<&dml::TextBody>, colors: Colors) -> Vec<Plane> {
+    let mut raw = raw_groups(plot);
+    raw.retain(|group| !group.series.is_empty());
+    raw.sort_by_key(|group| match group.kind {
+        ChartType::Area | ChartType::Doughnut => 0,
+        ChartType::Bar | ChartType::Pie => 1,
+        ChartType::Line | ChartType::Radar => 2,
+        ChartType::Scatter => 3,
+    });
+    raw.truncate(MAX_GROUPS);
+    let count: usize = raw.iter().map(|group| group.series.len()).sum();
+    let most = (MAX_VALUES / count.max(1)).min(MAX_POINTS);
+    let mut sets: Vec<(RawAxes, Vec<RawGroup>)> = Vec::new();
+    for group in raw {
+        let axes = RawAxes::of(plot, &group);
+        match sets.iter_mut().find(|(own, _)| own.key == axes.key) {
+            Some((_, groups)) => groups.push(group),
+            None => sets.push((axes, vec![group])),
+        }
+    }
+    sets.sort_by_key(|(axes, _)| axes.rank);
+    sets.into_iter().map(|(axes, groups)| Plane::read(axes, groups, most, date1904, all, colors)).collect()
+}
+
+impl Plane {
+    fn read(axes: RawAxes, mut raw: Vec<RawGroup>, most: usize, date1904: bool, all: Option<&dml::TextBody>, colors: Colors) -> Plane {
+        for group in &mut raw {
+            // §21.2.2.128 `order`: series plot and list in this order.
+            group.series.sort_by_key(|s| s.order);
+        }
         // Categories: the first series that names any; else 1..N.
-        let most = (MAX_VALUES / raw.series.len()).min(MAX_POINTS);
-        let n_points = raw.series.iter().map(|s| point_count(s.val).min(most)).max().unwrap_or(0);
-        let categories = raw.series
-            .iter()
+        let series = || raw.iter().flat_map(|group| &group.series);
+        let count = series().map(|s| point_count(s.val).min(most)).max().unwrap_or(0);
+        let mut categories = series()
             .find_map(|s| category_labels(s.cat, most, date1904))
-            .unwrap_or_else(|| (1..=n_points.max(1)).map(|i| i.to_string()).collect());
-        let n_cats = categories.len().max(n_points);
+            .unwrap_or_else(|| (1..=count.max(1)).map(|i| i.to_string()).collect());
+        categories.resize(categories.len().max(count), String::new());
+        let dates = match axes.cat {
+            Some(RawCat::Dates(axis)) => series().find_map(|s| numbers_of(s.cat, most)).and_then(|numbers| Dates::read(axis, &numbers, categories.len(), date1904)),
+            _ => None,
+        };
+        let (cat, val) = axes.read(all, colors);
+        let groups = raw.into_iter().map(|raw| Group::read(raw, categories.len(), most, all, colors)).collect();
+        Plane { cat, val, groups, categories, dates }
+    }
 
+    /// Whether the values go across: horizontal bars are the only ones.
+    pub fn is_flat(&self) -> bool {
+        self.groups.iter().any(|group| group.is_horizontal)
+    }
+
+    /// Whether the values are shares of a whole.
+    pub fn is_percent(&self) -> bool {
+        self.groups.iter().any(Group::is_percent)
+    }
+
+    /// The format code of the first values that have one, which a source-linked axis shows.
+    pub fn value_format(&self) -> Option<&str> {
+        self.groups.iter().flat_map(|group| &group.series).find_map(|series| series.value_format.as_deref())
+    }
+}
+
+impl Group {
+    fn read(raw: RawGroup, n_cats: usize, most: usize, all: Option<&dml::TextBody>, colors: Colors) -> Group {
+        let kind = raw.kind;
         let series = raw.series.iter().map(|s| Series::read(s, n_cats, most, &raw, all, colors)).collect();
         let is_stacked = raw.grouping != Grouping::Clustered;
         Group {
             kind,
             is_horizontal: raw.is_horizontal,
+            is_filled: raw.is_filled,
             grouping: raw.grouping,
             gap_width: raw.gap.unwrap_or(1.5),
             // Stacked bars overlap fully whatever the file says.
             overlap: if is_stacked && kind == ChartType::Bar { 1.0 } else { raw.overlap.unwrap_or(0.0).clamp(-1.0, 1.0) },
-            categories,
             series,
             // §21.2.2.227 varyColors: pies vary unless the chart says not;
             // other charts only when they have one series.
@@ -605,8 +730,12 @@ impl Group {
             },
             first_slice_deg: raw.first_slice.and_then(|a| a.value).map_or(0.0, f64::from),
             hole: raw.hole,
-            value_format: raw.series.iter().find_map(|s| value_format(s.val)),
         }
+    }
+
+    /// How many points each of its series has.
+    pub fn count(&self) -> usize {
+        self.series.first().map_or(0, |series| series.values.len())
     }
 
     /// The series that a pie or a doughnut draws. Declared: a pie has only its first one.
@@ -901,11 +1030,30 @@ macro_rules! axis {
                 min: limit(&scaling.min),
                 max: limit(&scaling.max),
                 major: None,
+                minor: None,
                 log_base: scaling.log_base.as_ref().map(|l| l.value).filter(|b| b.is_finite() && *b > 1.0),
                 is_reversed: scaling.orientation.as_ref().and_then(|o| o.value.as_ref()) == Some(&dml::AxisOrientationType::MaxMin),
             },
-            has_labels: a.tick_lbl_pos.as_ref().and_then(|t| t.value.as_ref()) != Some(&dml::TickLabelPositionType::None),
+            crosses: match (a.crosses.as_ref().map(|own| own.value), limit(&a.crosses_at)) {
+                (_, Some(at)) => Crosses::At(at),
+                (Some(dml::AxisCrossesType::Max), _) => Crosses::Max,
+                (Some(dml::AxisCrossesType::Min), _) => Crosses::Min,
+                _ => Crosses::Zero,
+            },
+            labels: match a.tick_lbl_pos.as_ref().and_then(|t| t.value.as_ref()) {
+                Some(dml::TickLabelPositionType::None) => None,
+                Some(dml::TickLabelPositionType::Low) => Some(LabelsAt::Low),
+                Some(dml::TickLabelPositionType::High) => Some(LabelsAt::High),
+                _ => Some(LabelsAt::Axis),
+            },
+            offset: 1.0,
+            ticks: ticks(a.major_tick_mark.as_deref(), Ticks { outer: true, inner: false }),
+            minor_ticks: ticks(a.minor_tick_mark.as_deref(), Ticks::default()),
+            label_step: None,
+            tick_step: None,
+            is_mid: false,
             gridlines: a.major_gridlines.as_ref().map(|own| colors.stroke(own.sp_pr.as_deref(), line())),
+            minor_gridlines: a.minor_gridlines.as_ref().map(|own| colors.stroke(own.sp_pr.as_deref(), line())),
             line: colors.stroke(a.sp_pr.as_deref(), line()),
             letters: Lettering::of(a.tx_pr.as_deref(), Role::Label, all),
             title: a.title.as_deref().and_then(|own| title(own, Role::AxisTitle, all, colors, &|| "Axis Title".to_owned())),
@@ -915,38 +1063,248 @@ macro_rules! axis {
     }};
 }
 
-/// The first value axis and the first axis of categories. A scatter chart has a value axis for
-/// that, the one that runs across.
-fn axes(plot: &dml::PlotArea, kind: ChartType, all: Option<&dml::TextBody>, colors: Colors) -> (Axis, Axis) {
-    let none = |gridlines| Axis {
-        is_deleted: false,
-        scaling: Scaling::default(),
-        has_labels: true,
-        gridlines,
-        line: Rc::new(Look { fill: None, line: Some(colors.automatic_line()) }),
-        letters: Lettering::of(None, Role::Label, all),
-        title: None,
-        num_fmt: None,
-        unit: None,
+/// The marks that `own` names. Where the file says nothing they are `automatic`: Office leaves out
+/// `out` for the steps and `none` for the smaller ones, though the standard has `cross` for both.
+fn ticks(own: Option<&dml::TickMark>, automatic: Ticks) -> Ticks {
+    use dml::TickMarkType as T;
+    let Some(own) = own else { return automatic };
+    let (outer, inner) = match own.value {
+        Some(T::Out) => (true, false),
+        Some(T::In) => (false, true),
+        Some(T::None) => (false, false),
+        Some(T::Cross) | None => (true, true),
     };
-    let values = |v: &dml::ValueAxis| {
-        let mut axis = axis!(v, all, colors);
-        axis.scaling.major = v.major_unit.as_ref().map(|u| u.value).filter(|u| u.is_finite() && *u > 0.0);
-        axis.unit = display_units(v.disp_units.as_deref());
-        axis
-    };
-    let is_across = |v: &&dml::ValueAxis| matches!(v.ax_pos.value, dml::AxisPositionType::B | dml::AxisPositionType::T);
-    let (val, cat) = if kind == ChartType::Scatter {
-        (plot.val_ax.iter().find(|v| !is_across(v)).or(plot.val_ax.first()), plot.val_ax.iter().find(is_across).map(values))
-    } else {
-        let dates = || plot.date_ax.first().map(|d| axis!(d, all, colors));
-        (plot.val_ax.first(), plot.cat_ax.first().map(|c| axis!(c, all, colors)).or_else(dates))
-    };
-    let val = val.map(values);
-    (
-        val.unwrap_or_else(|| none(Some(Rc::new(Look { fill: None, line: Some(colors.automatic_line()) })))),
-        cat.unwrap_or_else(|| none(None)),
-    )
+    Ticks { outer, inner }
+}
+
+/// The axis of the categories, in its element.
+#[derive(Clone, Copy)]
+enum RawCat<'a> {
+    Names(&'a dml::CategoryAxis),
+    Dates(&'a dml::DateAxis),
+    /// That of the first values of points.
+    Values(&'a dml::ValueAxis),
+}
+
+/// The two axes of a group (§21.2.2.9 `axId`).
+struct RawAxes<'a> {
+    cat: Option<RawCat<'a>>,
+    val: Option<&'a dml::ValueAxis>,
+    /// What two groups on the same axes have in common.
+    key: Option<(u32, u32)>,
+    /// The place of its values' axis among those of the file, which has the first ones first.
+    rank: usize,
+}
+
+impl<'a> RawAxes<'a> {
+    /// The axes that `group` names, and for those that the file does not have the first ones that
+    /// it has.
+    fn of(plot: &'a dml::PlotArea, group: &RawGroup) -> Self {
+        if matches!(group.kind, ChartType::Pie | ChartType::Doughnut) {
+            return RawAxes { cat: None, val: None, key: None, rank: 0 };
+        }
+        // No chart has as many axes as this.
+        let values = || plot.val_ax.iter().take(4 * MAX_GROUPS);
+        let is_own = |id: &dml::CTUnsignedInt| group.axes.iter().take(4).any(|own| own.value == id.value);
+        let is_first = !values().any(|v| is_own(&v.ax_id));
+        let mut own: Vec<&dml::ValueAxis> = values().filter(|v| is_first || is_own(&v.ax_id)).take(2).collect();
+        let names = || plot.cat_ax.iter().take(4 * MAX_GROUPS);
+        let dates = || plot.date_ax.iter().take(4 * MAX_GROUPS);
+        let mut cat = names().find(|c| is_own(&c.ax_id)).map(RawCat::Names).or_else(|| dates().find(|d| is_own(&d.ax_id)).map(RawCat::Dates));
+        if cat.is_none() && group.kind == ChartType::Scatter {
+            // One that runs across is that of the first values. Of two that say the same it is
+            // the one that the group names first.
+            let is_across = |v: &dml::ValueAxis| matches!(v.ax_pos.value, dml::AxisPositionType::B | dml::AxisPositionType::T);
+            if let [a, b] = own[..] {
+                let is_a = match is_across(a) == is_across(b) {
+                    true => group.axes.first().is_none_or(|first| first.value == a.ax_id.value),
+                    false => is_across(a),
+                };
+                cat = Some(RawCat::Values(if is_a { a } else { b }));
+                own.remove(usize::from(!is_a));
+            }
+        } else if cat.is_none() {
+            cat = names().next().map(RawCat::Names).or_else(|| dates().next().map(RawCat::Dates));
+        }
+        let val = own.first().copied();
+        let id = match cat {
+            Some(RawCat::Names(c)) => c.ax_id.value,
+            Some(RawCat::Dates(d)) => d.ax_id.value,
+            Some(RawCat::Values(v)) => v.ax_id.value,
+            None => 0,
+        };
+        let val_id = val.map_or(0, |v| v.ax_id.value);
+        RawAxes { cat, val, key: Some((id, val_id)), rank: values().position(|v| v.ax_id.value == val_id).unwrap_or(0) }
+    }
+
+    /// The axis of the categories, and that of the values. One that the file does not have looks
+    /// like an axis without a look of its own.
+    fn read(&self, all: Option<&dml::TextBody>, colors: Colors) -> (Axis, Axis) {
+        let line = || Rc::new(Look { fill: None, line: Some(colors.automatic_line()) });
+        let none = |gridlines| Axis {
+            is_deleted: false,
+            scaling: Scaling::default(),
+            crosses: Crosses::Zero,
+            labels: Some(LabelsAt::Axis),
+            offset: 1.0,
+            ticks: Ticks::default(),
+            minor_ticks: Ticks::default(),
+            label_step: None,
+            tick_step: None,
+            is_mid: false,
+            gridlines,
+            minor_gridlines: None,
+            line: line(),
+            letters: Lettering::of(None, Role::Label, all),
+            title: None,
+            num_fmt: None,
+            unit: None,
+        };
+        let step = |own: &Option<Box<dml::AxisUnit>>| own.as_ref().map(|u| u.value).filter(|u| u.is_finite() && *u > 0.0);
+        let values = |v: &dml::ValueAxis| {
+            let mut axis = axis!(v, all, colors);
+            axis.scaling.major = step(&v.major_unit);
+            axis.scaling.minor = step(&v.minor_unit);
+            axis.unit = display_units(v.disp_units.as_deref());
+            axis.is_mid = v.cross_between.as_ref().is_some_and(|own| own.value == dml::CrossBetweenType::MidCat);
+            axis
+        };
+        let offset = |own: Option<&dml::LabelOffset>| chart_pct(own.and_then(|own| own.value.as_deref())).unwrap_or(1.0).clamp(0.0, 10.0);
+        let skip = |own: &Option<Box<dml::AxisSkip>>| own.as_ref().map(|own| own.value as usize).filter(|own| *own > 0);
+        let cat = self.cat.map(|cat| match cat {
+            RawCat::Names(c) => Axis {
+                offset: offset(c.lbl_offset.as_deref()),
+                label_step: skip(&c.tick_lbl_skip),
+                tick_step: skip(&c.tick_mark_skip),
+                ..axis!(c, all, colors)
+            },
+            RawCat::Dates(d) => Axis { offset: offset(d.lbl_offset.as_deref()), ..axis!(d, all, colors) },
+            RawCat::Values(v) => values(v),
+        });
+        (cat.unwrap_or_else(|| none(None)), self.val.map(values).unwrap_or_else(|| none(Some(line()))))
+    }
+}
+
+// ─── Dates ──────────────────────────────────────────────────────────────────
+
+/// What an axis of dates counts (§21.2.2.17 `baseTimeUnit`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum TimeUnit {
+    Days,
+    Months,
+    Years,
+}
+
+/// The categories of an axis of dates (§21.2.2.39 `dateAx`), each as far from the first one as its
+/// date is.
+pub(super) struct Dates {
+    unit: TimeUnit,
+    /// Its first date, in days.
+    first: u32,
+    /// How many days, months or years there are from the first date to the last one.
+    pub count: usize,
+    /// The place of each category among them. One past the limits of the axis is not one of them.
+    pub places: Vec<i64>,
+    /// The step of its labels, if the file names one.
+    pub step: Option<(usize, TimeUnit)>,
+    /// The format code of the dates.
+    pub format: Option<String>,
+    day_0: u32,
+}
+
+impl Dates {
+    /// None if there is no date.
+    fn read(axis: &dml::DateAxis, (numbers, format): &(Vec<Option<f64>>, Option<String>), count: usize, date1904: bool) -> Option<Self> {
+        let day_0 = day_0(date1904);
+        let days: Vec<Option<u32>> = numbers.iter().map(|own| day_of((*own)?, day_0)).collect();
+        let unit = |own: &Option<Box<dml::TimeUnit>>| own.as_ref().map(|own| match own.value {
+            Some(dml::TimeUnitType::Months) => TimeUnit::Months,
+            Some(dml::TimeUnitType::Years) => TimeUnit::Years,
+            _ => TimeUnit::Days,
+        });
+        let base = unit(&axis.base_time_unit).unwrap_or_else(|| {
+            // Guessed: the largest unit in which no two dates are the same.
+            let mut sorted: Vec<u32> = days.iter().flatten().copied().collect();
+            sorted.sort_unstable();
+            sorted.dedup();
+            let differ = |unit: TimeUnit| sorted.len() > 1 && sorted.windows(2).all(|pair| unit.of(pair[0]) != unit.of(pair[1]));
+            [TimeUnit::Years, TimeUnit::Months].into_iter().find(|unit| differ(*unit)).unwrap_or(TimeUnit::Days)
+        });
+        let limit = |own: &Option<Box<dml::CTDouble>>| day_of(own.as_ref()?.value, day_0);
+        let first = limit(&axis.scaling.min).or(days.iter().flatten().min().copied())?;
+        let last = limit(&axis.scaling.max).or(days.iter().flatten().max().copied())?.max(first);
+        let place = |day: u32| i64::from(base.of(day)) - i64::from(base.of(first));
+        let mut before = 0;
+        let places = (0..count).map(|i| {
+            before = days.get(i).copied().flatten().map_or(before, place);
+            before
+        }).collect();
+        let step = axis.major_unit.as_ref().map(|own| own.value).filter(|own| (1.0..1e6).contains(own));
+        Some(Dates {
+            unit: base,
+            first,
+            count: place(last) as usize + 1,
+            places,
+            step: step.map(|step| (step as usize, unit(&axis.major_time_unit).unwrap_or(base))),
+            format: format.clone(),
+            day_0,
+        })
+    }
+
+    /// The place of the date `serial`.
+    pub fn place(&self, serial: f64) -> i64 {
+        day_of(serial, self.day_0).map_or(0, |day| i64::from(self.unit.of(day)) - i64::from(self.unit.of(self.first)))
+    }
+
+    /// The places of the first date and of every `step`th after it, with their dates as serial
+    /// numbers.
+    pub fn steps(&self, (step, unit): (usize, TimeUnit)) -> Vec<(usize, f64)> {
+        let (year, month, day) = date_of(self.first);
+        let mut all = Vec::new();
+        for n in (0..MAX_DATES as u32).map(|n| n * step.max(1) as u32) {
+            let date = match unit {
+                TimeUnit::Days => self.first + n,
+                TimeUnit::Months => {
+                    let months = year * 12 + month - 1 + n;
+                    day_at(months / 12, months % 12 + 1, day.max(1))
+                }
+                TimeUnit::Years => day_at(year + n, month, day.max(1)),
+            };
+            let place = (self.unit.of(date) - self.unit.of(self.first)) as usize;
+            if place >= self.count {
+                break;
+            }
+            // A step can be smaller than what the axis counts.
+            if all.last().is_none_or(|(before, _)| *before < place) {
+                all.push((place, f64::from(date - self.day_0)));
+            }
+        }
+        all
+    }
+
+    /// The steps that its labels can have by themselves, the smallest first. Guessed.
+    pub fn choices(&self) -> impl Iterator<Item = (usize, TimeUnit)> {
+        let days = [1, 2, 7, 14].map(|n| (n, TimeUnit::Days));
+        let months = [1, 2, 3, 6].map(|n| (n, TimeUnit::Months));
+        let years = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1_000].map(|n| (n, TimeUnit::Years));
+        let least = self.unit;
+        days.into_iter().chain(months).chain(years).skip_while(move |(_, unit)| *unit != least)
+    }
+}
+
+/// The most labels of an axis of dates.
+const MAX_DATES: usize = 2_000;
+
+impl TimeUnit {
+    /// How many units there are before `day`.
+    fn of(self, day: u32) -> u32 {
+        let (year, month, _) = date_of(day);
+        match self {
+            TimeUnit::Days => day,
+            TimeUnit::Months => year * 12 + month - 1,
+            TimeUnit::Years => year,
+        }
+    }
 }
 
 /// Display units (§21.2.2.46): a built-in unit or a custom divisor, with the
@@ -1048,9 +1406,10 @@ const MAX_VALUES: usize = 4 * MAX_POINTS;
 /// How many points a value source holds: its `ptCount`, else one past the
 /// highest point index.
 fn point_count(val: Option<&dml::NumericDataSource>) -> usize {
-    let Some(data) = val.and_then(|v| v.num_ref.as_ref().and_then(|r| r.num_cache.as_deref()).or(v.num_lit.as_deref())) else {
-        return 0;
-    };
+    val.and_then(|v| v.num_ref.as_ref().and_then(|r| r.num_cache.as_deref()).or(v.num_lit.as_deref())).map_or(0, count_of)
+}
+
+fn count_of(data: &dml::NumericData) -> usize {
     data.pt_count.as_ref().map(|c| c.value as usize)
         .unwrap_or_else(|| data.pt.iter().map(|p| p.idx as usize + 1).max().unwrap_or(0))
 }
@@ -1059,10 +1418,12 @@ fn point_count(val: Option<&dml::NumericDataSource>) -> usize {
 /// blank cells, so each point goes to its own index and gaps stay `None`.
 /// There are at most `most`.
 fn numeric_values(val: Option<&dml::NumericDataSource>, most: usize) -> Vec<Option<f64>> {
-    let Some(data) = val.and_then(|v| v.num_ref.as_ref().and_then(|r| r.num_cache.as_deref()).or(v.num_lit.as_deref())) else {
-        return Vec::new();
-    };
-    let mut out = vec![None; point_count(val).min(most)];
+    let data = val.and_then(|v| v.num_ref.as_ref().and_then(|r| r.num_cache.as_deref()).or(v.num_lit.as_deref()));
+    data.map(|data| numbers(data, most)).unwrap_or_default()
+}
+
+fn numbers(data: &dml::NumericData, most: usize) -> Vec<Option<f64>> {
+    let mut out = vec![None; count_of(data).min(most)];
     for pt in data.pt.iter().filter(|pt| (pt.idx as usize) < most) {
         let i = pt.idx as usize;
         if i >= out.len() {
@@ -1071,6 +1432,15 @@ fn numeric_values(val: Option<&dml::NumericDataSource>, most: usize) -> Vec<Opti
         out[i] = pt.v.trim().parse::<f64>().ok().filter(|v| v.is_finite());
     }
     out
+}
+
+/// The numbers of the categories, where the file has numbers, with their format code. There are at
+/// most `most`.
+fn numbers_of(cat: Option<&dml::AxisDataSource>, most: usize) -> Option<(Vec<Option<f64>>, Option<String>)> {
+    let cat = cat?;
+    let data = cat.num_ref.as_ref().and_then(|r| r.num_cache.as_deref()).or(cat.num_lit.as_deref())?;
+    let format = data.format_code.as_ref().map(|c| c.to_string()).filter(|c| !c.eq_ignore_ascii_case("general"));
+    Some((numbers(data, most), format))
 }
 
 /// Category labels by point index: strings, numbers (as written), string or

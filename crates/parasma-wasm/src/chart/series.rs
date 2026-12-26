@@ -5,9 +5,9 @@ use std::rc::Rc;
 use crate::engine::geom::PathCmd;
 use crate::engine::shape::ShapeFill;
 
+use super::axes::{Field, Slots};
 use super::marks::{along, Drawn, Look, Mark, Rect};
 use super::read::{Blanks, ChartType, Colors, Group, Marker, Series, Symbol};
-use super::scale::Scale;
 
 /// The most points of the lines and areas of a chart, once those that fall on each other are
 /// left out. Declared: the series after them are not drawn.
@@ -16,61 +16,20 @@ const MAX_PATH_POINTS: usize = 400_000;
 /// How far apart two points are at least, px.
 const FINEST: f64 = 0.25;
 
-/// The categories along their axis.
-pub(super) struct Slots {
-    pub count: usize,
-    /// Where the axis begins, and how long it is, px.
-    pub from: f64,
-    pub len: f64,
-    pub is_reversed: bool,
-}
-
-impl Slots {
-    /// How much of the axis a category has.
-    pub fn step(&self) -> f64 {
-        self.len / self.count as f64
-    }
-
-    pub fn middle(&self, i: usize) -> f64 {
-        self.at((i as f64 + 0.5) * self.step())
-    }
-
-    /// Where the axis is `ahead` px from its beginning.
-    fn at(&self, ahead: f64) -> f64 {
-        self.from + if self.is_reversed { self.len - ahead } else { ahead }
-    }
-}
-
-/// A plot between its two axes.
-pub(super) struct Field<'a> {
-    pub plot: Rect,
-    pub scale: &'a Scale,
-    pub slots: &'a Slots,
-    /// Whether the values go across, as those of horizontal bars do.
-    pub is_flat: bool,
-    /// Whether some values are past the ends of the axis.
-    pub is_cut: bool,
-}
-
-impl Field<'_> {
-    /// Where the value `v` is along its axis, px. It is near the plot, whatever the value is.
-    fn of_value(&self, v: f64) -> f64 {
-        let at = self.scale.at(v).clamp(-10.0, 11.0);
-        if self.is_flat { self.plot.x + at * self.plot.w } else { self.plot.bottom() - at * self.plot.h }
-    }
-}
-
 /// Draw the series of `group`. What is past the ends of an axis is cut off.
 pub(super) fn draw(group: &Group, field: &Field, blanks: Blanks, colors: Colors, out: &mut Drawn) {
+    if group.kind == ChartType::Bar {
+        return draw_bars(group, field, blanks, colors, out);
+    }
+    if field.is_cut {
+        out.marks.push(Mark::Clip(field.plot));
+    }
     match group.kind {
-        ChartType::Bar => draw_bars(group, field, blanks, colors, out),
         ChartType::Area => draw_areas(group, field, blanks, out),
-        _ if field.is_cut => {
-            out.marks.push(Mark::Clip(field.plot));
-            draw_lines(group, field, blanks, out);
-            out.marks.push(Mark::EndClip);
-        }
         _ => draw_lines(group, field, blanks, out),
+    }
+    if field.is_cut {
+        out.marks.push(Mark::EndClip);
     }
 }
 
@@ -79,7 +38,7 @@ pub(super) fn draw(group: &Group, field: &Field, blanks: Blanks, colors: Colors,
 /// axis, overlapping by `overlap` of a bar width (fully when stacked).
 struct Bars {
     /// How thick a bar is, how far the next one of its category is, and how far the first one is
-    /// from the beginning of the category, px.
+    /// from the beginning of the category, in shares of the axis.
     thick: f64,
     step: f64,
     first: f64,
@@ -97,11 +56,13 @@ impl Bars {
     /// The bar of series `si` in category `ci` from the value `base` to `top`.
     fn rect(&self, field: &Field, si: usize, ci: usize, (base, top): (f64, f64)) -> Rect {
         let [a, b] = [base, top].map(|v| field.of_value(field.scale.within(v)));
-        let near = ci as f64 * field.slots.step() + self.first + si as f64 * self.step;
-        let along = field.slots.at(near).min(field.slots.at(near + self.thick));
+        let near = field.slots.middle(ci) - field.slots.step() / 2.0 + self.first + si as f64 * self.step;
+        // Half of the first and of the last ones is past an axis that begins on a category.
+        let [near, far] = [near, near + self.thick].map(|share| field.cat.at(share.clamp(0.0, 1.0)));
+        let (along, thick) = (near.min(far), (far - near).abs());
         match field.is_flat {
-            true => Rect { x: a.min(b), y: along, w: (b - a).abs(), h: self.thick },
-            false => Rect { x: along, y: a.min(b), w: self.thick, h: (b - a).abs() },
+            true => Rect { x: a.min(b), y: along, w: (b - a).abs(), h: thick },
+            false => Rect { x: along, y: a.min(b), w: thick, h: (b - a).abs() },
         }
     }
 }
@@ -109,11 +70,14 @@ impl Bars {
 /// Bars so thin that several fall on one place are drawn as one, from the lowest end of them to
 /// the highest.
 fn draw_bars(group: &Group, field: &Field, blanks: Blanks, colors: Colors, out: &mut Drawn) {
-    let bars = Bars::of(group, field.slots);
-    let as_one = (FINEST / field.slots.step()).ceil().max(1.0) as usize;
+    let bars = Bars::of(group, &field.slots);
+    let as_one = match field.slots.places {
+        Some(_) => 1,
+        None => (FINEST / (field.slots.step() * field.cat.px())).ceil().max(1.0) as usize,
+    };
     let mut first = 0;
-    while first < group.categories.len() && !out.is_full() {
-        let last = (first + as_one).min(group.categories.len());
+    while first < group.count() && !out.is_full() {
+        let last = (first + as_one).min(group.count());
         let mut slots = group.plotted(first, blanks);
         for ci in first + 1..last {
             for (slot, more) in slots.iter_mut().zip(group.plotted(ci, blanks)) {
@@ -128,7 +92,7 @@ fn draw_bars(group: &Group, field: &Field, blanks: Blanks, colors: Colors, out: 
             }
         }
         for (si, ends) in slots.into_iter().enumerate() {
-            let Some((base, top)) = ends else { continue };
+            let Some((base, top)) = ends.filter(|_| field.slots.has(first)) else { continue };
             let rect = bars.rect(field, si, first, (base, top));
             let look = group.point_look(si, first, colors);
             // §21.2.2.86: a negative bar of an inverting series is drawn
@@ -146,32 +110,35 @@ fn draw_bars(group: &Group, field: &Field, blanks: Blanks, colors: Colors, out: 
 /// The points with a label, category by category: which series and category, and where the point
 /// is. One past the ends of the axis has none.
 pub(super) fn spots<'a>(group: &'a Group, field: &'a Field<'a>, blanks: Blanks) -> impl Iterator<Item = (usize, usize, Spot)> + 'a {
-    let bars = Bars::of(group, field.slots);
+    let bars = Bars::of(group, &field.slots);
     let labelled = group.series.iter().any(|series| !series.labels.is_empty());
-    let count = if labelled { group.categories.len() } else { 0 };
-    (0..count).flat_map(move |ci| {
+    let count = if labelled { group.count() } else { 0 };
+    (0..count).filter(|ci| field.slots.has(*ci)).flat_map(move |ci| {
         let spots: Vec<(usize, usize, Spot)> = group.plotted(ci, blanks).into_iter().enumerate().filter_map(|(si, ends)| {
             let (base, top) = ends?;
             group.series[si].labels.of(ci)?;
-            let across = field.slots.middle(ci);
             let spot = match group.kind {
                 ChartType::Bar => {
-                    let towards = match (field.is_flat, (top < base) != field.scale.is_reversed) {
+                    let towards = match (field.is_flat, (top < base) == (field.val.sign() < 0.0)) {
                         (false, false) => Side::Top,
                         (false, true) => Side::Bottom,
-                        (true, false) => Side::Right,
-                        (true, true) => Side::Left,
+                        (true, true) => Side::Right,
+                        (true, false) => Side::Left,
                     };
                     Spot::Bar { rect: bars.rect(field, si, ci, (base, top)), towards }
                 }
                 _ if field.scale.within(top) != top => return None,
-                ChartType::Area => Spot::Point { at: (across, (field.of_value(base) + field.of_value(top)) / 2.0), r: 0.0 },
-                _ => Spot::Point { at: (across, field.of_value(top)), r: group.series[si].marker.as_ref().map_or(0.0, |marker| marker.px / 2.0) },
+                ChartType::Area => Spot::Point { at: half_way(field.point(ci, base), field.point(ci, top)), r: 0.0 },
+                _ => Spot::Point { at: field.point(ci, top), r: group.series[si].marker.as_ref().map_or(0.0, |marker| marker.px / 2.0) },
             };
             Some((si, ci, spot))
         }).collect();
         spots
     })
+}
+
+fn half_way(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
 }
 
 /// Where a point with a label is.
@@ -201,13 +168,13 @@ fn inverted(look: &Look) -> Rc<Look> {
 }
 
 fn draw_areas(group: &Group, field: &Field, blanks: Blanks, out: &mut Drawn) {
-    let rows: Vec<Vec<Option<(f64, f64)>>> = (0..group.categories.len()).map(|ci| group.plotted(ci, blanks)).collect();
+    let rows: Vec<Vec<Option<(f64, f64)>>> = (0..group.count()).map(|ci| group.plotted(ci, blanks)).collect();
     let mut left = MAX_PATH_POINTS;
     for (si, series) in group.series.iter().enumerate() {
         let ends = |top: bool| -> Vec<(f64, f64)> {
             let points = rows.iter().enumerate().map(|(ci, row)| {
                 let (base, end) = row.get(si).copied().flatten().unwrap_or((0.0, 0.0));
-                (field.slots.middle(ci), field.of_value(field.scale.within(if top { end } else { base })))
+                field.point(ci, field.scale.within(if top { end } else { base }))
             });
             thinned(points)
         };
@@ -224,7 +191,7 @@ fn draw_areas(group: &Group, field: &Field, blanks: Blanks, out: &mut Drawn) {
 }
 
 fn draw_lines(group: &Group, field: &Field, blanks: Blanks, out: &mut Drawn) {
-    let rows: Vec<Vec<Option<(f64, f64)>>> = (0..group.categories.len()).map(|ci| group.plotted(ci, blanks)).collect();
+    let rows: Vec<Vec<Option<(f64, f64)>>> = (0..group.count()).map(|ci| group.plotted(ci, blanks)).collect();
     let mut left = MAX_PATH_POINTS;
     for (si, series) in group.series.iter().enumerate() {
         // Runs of consecutive points; a blank breaks the line unless the
@@ -232,7 +199,7 @@ fn draw_lines(group: &Group, field: &Field, blanks: Blanks, out: &mut Drawn) {
         let mut runs: Vec<Vec<(f64, f64)>> = vec![Vec::new()];
         for (ci, row) in rows.iter().enumerate() {
             match row.get(si).copied().flatten() {
-                Some((_, top)) => runs.last_mut().expect("there is one").push((field.slots.middle(ci), field.of_value(top))),
+                Some((_, top)) => runs.last_mut().expect("there is one").push(field.point(ci, top)),
                 None if blanks == Blanks::Span => {}
                 None if runs.last().is_some_and(Vec::is_empty) => {}
                 None => runs.push(Vec::new()),

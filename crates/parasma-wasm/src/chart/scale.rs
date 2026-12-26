@@ -14,6 +14,7 @@ pub(super) struct Scaling {
     pub min: Option<f64>,
     pub max: Option<f64>,
     pub major: Option<f64>,
+    pub minor: Option<f64>,
     pub log_base: Option<f64>,
     /// `orientation maxMin` (§21.2.2.130): the axis runs from its maximum.
     pub is_reversed: bool,
@@ -26,7 +27,6 @@ pub(super) struct Scale {
     pub max: f64,
     pub step: f64,
     pub log_base: Option<f64>,
-    pub is_reversed: bool,
 }
 
 impl Scale {
@@ -90,7 +90,7 @@ impl Scale {
             }
         });
         let (min, max) = ends(step);
-        Scale { min, max: if max > min { max } else { min + step }, step, log_base: None, is_reversed: own.is_reversed }
+        Scale { min, max: if max > min { max } else { min + step }, step, log_base: None }
     }
 
     /// A logarithmic scale (§21.2.2.98 `c:logBase`), from one power of its base to another. It
@@ -103,19 +103,18 @@ impl Scale {
         };
         let min = own.min.filter(|min| *min > 0.0).unwrap_or_else(|| power(lo, false));
         let max = own.max.unwrap_or_else(|| power(hi, true)).max(min * base);
-        Scale { min, max, step: base, log_base: Some(base), is_reversed: own.is_reversed }
+        Scale { min, max, step: base, log_base: Some(base) }
     }
 
-    /// Where `v` is on the axis, from 0 at its beginning to 1 at its end.
+    /// How much of the axis is before `v`, from 0 at its beginning to 1 at its end.
     pub fn at(&self, v: f64) -> f64 {
-        let ahead = match self.log_base {
+        match self.log_base {
             Some(base) => {
                 let (lo, hi) = (self.min.log(base), self.max.log(base));
                 (v.max(f64::MIN_POSITIVE).log(base) - lo) / (hi - lo)
             }
             None => (v - self.min) / (self.max - self.min),
-        };
-        if self.is_reversed { 1.0 - ahead } else { ahead }
+        }
     }
 
     /// The values that its steps are at.
@@ -131,6 +130,20 @@ impl Scale {
                 (0..=count).map(|n| self.even(self.min + n as f64 * self.step)).collect()
             }
         }
+    }
+
+    /// The values between its steps: every `own`, or by itself a fifth of a step (guessed), and
+    /// between powers the multiples of the lower one.
+    pub fn minor_ticks(&self, own: Option<f64>) -> Vec<f64> {
+        let steps = self.ticks();
+        if let Some(base) = self.log_base {
+            let count = base.min(100.0) as usize;
+            return steps.iter().flat_map(|v| (2..count).map(move |n| v * n as f64)).filter(|v| *v < self.max).collect();
+        }
+        let step = own.filter(|own| *own < self.step && (self.max - self.min) / own <= MOST_OWN_STEPS).unwrap_or(self.step / 5.0);
+        let count = ((self.max - self.min) / step + 1e-6).floor().min(5.0 * MOST_OWN_STEPS) as usize;
+        let is_step = |v: f64| ((v - self.min) / self.step - ((v - self.min) / self.step).round()).abs() < 1e-6;
+        (1..count).map(|n| self.min + n as f64 * step).filter(|v| !is_step(*v)).collect()
     }
 
     /// `v` without what is left of its steps in the last digits.

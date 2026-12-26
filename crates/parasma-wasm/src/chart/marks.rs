@@ -39,6 +39,12 @@ impl Rect {
         Rect { x: self.x + x, y: self.y + y, ..*self }
     }
 
+    /// The box round it and `other`.
+    pub fn with(&self, other: Rect) -> Rect {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        Rect { x, y, w: self.right().max(other.right()) - x, h: self.bottom().max(other.bottom()) - y }
+    }
+
     /// It with `by` px less on its left, top, right and bottom. It keeps a px at least.
     pub fn inset(&self, [left, top, right, bottom]: [f64; 4]) -> Rect {
         Rect { x: self.x + left, y: self.y + top, w: (self.w - left - right).max(1.0), h: (self.h - top - bottom).max(1.0) }

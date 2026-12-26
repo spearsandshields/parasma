@@ -68,6 +68,14 @@ are held stable regardless.
   file, and the series of a line chart have lines in the legend. A scatter chart whose
   points have no lines shows points alone. A chart on a slide has no white ground unless it
   asks for one.
+- Charts: a chart draws all of its groups, such as columns with a line, and each on its own
+  axes. A second axis stands at the other side of the plot with its own scale. Only the
+  first group was drawn. An axis has its line and the marks of its steps, stands where it
+  crosses the other one, and has its labels beside it, under the plot or over it as the
+  file says. Labels of categories stood under the plot also where the axis was at 0 above
+  it. An axis of dates has room for the days between its points and labels at even steps.
+  Gridlines of the categories and those of the smaller steps are drawn. Radar charts have
+  the labels of their values, markers and filled outlines.
 - Charts: the points of a chart have their labels: the value, the category, the series, the
   percentage of a pie or a text of its own, in the number format and with the separator of
   the file, at the place that it names. Labels round a pie have room beside it, and those of

@@ -5,14 +5,15 @@ use std::rc::Rc;
 
 use ooxml_dml::types::{DataLabelPositionType as At, EGTextRun, TextBody};
 
+use super::axes::Field;
 use super::layout::{corner, Room, Set};
 use super::marks::{Drawn, Rect};
-use super::read::{number_label, Chart, ChartType, Label, OwnLabel, Words};
+use super::read::{number_label, Chart, ChartType, Group, Label, OwnLabel, Plane, Words};
 use super::series::{self, Side, Slice, Spot};
 use super::text::Block;
 
 /// The most labels that a chart draws. Declared: those after them are left out.
-const MAX_LABELS: usize = 2_000;
+pub(super) const MAX_LABELS: usize = 2_000;
 
 /// How wide a label is at most, as a share of the chart. Guessed.
 const LABEL_SHARE: f64 = 0.2;
@@ -26,7 +27,8 @@ struct Written<'a> {
     text: Block,
     of: &'a Label,
     own: Option<&'a OwnLabel>,
-    /// Its point, for its key.
+    /// Its group and its point, for its key.
+    group: &'a Group,
     point: (usize, usize),
 }
 
@@ -45,15 +47,15 @@ impl Written<'_> {
 impl Chart {
     /// The label of point `pi` of series `si`, if it has one with a letter. `share` is what the
     /// point has of its pie.
-    fn write<'a>(&'a self, si: usize, pi: usize, share: Option<f64>, room: &Room) -> Option<Written<'a>> {
-        let series = self.group.series.get(si)?;
+    fn write<'a>(&self, plane: &Plane, group: &'a Group, (si, pi): (usize, usize), share: Option<f64>, room: &Room) -> Option<Written<'a>> {
+        let series = group.series.get(si)?;
         let (of, own) = series.labels.of(pi)?;
         let value = series.values.get(pi).copied().flatten();
         let code = of.num_fmt.as_deref();
         let shown_value = || value.map(|v| number_label(v, code.or(series.value_format.as_deref()).unwrap_or("General"), self.date1904));
         // A format of its own is that of the value, and of the percentage only without one.
         let percent = || share.map(|share| number_label(share, code.filter(|_| !of.shows.value).unwrap_or("0%"), self.date1904));
-        let category = || self.group.categories.get(pi).cloned();
+        let category = || plane.categories.get(pi).cloned();
         let wide = Some(room.size.0 * LABEL_SHARE);
         let text = match own.and_then(|own| own.words.as_ref()) {
             Some(Words::Rich(body)) => {
@@ -86,15 +88,16 @@ impl Chart {
                 of.letters.pen(room.colors.theme, room.fonts).write(&parts.join(separator), wide)
             }
         };
-        Some(Written { text, of, own, point: (si, pi) })
+        Some(Written { text, of, own, group, point: (si, pi) })
     }
 
-    /// The labels of a plot between axes, each beside its point.
-    pub(super) fn draw_labels(&self, field: &series::Field, room: &Room, out: &mut Drawn) {
-        for (si, pi, spot) in series::spots(&self.group, field, self.blanks).take(MAX_LABELS) {
-            let Some(label) = self.write(si, pi, None, room) else { continue };
-            let automatic = match self.group.kind {
-                ChartType::Bar if self.group.is_stacked() => At::Ctr,
+    /// The labels of `group` between its axes, each beside its point, `left` of them at most.
+    pub(super) fn draw_labels(&self, plane: &Plane, group: &Group, field: &Field, left: &mut usize, room: &Room, out: &mut Drawn) {
+        for (si, pi, spot) in series::spots(group, field, self.blanks).take(*left) {
+            *left -= 1;
+            let Some(label) = self.write(plane, group, (si, pi), None, room) else { continue };
+            let automatic = match group.kind {
+                ChartType::Bar if group.is_stacked() => At::Ctr,
                 ChartType::Bar => At::OutEnd,
                 ChartType::Area => At::Ctr,
                 _ => At::R,
@@ -105,9 +108,10 @@ impl Chart {
     }
 
     /// The labels of a radar chart, whose points are at `points`.
-    pub(super) fn draw_labels_at(&self, points: &[(usize, usize, (f64, f64))], room: &Room, out: &mut Drawn) {
-        for (si, pi, at) in points.iter().take(MAX_LABELS) {
-            let Some(label) = self.write(*si, *pi, None, room) else { continue };
+    pub(super) fn draw_labels_at(&self, plane: &Plane, group: &Group, points: &[(usize, usize, (f64, f64))], left: &mut usize, room: &Room, out: &mut Drawn) {
+        for (si, pi, at) in points.iter().take(*left) {
+            *left -= 1;
+            let Some(label) = self.write(plane, group, (*si, *pi), None, room) else { continue };
             let at = beside(&Spot::Point { at: *at, r: 0.0 }, label.of.at.unwrap_or(At::T), label.size());
             self.put(label, at, room, out);
         }
@@ -126,7 +130,7 @@ impl Chart {
         if key > 0.0 {
             let side = key - 3.0;
             let (si, pi) = label.point;
-            let look = self.group.point_look(si, pi, room.colors);
+            let look = label.group.point_look(si, pi, room.colors);
             out.rect(Rect { x: x + PAD.0, y: y + (h - side) / 2.0, w: side, h: side }, &look);
         }
         let middle = (x + (w + key) / 2.0, y + h / 2.0);
@@ -138,8 +142,7 @@ impl Chart {
 
     /// The slices of a pie or a doughnut in `area` with their labels. The pie is smaller where
     /// labels stand round it, unless the file `is_placed` it.
-    pub(super) fn draw_pie(&self, area: Rect, is_placed: bool, room: &Room, out: &mut Drawn) {
-        let group = &self.group;
+    pub(super) fn draw_pie(&self, plane: &Plane, group: &Group, area: Rect, is_placed: bool, room: &Room, out: &mut Drawn) {
         let mut outer = series::radius(group, area);
         let mut slices = series::slices(group, area, outer);
         let labels: Vec<(usize, Written)> = if group.rings().iter().all(|series| series.labels.is_empty()) {
@@ -149,7 +152,7 @@ impl Chart {
             slices.iter().enumerate().take(MAX_LABELS).filter_map(|(n, slice)| {
                 let (si, pi) = slice.of;
                 let share = group.series[si].values.get(pi).copied().flatten()? / totals[si];
-                Some((n, self.write(si, pi, Some(share), room)?))
+                Some((n, self.write(plane, group, (si, pi), Some(share), room)?))
             }).collect()
         };
         let is_ring = group.kind == ChartType::Doughnut;
