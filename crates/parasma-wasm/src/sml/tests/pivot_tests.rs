@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use crate::engine::displaylist::RecordingPainter;
-use crate::sml::SmlRenderer;
+use crate::sml::{grid, render, SmlRenderer};
 
 use super::calibri_font_cache;
 use super::filter_tests::cells;
@@ -140,20 +140,22 @@ fn a_compact_pivot_table_has_subheadings_and_totals() {
 fn fields_with_columns_of_their_own_begin_there() {
     let at = r#"ref="B2:F11" firstHeaderRow="1" firstDataRow="2" firstDataCol="3""#;
     let cols: (&[i32], &str) = (&[3], "i01 g");
-    check(&pivot(at, TABULAR, (&[0, 1, 2], "i03 i21 s11 i12 s11 s01 b01 g"), cols, &style(ALL)), STRONG, &[
-        ".......",
-        ".hhhHH.",
-        ".HHHAL.",
-        ".12fwL.",
-        ".fffwL.",
-        ".fbbbL.",
-        ".f2fwL.",
-        ".fbbbL.",
-        ".aaaaL.",
-        ".____L.",
-        ".TTTTT.",
-        ".......",
-    ]);
+    for form in [TABULAR, r#" outline="0""#] {
+        check(&pivot(at, form, (&[0, 1, 2], "i03 i21 s11 i12 s11 s01 b01 g"), cols, &style(ALL)), STRONG, &[
+            ".......",
+            ".hhhHH.",
+            ".HHHAL.",
+            ".12fwL.",
+            ".fffwL.",
+            ".fbbbL.",
+            ".f2fwL.",
+            ".fbbbL.",
+            ".aaaaL.",
+            ".____L.",
+            ".TTTTT.",
+            ".......",
+        ]);
+    }
     check(&pivot(at, OUTLINE, (&[0, 1, 2], "i01 i11 i21 i21 s11 s01 b01 g"), cols, &style(ALL)), STRONG, &[
         ".......",
         ".hhhHH.",
@@ -191,11 +193,11 @@ fn columns_have_subheadings_and_subtotals_too() {
 fn several_values_have_captions_on_columns_or_on_rows() {
     let on_cols = pivot(r#"ref="B2:D5" firstHeaderRow="0" firstDataRow="1" firstDataCol="1""#, COMPACT, (&[0], "i01 i01 g"), (&[-2], "i01 i01"), &style(ALL));
     check(&on_cols, STRONG, &[".....", ".HAA.", ".fww.", ".fww.", ".TTT.", "....."]);
-    let at = |labels: u32| format!(r#"ref="B2:{}8" firstHeaderRow="1" firstDataRow="1" firstDataCol="{labels}""#, ["C", "D"][labels as usize - 1]);
-    let on_rows = pivot(&at(1), COMPACT, (&[-2, 0], "i01 i11 i11 i01 i11 i11"), (&[], "i00"), &style(ALL));
-    check(&on_rows, STRONG, &["....", ".HH.", ".11.", ".fw.", ".fw.", ".11.", ".fw.", ".fw.", "...."]);
-    let on_rows = pivot(&at(2), TABULAR, (&[-2, 0], "i02 i11 i11 i02 i11 i11"), (&[], "i00"), &style(ALL));
-    check(&on_rows, STRONG, &[".....", ".HHH.", ".1fw.", ".ffw.", ".ffw.", ".1fw.", ".ffw.", ".ffw.", "....."]);
+    // The field of the values has the first column alone, or shares it with those after it.
+    let compact = pivot(r#"ref="B2:D7" firstHeaderRow="1" firstDataRow="1" firstDataCol="2""#, COMPACT, (&[-2, 0, 1], "i01 i11 i21 i11 i21"), (&[], "i00"), &style(ALL));
+    check(&compact, STRONG, &[".....", ".HHH.", ".111.", ".222.", ".ffw.", ".222.", ".ffw.", "....."]);
+    let tabular = pivot(r#"ref="B2:E6" firstHeaderRow="1" firstDataRow="1" firstDataCol="3""#, TABULAR, (&[-2, 0, 1], "i03 i21 i12 i21"), (&[], "i00"), &style(ALL));
+    check(&tabular, STRONG, &["......", ".HHHH.", ".12fw.", ".fffw.", ".f2fw.", ".fffw.", "......"]);
 }
 
 /// The five switches (§18.10.1.74), each off where the four others are on, and then on alone.
@@ -281,15 +283,15 @@ fn a_part_that_does_not_fit_its_cells_shows_what_it_can() {
 #[test]
 fn what_an_extension_says_is_not_taken_for_the_table() {
     let newer = r#"<extLst><ext uri="{a}" xmlns:x14="b"><x14:pivotTableDefinition compactData="0" pageOverThenDown="1"/><x14:pivotField compact="0"/></ext></extLst>"#;
-    let at = r#"ref="B2:D5" firstHeaderRow="1" firstDataRow="1" firstDataCol="2""#;
-    let form = |n: usize| if n == 1 { OUTLINE } else { COMPACT };
+    let at = r#"ref="B2:D6" firstHeaderRow="1" firstDataRow="1" firstDataCol="2""#;
+    let form = |n: usize| if n == 0 { OUTLINE } else { COMPACT };
     let field = |n: usize| format!(r#"<pivotField{}><items><item x="0"/></items>{newer}</pivotField>"#, form(n));
-    let part = pivot(at, COMPACT, (&[0, 1, 2], "i01 i11 i21"), (&[], "i00"), &format!("{newer}{}{newer}", style(ALL)));
+    let part = pivot(at, COMPACT, (&[0, 1, 2, 3], "i01 i11 i21 i31"), (&[], "i00"), &format!("{newer}{}{newer}", style(ALL)));
     let from = part.find("<pivotFields>").expect("fields");
     let to = part.find("</pivotFields>").expect("their end");
-    let part = format!("{}<pivotFields>{}{}", &part[..from], (0..3).map(field).collect::<String>(), &part[to..]);
-    // The second field alone has the column after its own for the third.
-    check(&part, STRONG, &[".....", ".HHH.", ".111.", ".222.", ".ffw.", "....."]);
+    let part = format!("{}<pivotFields>{}{}", &part[..from], (0..4).map(field).collect::<String>(), &part[to..]);
+    // The first field alone has a column of its own.
+    check(&part, STRONG, &[".....", ".HHH.", ".111.", ".f22.", ".f33.", ".ffw.", "....."]);
 }
 
 #[test]
@@ -364,15 +366,32 @@ fn a_pivot_table_has_the_look_of_its_built_in_style() {
 const GRIDLINE: &str = "#d4d4d4";
 
 /// The cells from column A to H in the rows from the first to the last of `rows`: `|` where a
-/// gridline shows at the left of one, `_` above it, `+` for both and a dot for none.
-fn gridlines(view: &Drawn, rows: (u32, u32)) -> Vec<String> {
-    let cell = |col, row| match edges(view, col, row).map(|color| color == GRIDLINE) {
+/// line of a colour shows at the left of one, `_` above it, `+` for both and a dot for none.
+fn lines_of(color: &str, view: &Drawn, rows: (u32, u32)) -> Vec<String> {
+    let cell = |col, row| match edges(view, col, row).map(|shown| shown == color) {
         [true, true] => '+',
         [true, false] => '_',
         [false, true] => '|',
         [false, false] => '.',
     };
     (rows.0..=rows.1).map(|row| (1..=8).map(|col| cell(col, row)).collect()).collect()
+}
+
+fn gridlines(view: &Drawn, rows: (u32, u32)) -> Vec<String> {
+    lines_of(GRIDLINE, view, rows)
+}
+
+/// The lines around the captions of the first column field: one box for the columns of an item,
+/// and one down to the end of the header for a subtotal.
+#[test]
+fn a_column_subheading_has_its_lines_around_it() {
+    let sides = ["left", "right", "top", "bottom"].map(|side| format!(r#"<{side} style="thin"><color rgb="FF00AA00"/></{side}>"#)).concat();
+    let more = format!(r#"<dxf><border>{sides}</border></dxf></dxfs><tableStyles><tableStyle name="Look"><tableStyleElement type="firstColumnSubheading" dxfId="2"/></tableStyle></tableStyles>"#);
+    let at = r#"ref="A2:H7" firstHeaderRow="1" firstDataRow="3" firstDataCol="1""#;
+    let part = pivot(at, COMPACT, (&[0], "i01 i01 g"), (&[1, 2], "i02 i11 s01 i02 i11 s01 g"), &style(ALL));
+    for view in views(&open_related(&more, FAR, &[("pivotTable", &part)]), &calibri_font_cache()) {
+        assert_eq!(lines_of("#00AA00", &view, (2, 5)), ["........", ".+_++_+|", ".__|+_||", "..._.._."]);
+    }
 }
 
 /// A pivot table without a style at C4:F6, with a page field above it, in a sheet that prints
@@ -388,18 +407,18 @@ fn plain(view: &str, rows: &str, after: &str) -> SmlRenderer {
 /// its page fields.
 #[test]
 fn no_gridlines_are_inside_a_pivot_table() {
-    let inside = ["++++++++", "+++___++", "++|...++", "++|...++", "++++++++"];
+    let inside = ["++++++++", "++++++++", "+++___++", "++|...++", "++|...++", "++++++++"];
     let row = |cell: &str| format!(r#"<row r="5"><c r="{cell}" t="str"><v>as long as two of the cells are</v></c></row>"#);
     let cases = [
         ("no cells", plain("", "", ""), inside),
         ("a text that runs over the next cell", plain("", &row("C5"), ""), inside),
         ("merged cells", plain("", "", r#"<mergeCells><mergeCell ref="D5:E6"/></mergeCells>"#), inside),
         // The edge goes from under it.
-        ("a text from the left", plain("", &row("B5"), ""), ["++++++++", "+++___++", "++....++", "++|...++", "++++++++"]),
+        ("a text from the left", plain("", &row("B5"), ""), ["++++++++", "++++++++", "+++___++", "++....++", "++|...++", "++++++++"]),
     ];
     for (name, r, expected) in cases {
         for view in views(&r, &calibri_font_cache()) {
-            assert_eq!(gridlines(&view, (3, 7)), expected, "{name}");
+            assert_eq!(gridlines(&view, (2, 7)), expected, "{name}");
         }
     }
     let none = plain(r#"<sheetViews><sheetView showGridLines="0" workbookViewId="0"/></sheetViews>"#, "", "");
@@ -422,6 +441,22 @@ fn a_pivot_table_that_begins_out_of_view_has_no_gridline_there() {
     let frozen = r#"<sheetViews><sheetView workbookViewId="0"><pane ySplit="4" topLeftCell="A5" state="frozen"/></sheetView></sheetViews>"#;
     let view = scrolled(&plain(frozen, "", ""), (0.0, 20.0));
     assert_eq!(gridlines(&view, (3, 6)), ["++++++++", "+++___++", "|||...||", "++++++++"]);
+}
+
+/// The page of paper that begins at D5, in the middle of the pivot table. The rows above it and
+/// the columns before it fill the others.
+#[test]
+fn a_page_that_begins_inside_a_pivot_table_has_no_gridline_there() {
+    let tall = (2..=4).map(|n| format!(r#"<row r="{n}" ht="255" customHeight="1"/>"#)).collect::<String>();
+    let r = plain(r#"<cols><col min="1" max="3" width="37" customWidth="1"/></cols>"#, &tall, "");
+    let fc = calibri_font_cache();
+    let pages = r.paginate_all(&fc);
+    let page = pages.iter().find(|page| (page.first_col, page.row_numbers[0]) == (4, 5)).expect("a page from D5 on");
+    let rec = RecordingPainter::new();
+    render::paint_sheet_page(&rec, page, 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &HashMap::new(), None).expect("paper");
+    let view = drawn(rec.take(), grid::gutter_dims(page));
+    // The columns D to F of the table, G to I beside it, and the end of the sheet.
+    assert_eq!(gridlines(&view, (1, 3)), ["...+++|.", "...+++|.", "++++++|."]);
 }
 
 /// The captions of the row fields are in the last row of the header, and those of the column
