@@ -259,7 +259,8 @@ fn a_rule_is_read_without_what_it_lacks() {
     }
 }
 
-/// A run without `t` (§18.4.4), and a font without the number of its size (§18.8.22).
+/// A run without `t` (§18.4.4), and a font without the number of its size (§18.8.22) or a cell
+/// format in a choice of markup (Part 3 §7.5).
 #[test]
 fn a_workbook_is_read_without_what_it_lacks() {
     let strings = r#"<si><r><rPr><b/><sz val="11"/></rPr></r><r><rPr><sz/><rFont val="Arimo"/></rPr><t>one</t></r></si><si><t>two</t></si>"#;
@@ -272,6 +273,11 @@ fn a_workbook_is_read_without_what_it_lacks() {
     let xfs = r#"<xf/><xf fillId="2"/><xf fillId="3"/>"#;
     let without_size = workbook(&styles(r#"<font><sz/><name val="Arimo"/></font>"#, xfs), "", filled, "");
     assert!(without_size.draws("#ff0000") && without_size.draws("#00ff00"), "the other parts of the style sheet are read");
+
+    let choice = r#"<xf/><mc:AlternateContent><mc:Choice Requires="x14"><xf fillId="3" extra="1"/></mc:Choice><mc:Fallback><xf fillId="2"/></mc:Fallback></mc:AlternateContent><xf fillId="3"/>"#;
+    let marks = workbook(&styles(r#"<font><name val="Arimo"/></font>"#, choice), "", filled, "").drawn();
+    let colors: Vec<_> = marks.iter().filter(|mark| ["#ff0000", "#00ff00"].contains(&&***mark)).collect();
+    assert_eq!(colors, ["#ff0000", "#00ff00"], "the second format counts, and the third is still the third");
 }
 
 /// §18.18.11: a date as ISO 8601 text.

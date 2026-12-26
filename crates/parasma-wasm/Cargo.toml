@@ -121,8 +121,8 @@ ooxml-opc = { version = "0.1.1-alpha.2", default-features = false }
 
 # quick-xml — drives the fork's generated `FromXml` entry points when
 # self-parsing parts (shapes, `SharedStrings`: the trait takes a
-# `quick_xml::Reader`), and the Markup Compatibility pass every docx goes
-# through (`wml/markup_compat.rs`). Pinned to the SAME 0.39 the fork uses, so
+# `quick_xml::Reader`), and the Markup Compatibility pass
+# (`engine/markup_compat.rs`). Pinned to the SAME 0.39 the fork uses, so
 # the `Reader<R>` type unifies and the lockfile keeps one entry: the fork links
 # it in every build already, so depending on it directly adds no code.
 quick-xml = "0.39"

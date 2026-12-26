@@ -81,6 +81,7 @@ use wasm_bindgen::JsValue;
 
 use crate::engine::fonts::FontCache;
 use crate::engine::images::{ImageBytes, PartBytes};
+use crate::engine::markup_compat::resolve_part;
 use crate::engine::opc;
 use crate::repair::strict::downgrade_strict_package;
 
@@ -1885,10 +1886,12 @@ const REL_SHARED_STRINGS: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings";
 
 /// The styles of a workbook (§18.8), the part that its part at `wb_path` names. `None` if
-/// it has none or they cannot be read.
+/// it has none or they cannot be read. Declared: no choice in their alternatives
+/// (`mc:AlternateContent`, Part 3 §9.3) is known here, so that is the fallback.
 fn read_styles(pkg: &mut opc::OpcPackage<'_>, wb_path: &str) -> Option<ooxml_sml::types::Stylesheet> {
     let target = opc::resolve_target(wb_path, &pkg.rels(wb_path).get_by_type(opc::rel_type::STYLES)?.target);
-    parse_root(&pkg.read_part(&target)?)
+    let xml = pkg.read_part(&target)?;
+    parse_root(&resolve_part(&xml, &[]).unwrap_or(xml))
 }
 
 /// The workbook's shared strings (§18.4): the part that the one at `wb_path` names. None if

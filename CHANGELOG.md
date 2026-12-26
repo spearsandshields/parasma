@@ -359,6 +359,8 @@ are held stable regardless.
   blanks at its ends that the file does not ask to keep, as in Excel.
 - Spreadsheets: workbooks saved as "Strict Open XML" open. They were refused. Their
   dates, which such a file writes out as text, show in the format of their cells.
+- Spreadsheets: a cell has its own format where a program wrote some formats of the
+  workbook in two versions, for newer and for older readers. It had that of another cell.
 - Spreadsheets: a workbook whose styles or shared texts cannot be read shows without them.
   It was refused.
 - Spreadsheets: cells and rows for which the file does not say where they are show

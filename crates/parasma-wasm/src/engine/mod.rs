@@ -40,6 +40,9 @@ pub(crate) mod geom;
 pub(crate) mod images;
 /// The links of texts, cells and objects as they go to the host.
 pub(crate) mod link;
+/// Which branch of an `mc:AlternateContent` stands in its place, for the parts that
+/// go to a generated parser: those of a document and the styles of a workbook.
+pub(crate) mod markup_compat;
 /// Shared OPC package layer: one archive open per byte image + a
 /// parse-once `.rels` cache + the ONE rel-target resolver, replacing the 11
 /// per-site fork `Package::open(bytes.to_vec())` spellings in sml/ and pml/.
