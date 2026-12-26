@@ -1,19 +1,22 @@
 //! What lies on a sheet by its legacy drawing (`legacyDrawing`, Part 4 §15.4.1.1): VML shapes, each
 //! with the data of what it stands for (`x:ClientData`, Part 4 §19.4.2.12). A note that always
-//! shows is one, and so are the pictures of an embedded object and of an ActiveX control. Each is
-//! one more object of the sheet, and [`super::objects`] puts it there and paints it.
+//! shows is one, and so are the pictures of an embedded object and of an ActiveX control, and a
+//! form control. Each is one more object of the sheet, and [`super::objects`] puts it there and
+//! paints it.
 //!
 //! The shape of a note that shows only under the pointer is passed over, however many there are.
 //!
 //! Declared: what newer files say once more in other places is not read, how a note is anchored
-//! and printed (`commentPr`, §18.7.5). The shape says it too, and older files have only that.
+//! and printed (`commentPr`, §18.7.5) and which state a control is in (the part that a `control`
+//! names). The shape says it too, and older files have only that.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use ooxml_xml::{RawXmlElement, RawXmlNode};
 
+use super::controls::{bar, caption_sides, Control, Slider, FACE, LINE_AT, SIZE_PT};
 use super::drawings::image_key;
 use super::format::CellFont;
 use super::model::{MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
@@ -22,18 +25,27 @@ use super::objects::{place_between, AnchorPoint, Common, Place, Shape, SheetObje
 use super::shape_text::{Held, Piece, ShapeText};
 use super::text::CellString;
 use super::SmlRenderer;
+use crate::engine::geom::Insets;
 use crate::engine::images::MediaParts;
 use crate::engine::opc;
-use crate::engine::raw_xml::{child, raw_attr};
+use crate::engine::raw_xml::{child, raw_attr, xml_local_name};
 use crate::engine::typed_xml::read_raw;
 use crate::engine::units::EMU_PER_PX;
-use crate::engine::vml::{imagedata_rel_id, insets, VmlKind, VmlShape, VmlShapeTypes};
+use crate::engine::vml::{imagedata_rel_id, insets, vml_color, VmlKind, VmlShape, VmlShapeTypes};
 
 const REL_VML: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing";
 
 /// The most shapes that a workbook has from its legacy drawings. Each takes about 5 KB.
 /// Declared: those after them are left out.
 pub(super) const MAX_ATTACHED: usize = 20_000;
+
+/// The most cells that the lists of a workbook show, and the most lines of one. Declared: the
+/// others are empty.
+pub(super) const MAX_ITEMS: usize = 2_000;
+const MAX_LINES: usize = 100;
+/// The most bytes of names that are searched for the cells of those lists. Declared: lists after
+/// that are empty.
+const MAX_SEARCHED: usize = 256 * 1024 * 1024;
 
 impl SmlRenderer {
     /// Adds what lies on the sheets by their legacy drawings, above what their drawings have. A
@@ -47,7 +59,8 @@ impl SmlRenderer {
         let (mut kept, mut media) = (HashSet::new(), MediaParts::default());
         // A note that names no font has the one of the cells.
         let plain = Rc::new(CellFont::read(&Default::default(), &self.normal_font, &self.color_ctx));
-        for index in &self.indexes {
+        let mut items = Items { left: MAX_ITEMS, searched: 0 };
+        for (own, index) in self.indexes.iter().enumerate() {
             if left == 0 {
                 break;
             }
@@ -78,12 +91,14 @@ impl SmlRenderer {
                 let mut look = VmlShape::read(shape.shape, &types);
                 let prints = !shape.data("PrintObject").is_some_and(says_no);
                 let mut add = |prints, what| more.push(SheetObject::attached(place, prints, what));
-                match shape.data("ObjectType") {
-                    Some("Note") => {
+                let drawn = |look, control, text| What::Shape(Rc::new(Shape::legacy(look, control, text, common)));
+                match shape.data("ObjectType").unwrap_or_default() {
+                    "Note" => {
                         let Some(text) = shape.cell().and_then(|cell| index.notes.show(cell)) else { continue };
-                        add(tail.prints_notes, What::Shape(Rc::new(Shape::legacy(look, shape.note(&text, &plain), common))));
+                        add(tail.prints_notes, drawn(look, None, shape.note(&text, &plain)));
                     }
-                    Some("Pict") if !look.style.hidden => {
+                    _ if look.style.hidden => {}
+                    "Pict" => {
                         let VmlKind::Picture(image) = look.kind else { continue };
                         let Some(rel) = imagedata_rel_id(image).and_then(|id| rels.get(id)) else { continue };
                         // The ids of this part can be those of the drawing.
@@ -98,11 +113,20 @@ impl SmlRenderer {
                         // is that of the picture.
                         if look.fill.on {
                             look.stroke.on = false;
-                            add(prints, What::Shape(Rc::new(Shape::legacy(look, None, common))));
+                            add(prints, drawn(look, None, None));
                         }
                         add(prints, picture);
                     }
-                    _ => {}
+                    kind => {
+                        let (control, text) = match kind {
+                            "Drop" | "List" => shape.lines(&mut |range, from, most| items.of(self, own, range, from, most)),
+                            _ => (shape.control(kind), shape.caption(kind)),
+                        };
+                        if control.as_ref().is_some_and(|control| !control.has_shape()) {
+                            (look.fill.on, look.stroke.on) = (false, false);
+                        }
+                        add(prints, drawn(look, control, text));
+                    }
                 }
             }
             if !more.is_empty() {
@@ -110,6 +134,31 @@ impl SmlRenderer {
                 *drawn = drawn.iter().cloned().chain(more).collect();
             }
         }
+    }
+}
+
+/// The texts of cells for the lists that show them.
+struct Items {
+    /// How many cells more the lists of the workbook can have.
+    left: usize,
+    searched: usize,
+}
+
+impl Items {
+    /// The texts of `most` cells of the first column of `range`, as it is named on the sheet
+    /// `own`, after the first `from`.
+    fn of(&mut self, book: &SmlRenderer, own: usize, range: &str, from: usize, most: usize) -> Vec<String> {
+        if self.left == 0 || self.searched > MAX_SEARCHED {
+            return Vec::new();
+        }
+        // It can be a name, which is looked for in all of them.
+        self.searched += book.book.after_sheets.len();
+        let goal = book.cells_of(own, range).and_then(|goal| Some((goal.sheet, goal.cells?)));
+        let rows = goal.into_iter().flat_map(|(sheet, cells)| (cells.min_row..=cells.max_row).skip(from).map(move |row| (sheet, (row, cells.min_col))));
+        let texts: Vec<_> = rows.take(most.min(self.left)).map(|(sheet, cell)| book.readout(sheet, cell).map_or(String::new(), |(.., text)| text)).collect();
+        // One without cells counts too, or there could be any number of them.
+        self.left -= texts.len().max(1);
+        texts
     }
 }
 
@@ -223,6 +272,10 @@ impl<'a> Attached<'a> {
         Some(value.unwrap_or_default())
     }
 
+    fn number_of(&self, name: &str) -> Option<f64> {
+        self.data(name)?.parse().ok().filter(|number: &f64| number.is_finite())
+    }
+
     /// The number in its id, by which its sheet knows it.
     fn number(&self) -> Option<u32> {
         let id = raw_attr(self.shape, "spid").or_else(|| raw_attr(self.shape, "id"))?;
@@ -259,6 +312,12 @@ impl<'a> Attached<'a> {
             from = end;
             piece
         });
+        let insets = insets(child(self.shape, "textbox").and_then(|textbox| raw_attr(textbox, "inset")));
+        self.text(&pieces.collect::<Vec<_>>(), insets)
+    }
+
+    /// `pieces` as its text, held where its data says (Part 4 §19.4.2.60, §19.4.2.61).
+    fn text(&self, pieces: &[Piece], insets: Insets) -> Option<ShapeText> {
         let across = match self.data("TextHAlign") {
             Some("Center") => "ctr",
             Some("Right") => "r",
@@ -271,7 +330,144 @@ impl<'a> Attached<'a> {
             Some("Bottom") => "b",
             _ => "t",
         };
-        let insets = insets(child(self.shape, "textbox").and_then(|textbox| raw_attr(textbox, "inset")));
-        ShapeText::of(&pieces.collect::<Vec<_>>(), &Held { across, down, insets })
+        ShapeText::of(pieces, &Held { across, down, insets, wraps: true })
+    }
+
+    /// The caption of a control: the HTML in its text box (Part 4 §19.1.2.22).
+    fn caption(&self, kind: &str) -> Option<ShapeText> {
+        let mut pieces = Vec::new();
+        html(child(self.shape, "textbox")?, Font::default(), &mut pieces);
+        end_line(&mut pieces);
+        // The end of the last line begins no other one.
+        pieces.pop_if(|last| last.text == "\n");
+        let (left, right) = caption_sides(kind);
+        self.text(&pieces, Insets { left, top: 0.0, right, bottom: 0.0 })
+    }
+
+    /// What a control of that kind draws, `None` for one that is a shape with a text.
+    fn control(&self, kind: &str) -> Option<Control> {
+        let checked = || self.number_of("Checked").unwrap_or(0.0);
+        let across = || self.data("Horiz").is_some_and(|value| !says_no(value));
+        Some(match kind {
+            "Checkbox" => Control::Check(Some(checked()).filter(|&state| state != 2.0).map(|state| state != 0.0)),
+            "Radio" => Control::Radio(checked() != 0.0),
+            "GBox" => Control::Group,
+            "Spin" => Control::Spin { across: across() },
+            "Scroll" => Control::Scroll { across: across(), slider: self.slider() },
+            _ => return None,
+        })
+    }
+
+    fn slider(&self) -> Slider {
+        let number = |name| self.number_of(name).unwrap_or(0.0);
+        Slider::of(number("Val"), number("Min"), number("Max"), number("Page"))
+    }
+
+    /// A drop-down with the item that is chosen in it (`x:Sel`, Part 4 §19.4.2.57), or a list
+    /// with those from the one on that it is scrolled to. `cells` has the texts of a range
+    /// (`x:FmlaRange`, Part 4 §19.4.2.29) after so many of them, and at most so many.
+    fn lines(&self, cells: &mut dyn FnMut(&str, usize, usize) -> Vec<String>) -> (Option<Control>, Option<ShapeText>) {
+        let range = self.data("FmlaRange").unwrap_or_default();
+        let whole = |name| self.number_of(name).filter(|number| *number >= 0.0).map(|number| number as usize);
+        let (chosen, bar) = (whole("Sel").unwrap_or(0), bar(self.number_of("Dx")));
+        let (texts, down, control) = if self.data("ObjectType") == Some("List") {
+            let first = whole("Val").unwrap_or(0);
+            let texts = cells(range, first, MAX_LINES);
+            // Of several that are chosen `x:Sel` has none.
+            let several = self.data("MultiSel").filter(|_| self.data("SelType").is_some_and(|kind| kind != "Single"));
+            let row = |one: usize| one.checked_sub(first.saturating_add(1)).filter(|&row| row < texts.len());
+            let chosen: BTreeSet<_> = match several {
+                Some(all) => all.split(',').filter_map(|one| row(one.trim().parse().ok()?)).collect(),
+                None => row(chosen).into_iter().collect(),
+            };
+            (texts, "t", Control::List { bar, slider: self.slider(), chosen })
+        } else {
+            let text = chosen.checked_sub(1).map(|before| cells(range, before, 1));
+            (text.unwrap_or_default(), "ctr", Control::Drop { bar })
+        };
+        let insets = Insets { left: LINE_AT, top: 0.0, right: bar, bottom: 0.0 };
+        let text = ShapeText::of(&[Font::default().piece(texts.join("\n"))], &Held { across: "l", down, insets, wraps: false });
+        (Some(control), text)
+    }
+}
+
+/// The font of a part of a caption.
+#[derive(Clone)]
+struct Font<'a> {
+    face: &'a str,
+    size_pt: f64,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strike: bool,
+    color: Option<String>,
+}
+
+impl Default for Font<'_> {
+    fn default() -> Self {
+        Font { face: FACE, size_pt: SIZE_PT, bold: false, italic: false, underline: false, strike: false, color: None }
+    }
+}
+
+impl<'a> Font<'a> {
+    fn piece(&self, text: String) -> Piece<'a> {
+        let Font { face, size_pt, bold, italic, underline, strike, ref color } = *self;
+        Piece { text: text.into(), face: face.into(), size_pt, bold, italic, underline, strike, color: color.clone().map(Cow::Owned) }
+    }
+}
+
+/// Takes the space at the end of `line` away.
+fn end_line(line: &mut Vec<Piece>) {
+    if let Some(last) = line.last_mut().filter(|last| last.text.ends_with(' ')) {
+        last.text.to_mut().pop();
+    }
+}
+
+/// Adds the text in `element` to `out`, which is that of a caption so far. White space is that of
+/// HTML: any of it is one space, and there is none at the ends of a line. The size of a `font` is
+/// in twentieths of a point, which that of HTML is not.
+fn html<'a>(element: &'a RawXmlElement, font: Font<'a>, out: &mut Vec<Piece<'a>>) {
+    for node in &element.children {
+        match node {
+            RawXmlNode::Text(text) => {
+                let mut ends_in_space = out.last().is_none_or(|last| last.text.ends_with([' ', '\n']));
+                let mut line = String::new();
+                for c in text.chars() {
+                    let is_space = matches!(c, ' ' | '\t' | '\r' | '\n');
+                    if !(is_space && ends_in_space) {
+                        line.push(if is_space { ' ' } else { c });
+                    }
+                    ends_in_space = is_space;
+                }
+                if !line.is_empty() {
+                    out.push(font.piece(line));
+                }
+            }
+            RawXmlNode::Element(element) => {
+                let mut font = font.clone();
+                match xml_local_name(&element.name) {
+                    // A `br` ends a line, and a `div` begins one, unless one has just begun.
+                    name @ ("br" | "div") => {
+                        end_line(out);
+                        if name == "br" || out.last().is_some_and(|last| !last.text.ends_with('\n')) {
+                            out.push(font.piece("\n".to_string()));
+                        }
+                    }
+                    "b" => font.bold = true,
+                    "i" => font.italic = true,
+                    "u" => font.underline = true,
+                    "s" => font.strike = true,
+                    "font" => {
+                        font.face = raw_attr(element, "face").unwrap_or(font.face);
+                        let size = raw_attr(element, "size").and_then(|size| size.parse::<f64>().ok());
+                        font.size_pt = size.map(|size| size / 20.0).filter(|size| (1.0..=409.0).contains(size)).unwrap_or(font.size_pt);
+                        font.color = raw_attr(element, "color").and_then(vml_color).or(font.color);
+                    }
+                    _ => {}
+                }
+                html(element, font, out);
+            }
+            _ => {}
+        }
     }
 }

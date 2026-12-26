@@ -16,12 +16,12 @@ use super::shape_text_tests::fonts;
 use super::tab_tests::{rel, rels};
 
 const LEGACY: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing";
-const PARTS: &[(&str, &str)] = &[(COMMENTS, "xl/comments1.xml"), (LEGACY, "xl/drawings/vmlDrawing1.vml")];
-const DRAWING: &str = r#"<legacyDrawing r:id="rId2"/>"#;
+pub(super) const PARTS: &[(&str, &str)] = &[(COMMENTS, "xl/comments1.xml"), (LEGACY, "xl/drawings/vmlDrawing1.vml")];
+pub(super) const DRAWING: &str = r#"<legacyDrawing r:id="rId2"/>"#;
 /// The shape type of a text box, whose outline is that of its frame.
 const BOX: &str = r#"<v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/></v:shapetype>"#;
 
-fn legacy(shapes: &str) -> String {
+pub(super) fn legacy(shapes: &str) -> String {
     format!(r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><o:shapelayout v:ext="edit"/>{BOX}{shapes}</xml>"#)
 }
 

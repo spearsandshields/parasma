@@ -28,6 +28,7 @@ mod attached;
 mod bar;
 pub(crate) mod blank;
 mod chart_sheet;
+mod controls;
 pub(crate) mod drawings;
 mod edges;
 mod fill;

@@ -95,6 +95,8 @@ pub(crate) struct Held {
     pub(crate) across: &'static str,
     pub(crate) down: &'static str,
     pub(crate) insets: Insets,
+    /// Whether a line that is too long goes on in the next one (`a:bodyPr@wrap`).
+    pub(crate) wraps: bool,
 }
 
 impl ShapeText {
@@ -102,10 +104,11 @@ impl ShapeText {
     ///
     /// It is written as the text of a shape and read like one, so that there is one way to lay a
     /// text in a shape, to look for words in it and to limit it.
-    pub(crate) fn of(pieces: &[Piece], &Held { across, down, insets: Insets { left, top, right, bottom } }: &Held) -> Option<Self> {
+    pub(crate) fn of(pieces: &[Piece], &Held { across, down, insets: Insets { left, top, right, bottom }, wraps }: &Held) -> Option<Self> {
         let [left, top, right, bottom] = [left, top, right, bottom].map(|px| (px * EMU_PER_PX).round());
+        let wrap = if wraps { "square" } else { "none" };
         let paragraph = format!(r#"<a:p><a:pPr algn="{across}"/>"#);
-        let mut xml = format!(r#"<txBody><a:bodyPr anchor="{down}" lIns="{left}" tIns="{top}" rIns="{right}" bIns="{bottom}" vertOverflow="clip" horzOverflow="clip"/>{paragraph}"#);
+        let mut xml = format!(r#"<txBody><a:bodyPr anchor="{down}" wrap="{wrap}" lIns="{left}" tIns="{top}" rIns="{right}" bIns="{bottom}" vertOverflow="clip" horzOverflow="clip"/>{paragraph}"#);
         let mut left = MAX_LETTERS;
         for Piece { text, face, size_pt, bold, italic, underline, strike, color } in pieces {
             let [bold, italic] = [bold, italic].map(|&on| u8::from(on));
@@ -210,7 +213,8 @@ impl ShapeText {
     /// Lay it in `shape`.
     pub(crate) fn lay(&self, style: Option<&ShapeStyle>, theme: &BodyTheme, shape: &Holder, fonts: &FontCache) -> LaidText {
         let Walked { walked, at, by, covered, .. } = self.walk(style, theme, shape, fonts, true);
-        let mut laid = LaidText { words: Vec::new(), lines: Vec::new(), links: Vec::new(), turn: at.turn, cut: at.cut(covered), reach: 0.0 };
+        let line = walked.iter().flat_map(|p| &p.runs).next().map_or(0.0, |run| run.height);
+        let mut laid = LaidText { words: Vec::new(), lines: Vec::new(), links: Vec::new(), turn: at.turn, cut: at.cut(covered), reach: 0.0, covered, line };
         let frame = (0.0, 0.0, shape.size.0, shape.size.1);
         laid.reach = past(at.turn.bounds_in(frame, covered), shape.turn.bounds(frame));
         let faces = FaceCache::new();
@@ -370,6 +374,10 @@ pub(crate) struct LaidText {
     cut: Option<Xywh>,
     /// How far it reaches past the box that its shape takes on the sheet.
     pub(crate) reach: f64,
+    /// What its lines cover, px from the corner of the frame, and how high the first one is that
+    /// has a letter.
+    pub(crate) covered: Xywh,
+    pub(crate) line: f64,
 }
 
 #[derive(Debug)]

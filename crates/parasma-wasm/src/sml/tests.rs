@@ -18,6 +18,7 @@ mod bar_tests;
 mod blank_tests;
 mod bounds_tests;
 mod chart_sheet_tests;
+mod control_tests;
 mod edge_tests;
 mod fill_tests;
 mod filter_tests;

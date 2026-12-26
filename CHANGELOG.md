@@ -397,6 +397,10 @@ are held stable regardless.
 - Spreadsheets: the picture of an embedded object, such as a document or another workbook,
   shows where the object lies, and so does that of an ActiveX control. Nothing was there.
   An object does not open.
+- Spreadsheets: form controls show: check boxes, option buttons, drop-downs, lists,
+  buttons, labels, group boxes, spinners and scroll bars, each in the state that the file
+  has, with its caption and, in a list, the texts of its cells. They cannot be used, and
+  no macro runs. They were missing.
 - The comments panel can be used with the keyboard: Tab goes to a comment and Enter to its
   place, and Tab goes on from there. A panel that is closed no longer takes part in this.
   The comment that was chosen last has its frame, which never showed, and a panel with

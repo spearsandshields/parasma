@@ -16,6 +16,7 @@ use ooxml_xml::{RawXmlElement, RawXmlNode};
 use quick_xml::events::Event;
 use wasm_bindgen::JsValue;
 
+use super::controls::Control;
 use super::model::{MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
 use super::render::SearchHighlight;
 use super::shape_text::{text_theme, Holder, LaidText, ShapeText};
@@ -126,23 +127,30 @@ enum Look {
         /// Its `a:custGeom`, which the typed properties cannot hold.
         custgeom: Option<String>,
     },
-    /// Of a legacy drawing (Part 4 §19.1.2).
-    Vml(Box<VmlShape<'static>>),
+    /// Of a legacy drawing (Part 4 §19.1.2), and what a control draws in it.
+    Vml(Box<VmlShape<'static>>, Option<Control>),
 }
 
 impl std::fmt::Debug for Look {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Look::Drawing { sp_pr, custgeom } => f.debug_tuple("Drawing").field(sp_pr).field(custgeom).finish(),
-            Look::Vml(_) => f.write_str("Vml"),
+            Look::Vml(_, control) => f.debug_tuple("Vml").field(control).finish(),
         }
     }
 }
 
 impl Shape {
     /// One of a legacy drawing.
-    pub(super) fn legacy(look: VmlShape, text: Option<ShapeText>, common: &Rc<Common>) -> Self {
-        Shape { look: Look::Vml(Box::new(look.bare())), style: None, text, common: common.clone() }
+    pub(super) fn legacy(look: VmlShape, control: Option<Control>, text: Option<ShapeText>, common: &Rc<Common>) -> Self {
+        Shape { look: Look::Vml(Box::new(look.bare()), control), style: None, text, common: common.clone() }
+    }
+
+    fn control(&self) -> Option<&Control> {
+        match &self.look {
+            Look::Vml(_, control) => control.as_ref(),
+            Look::Drawing { .. } => None,
+        }
     }
 }
 
@@ -727,9 +735,21 @@ impl Shown<'_> {
                     shape.paint().paint_outline(p, at, filled);
                     Ok(())
                 })?;
-                let Some(text) = &self.text else { return Ok(()) };
-                text.paint(p, at)?;
-                if self.found.is_empty() { Ok(()) } else { text.paint_found(p, at, &self.found, self.mark) }
+                let control = shape.shape.control();
+                let covered = self.text.as_ref().map(|text| {
+                    let (x, y, w, h) = text.covered;
+                    ((at.0 + x, at.1 + y, w, h), text.line)
+                });
+                if let Some(control) = control {
+                    control.paint_ground(p, at, covered);
+                }
+                if let Some(text) = &self.text {
+                    text.paint(p, at)?;
+                    if !self.found.is_empty() {
+                        text.paint_found(p, at, &self.found, self.mark)?;
+                    }
+                }
+                control.map_or(Ok(()), |control| control.paint(p, at, covered.map(|(covered, _)| covered)))
             }
         }
     }
@@ -744,7 +764,7 @@ impl PlacedShape {
             let (sp_pr, custgeom) = match look {
                 Look::Drawing { sp_pr: Some(sp_pr), custgeom } => (sp_pr, custgeom),
                 Look::Drawing { sp_pr: None, .. } => return ShapePaint::default(),
-                Look::Vml(shape) => return shape.paint(self.size),
+                Look::Vml(shape, _) => return shape.paint(self.size),
             };
             let scheme = |color: &STSchemeColorVal| scheme_hex(theme, color);
             ShapePaint::of(sp_pr, style.as_ref(), theme.format_scheme.as_deref(), self.size, custgeom.as_deref(), self.turn, &scheme)

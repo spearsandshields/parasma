@@ -163,8 +163,8 @@ impl SmlRenderer {
         if let Some((_, _, goal)) = self.last_place.borrow().as_ref().filter(|(sheet, last, _)| (*sheet, &**last) == (from, text)) {
             return *goal;
         }
-        let decoded = || percent_decoded(text).and_then(|text| self.look_up(from, &text, MOST_NAMES));
-        let goal = self.look_up(from, text, MOST_NAMES).or_else(decoded);
+        let decoded = || percent_decoded(text).and_then(|text| self.cells_of(from, &text));
+        let goal = self.cells_of(from, text).or_else(decoded).filter(|goal| self.sheet_state(goal.sheet) == SheetState::Visible);
         *self.last_place.borrow_mut() = Some((from, text.to_string(), goal));
         goal
     }
@@ -192,6 +192,11 @@ impl SmlRenderer {
         Some(Located { goal, on_page: on_page.unwrap_or(first_page), in_grid, cell: self.readout(sheet, (row, col)) })
     }
 
+    /// The same as `text` has it, on a hidden sheet too.
+    pub(super) fn cells_of(&self, from: usize, text: &str) -> Option<Goal> {
+        self.look_up(from, text, MOST_NAMES)
+    }
+
     fn look_up(&self, from: usize, text: &str, names: usize) -> Option<Goal> {
         let text = text.trim_start_matches(['=', '#', ' ']).trim_end();
         let (name, rest) = if text.starts_with('\'') {
@@ -205,12 +210,11 @@ impl SmlRenderer {
             None => from,
         };
         let index = self.indexes.get(sheet)?;
-        let is_seen = self.sheet_state(sheet) == SheetState::Visible;
         if index.view.chart.is_some() && name.is_some() {
-            return is_seen.then_some(Goal { sheet, cells: None });
+            return Some(Goal { sheet, cells: None });
         }
         if let Some(cells) = rest.split(',').next().and_then(area) {
-            return (is_seen && index.view.chart.is_none()).then_some(Goal { sheet, cells: Some(cells) });
+            return index.view.chart.is_none().then_some(Goal { sheet, cells: Some(cells) });
         }
         self.look_up(sheet, &self.book.stands_for(rest, index.place)?, names.checked_sub(1)?)
     }
