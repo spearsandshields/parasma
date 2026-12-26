@@ -183,6 +183,8 @@ pub(crate) struct SmlRenderer {
     /// The last place that was asked for, by the sheet and what names it there: a pointer
     /// stays over a link for a while, and a workbook can define a million names.
     last_place: RefCell<Option<(usize, String, Option<Goal>)>>,
+    /// What the last cell gave that was asked for a link that its formula makes.
+    last_made: RefCell<Option<links::Made>>,
 }
 
 /// The shapes with what was looked for last, by the sheet. A search goes over a sheet in
@@ -395,6 +397,7 @@ impl SmlRenderer {
             found_shapes: RefCell::default(),
             active_shape: RefCell::default(),
             last_place: RefCell::default(),
+            last_made: RefCell::default(),
         };
         // Nothing reads the bytes of the package after this, and they are not kept.
         renderer.read_attached(pkg, &common, MAX_REPEATED_BYTES);

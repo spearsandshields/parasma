@@ -87,11 +87,12 @@ enum Operation {
     Len, Trim, Left, Right, Mid, Upper, Lower, Exact, Search, Find,
     Row, Column, Mod, Abs, Int, Round, IsEven, IsOdd,
     Today, Now, Day, Month, Year, Weekday, Date, EDate,
+    Hyperlink,
 }
 
 /// The functions (§18.17.7) that are known, each with the fewest and the most arguments that
 /// it takes.
-const FUNCTIONS: [(&str, Operation, u8, u8); 38] = [
+const FUNCTIONS: [(&str, Operation, u8, u8); 39] = [
     ("AND", And, 1, 255), ("OR", Or, 1, 255), ("NOT", Not, 1, 1), ("IF", If, 2, 3), ("TRUE", True, 0, 0), ("FALSE", False, 0, 0),
     ("ISBLANK", IsBlank, 1, 1), ("ISNUMBER", IsNumber, 1, 1), ("ISTEXT", IsText, 1, 1),
     ("ISERROR", IsError, 1, 1), ("ISERR", IsErr, 1, 1), ("ISNA", IsNa, 1, 1),
@@ -101,6 +102,7 @@ const FUNCTIONS: [(&str, Operation, u8, u8); 38] = [
     ("ISEVEN", IsEven, 1, 1), ("ISODD", IsOdd, 1, 1),
     ("TODAY", Today, 0, 0), ("NOW", Now, 0, 0), ("DAY", Day, 1, 1), ("MONTH", Month, 1, 1), ("YEAR", Year, 1, 1),
     ("WEEKDAY", Weekday, 1, 2), ("DATE", Date, 3, 3), ("EDATE", EDate, 2, 2),
+    ("HYPERLINK", Hyperlink, 1, 2),
 ];
 
 impl Operation {
@@ -254,8 +256,26 @@ impl Formula {
         number(&self.value(at, cells).0)
     }
 
+    /// The first argument of a formula that is `HYPERLINK` (§18.17.7.142) as a whole, which is
+    /// where it leads.
+    pub(super) fn address(self) -> Option<Formula> {
+        let mut parts = self.0.into_vec();
+        let Some(Part::Do(Hyperlink, count)) = parts.pop() else { return None };
+        // Each argument ends with the operation that all of it goes into, or is one value.
+        for _ in 1..count {
+            let mut missing = 1;
+            while missing > 0 {
+                missing -= 1;
+                if let Part::Do(_, count) = parts.pop()? {
+                    missing += count;
+                }
+            }
+        }
+        Some(Formula(parts.into()))
+    }
+
     /// What it comes to, with the last column as in [`Self::holds`].
-    fn value(&self, (row, col): (u32, u32), cells: &dyn Cells) -> (CellValue, u32) {
+    pub(super) fn value(&self, (row, col): (u32, u32), cells: &dyn Cells) -> (CellValue, u32) {
         let mut last = MAX_ADDRESSABLE_COL;
         if !cells.spend(self.len(), 0) {
             return (Unknown, last);
@@ -619,6 +639,8 @@ impl Operation {
                 let days = before(year, month + 1.0)? - before_it;
                 dated(before_it + f64::from(date).min(days))?
             }
+            // What its cell shows: the text, or the address if there is none.
+            Hyperlink => known(&args[args.len() - 1].value)?.clone(),
         };
         match result {
             Number(number) if !number.is_finite() => Err(error("#NUM!")),

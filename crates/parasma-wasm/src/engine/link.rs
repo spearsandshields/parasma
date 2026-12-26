@@ -24,8 +24,13 @@ pub(crate) fn link_target(kind: &str, target: &str) -> Option<Rc<str>> {
 /// document itself, and so does a target that is a mere fragment, whatever its mode says:
 /// programs that write a workbook spell the links of shapes that way.
 pub(crate) fn link_to(target: Option<&str>, location: Option<&str>) -> Option<Rc<str>> {
-    let text = |raw: Option<&str>| raw.map(decode_char_refs).filter(|text| !text.trim().is_empty());
-    let (target, location) = (text(target), text(location));
+    link_of(target.map(decode_char_refs), location.map(decode_char_refs))
+}
+
+/// The same for two that are text already.
+pub(crate) fn link_of(target: Option<String>, location: Option<String>) -> Option<Rc<str>> {
+    let given = |text: Option<String>| text.filter(|text| !text.trim().is_empty());
+    let (target, location) = (given(target), given(location));
     let within = |target: &String| target.trim_start().strip_prefix('#').map(str::to_string);
     if let Some(place) = target.as_ref().map_or(location.clone(), within) {
         return link_target("anchor", &place);

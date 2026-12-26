@@ -1,13 +1,16 @@
-//! The links of a workbook: those of cells (`hyperlinks`, §18.3.1.48), and the places that
-//! links lead to, whether a cell, a shape or a picture has them.
+//! The links of a workbook: those of cells (`hyperlinks`, §18.3.1.48, and the formula
+//! `HYPERLINK`, §18.17.7.142), and the places that links lead to, whether a cell, a shape or a
+//! picture has them.
 //!
 //! A sheet can have a link on each of its cells, and one link can be on a million cells. So
 //! the links stay in the markup of the sheet, and only their areas are listed, once the
-//! pointer is over the sheet for the first time. Nothing of it is asked for by a frame.
+//! pointer is over the sheet for the first time. Nothing of it is asked for by a frame, and
+//! the formula of a cell is read in the markup once the pointer is over it.
 //!
 //! Deviations, declared:
-//! - A link that the formula `HYPERLINK` makes (§18.17.7.142) is none here: a cell keeps
-//!   the value that its formula had when the file was saved, and not the formula.
+//! - `HYPERLINK` makes a link if it is all of the formula, not within another function, and
+//!   if its first argument comes to a text by what [`Formula`] knows. Where the sheet gives the
+//!   cell a link too, that one counts; it is not known which one does in Excel.
 //! - Its tip (`@tooltip`) does not show.
 //! - A place on a hidden sheet is no place, as the reader could not see it. It is not known
 //!   here what Excel does with one.
@@ -18,13 +21,14 @@ use std::rc::Rc;
 
 use ooxml_sml::types::SheetState;
 
-use super::formula::{folded, quoted};
+use super::formula::{folded, quoted, Formula};
 use super::index::{attr_val, next_tag, tag_name, SheetIndex};
 use super::merges::MergeRegion;
-use super::model::{parse_a1, MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
+use super::model::{parse_a1, CellValue, MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
+use super::reads::Reads;
 use super::{grid, SmlRenderer, WorkbookPart};
 use crate::engine::fonts::FontCache;
-use crate::engine::link::{link_target, link_to};
+use crate::engine::link::{link_of, link_target, link_to};
 use crate::engine::opc;
 use crate::engine::raw_xml::decode_char_refs;
 
@@ -41,6 +45,18 @@ pub(crate) struct CellLinks {
     targets: HashMap<Box<str>, Box<str>>,
     /// The cells of each link, and where its element begins in the part of the sheet.
     list: OnceCell<Box<[(MergeRegion, u32)]>>,
+    shared: OnceCell<Shared>,
+}
+
+/// The formulas that begin with `HYPERLINK` and are for several cells (§18.3.1.40), by their
+/// numbers: the cell of each and where its text begins in the part of the sheet.
+type Shared = HashMap<Box<str>, ((u32, u32), usize)>;
+
+/// The link that the formula of a cell of a sheet makes, if any.
+pub(super) struct Made {
+    sheet: usize,
+    cell: (u32, u32),
+    link: Option<Rc<str>>,
 }
 
 impl CellLinks {
@@ -58,7 +74,7 @@ impl CellLinks {
     /// Declared: of two that share a cell the first counts. The standard does not say, and
     /// it is not known what Excel does.
     fn at(index: &SheetIndex, (row, col): (u32, u32)) -> Option<Rc<str>> {
-        let CellLinks { targets, list } = &index.links;
+        let CellLinks { targets, list, .. } = &index.links;
         let list = list.get_or_init(|| areas(&index.xml, index.sheet_data.end));
         let &(_, from) = list.iter().find(|(cells, _)| cells.contains(row, col))?;
         let (start, end) = next_tag(&index.xml, from as usize)?;
@@ -70,6 +86,48 @@ impl CellLinks {
         };
         link_to(target, attr_val(tag, "location"))
     }
+}
+
+/// The formulas in `xml`, some of the rows of a sheet after the row `row`: the cell of each,
+/// its tag and where its text begins ([`text_at`]). A row or a cell that does not say where it
+/// is comes after the one before it (§18.3.1.73, §18.3.1.4).
+fn formulas(xml: &[u8], mut row: u32) -> impl Iterator<Item = ((u32, u32), &str, usize)> {
+    let (mut col, mut at) = (0, 0);
+    std::iter::from_fn(move || loop {
+        let (start, end) = next_tag(xml, at)?;
+        at = end + 1;
+        let (name @ (b"row" | b"c" | b"f"), false) = tag_name(&xml[start..]) else { continue };
+        let Ok(tag) = std::str::from_utf8(&xml[start..=end]) else { continue };
+        let own = attr_val(tag, "r");
+        match name {
+            b"row" => (row, col) = (own.and_then(|row| row.parse().ok()).unwrap_or(row.saturating_add(1)), 0),
+            b"c" => (col, row) = own.and_then(parse_a1).unwrap_or((col + 1, row)),
+            _ => return Some(((row, col), tag, at)),
+        }
+    })
+}
+
+/// The formula of a cell of `index`, and the cell that it is written for.
+fn formula_of(index: &SheetIndex, cell: (u32, u32)) -> Option<(String, (u32, u32))> {
+    let xml = index.row_xml(cell.0);
+    let (_, tag, at) = formulas(xml, cell.0 - 1).find(|(own, ..)| *own == cell)?;
+    let own = text_at(xml, at).filter(|text| !text.trim().is_empty());
+    if own.is_some() {
+        return own.zip(Some(cell));
+    }
+    let shared = index.links.shared.get_or_init(|| {
+        let from = index.sheet_data.start;
+        let mut shared = Shared::new();
+        for (cell, tag, at) in formulas(&index.xml[from..index.sheet_data.end], 0) {
+            let is_link = index.xml[from + at..].trim_ascii_start().get(..9).is_some_and(|name| name.eq_ignore_ascii_case(b"HYPERLINK"));
+            if let Some(number) = attr_val(tag, "si").filter(|_| is_link) {
+                shared.entry(number.into()).or_insert((cell, from + at));
+            }
+        }
+        shared
+    });
+    let &(first, at) = shared.get(attr_val(tag, "si")?)?;
+    Some((text_at(&index.xml, at)?, first))
 }
 
 /// The areas of the links in the markup of a sheet, which come after its cells at `at`.
@@ -137,7 +195,23 @@ impl SmlRenderer {
     pub(super) fn link_of_cell(&self, sheet: usize, (row, col): (u32, u32)) -> Option<Rc<str>> {
         let index = self.with_cells(sheet)?;
         let cell = index.merges.at(row, col).map_or((row, col), |region| region.first());
-        self.settled(sheet, CellLinks::at(index, cell)?)
+        self.settled(sheet, CellLinks::at(index, cell).or_else(|| self.link_of_formula(sheet, cell))?)
+    }
+
+    /// The link that the formula of a cell of the sheet `sheet` makes.
+    fn link_of_formula(&self, sheet: usize, cell: (u32, u32)) -> Option<Rc<str>> {
+        if let Some(made) = self.last_made.borrow().as_ref().filter(|made| (made.sheet, made.cell) == (sheet, cell)) {
+            return made.link.clone();
+        }
+        let address = || {
+            let (formula, first) = formula_of(&self.indexes[sheet], cell)?;
+            let names: Vec<_> = self.indexes.iter().map(|index| index.name.clone()).collect();
+            let address = Formula::read(&formula, sheet, first, &names)?.address()?;
+            Some(address.value(cell, &Reads::new(sheet, &|_| None, self, self.formats.date1904)).0)
+        };
+        let link = if let Some(CellValue::Text(text)) = address() { link_of(Some(text.to_string()), None) } else { None };
+        *self.last_made.borrow_mut() = Some(Made { sheet, cell, link: link.clone() });
+        link
     }
 
     /// `link`, found on the sheet `sheet`, ready for the host: a place in the workbook with
@@ -232,7 +306,7 @@ impl WorkbookPart {
             if !is_it || sheet.is_some_and(|sheet| sheet.parse() != Ok(place)) {
                 continue;
             }
-            let text = text_of_name(&self.after_sheets, at);
+            let text = text_at(&self.after_sheets, at);
             if sheet.is_some() {
                 return text;
             }
@@ -243,7 +317,7 @@ impl WorkbookPart {
 }
 
 /// The names in the markup after the sheets of a workbook (§18.2.6): the tag of each, and where
-/// the text begins that it stands for ([`text_of_name`]).
+/// the text begins that it stands for ([`text_at`]).
 pub(super) fn defined_names(xml: &[u8]) -> impl Iterator<Item = (&str, usize)> {
     let mut at = 0;
     std::iter::from_fn(move || loop {
@@ -260,7 +334,8 @@ pub(super) fn defined_names(xml: &[u8]) -> impl Iterator<Item = (&str, usize)> {
     })
 }
 
-pub(super) fn text_of_name(xml: &[u8], at: usize) -> Option<String> {
+/// The text in `xml` from `at` to the next tag.
+pub(super) fn text_at(xml: &[u8], at: usize) -> Option<String> {
     let text = xml[at..].split(|&b| b == b'<').next().and_then(|text| std::str::from_utf8(text).ok());
     text.map(decode_char_refs)
 }

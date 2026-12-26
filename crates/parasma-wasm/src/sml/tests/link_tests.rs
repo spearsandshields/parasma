@@ -167,6 +167,100 @@ fn a_title_that_a_page_repeats_has_its_links() {
     assert_eq!([on_page(9, ROW + 9), on_page(9, 13 * ROW + 9)], [None, None]);
 }
 
+// ─── Formulas ────────────────────────────────────────────────────────────────
+
+/// A sheet of these cells from top to bottom, each with its name, its formula and a value, and
+/// `rest` after them. One without a formula has a text.
+fn worked_out(cells: &[(&str, &str, &str)], rest: &str) -> String {
+    let (mut rows, mut last) = (String::new(), 0);
+    for (name, formula, value) in cells {
+        let row = parse_a1(name).expect("a cell").1;
+        if row != last {
+            rows += &format!(r#"{}<row r="{row}">"#, if last > 0 { "</row>" } else { "" });
+            last = row;
+        }
+        let formula = if formula.is_empty() || formula.starts_with('<') { formula.to_string() } else { format!("<f>{formula}</f>") };
+        rows += &format!(r#"<c r="{name}" t="str">{formula}<v>{value}</v></c>"#);
+    }
+    format!(r#"<worksheet xmlns="{NS}" xmlns:r="{REL}"><sheetData>{rows}</row></sheetData>{rest}</worksheet>"#)
+}
+
+/// What the cells A1, A2 and so on of a sheet lead to that have these formulas. Its row 30 has
+/// the text `b.test` in B, the number 7 in C and a formula without a result in D.
+fn made(formulas: &[&str]) -> Vec<Option<String>> {
+    let values = r#"<row r="30"><c r="B30" t="str"><v>b.test</v></c><c r="C30"><v>7</v></c><c r="D30"><f>NOW()</f></c></row>"#;
+    let names: Vec<_> = (1..=formulas.len()).map(|row| format!("A{row}")).collect();
+    let cells: Vec<_> = names.iter().zip(formulas).map(|(name, formula)| (&**name, *formula, "https://shown.test/")).collect();
+    let xml = worked_out(&cells, "").replace("</sheetData>", &format!("{values}</sheetData>"));
+    let viewer = opened(&[(r#"name="S""#, xml), (r#"name="My Sheet""#, sheet("", ""))], "", "");
+    names.iter().map(|name| on_cell(&viewer, 0, name)).collect()
+}
+
+#[test]
+fn a_cell_leads_where_its_formula_says() {
+    let links = made(&[
+        r#"HYPERLINK("https://a.test/?x=1&amp;y=2","go")"#,
+        r#" hyperlink( "mailto:a@a.test" ) "#,
+        r#"HYPERLINK(B30,"go")"#,
+        r#"HYPERLINK("https://"&amp;$B$30&amp;"/?id="&amp;C30,IF(C30&gt;1,"many","one"))"#,
+        r##"HYPERLINK("#'My Sheet'!B2","go")"##,
+        r#"HYPERLINK("https://a.test/(,)&amp;amp;","a, b")"#,
+    ]);
+    let all = ["url:https://a.test/?x=1&y=2", "url:mailto:a@a.test", "url:b.test", "url:https://b.test/?id=7", "anchor:'My Sheet'!B2", "url:https://a.test/(,)&amp;"];
+    assert_eq!(links, all.map(is));
+}
+
+#[test]
+fn a_formula_whose_address_is_not_known_makes_no_link() {
+    let links = made(&[
+        "",
+        r#""https://a.test/""#,
+        r#"HYPERLINK("https://a.test/")&amp;"x""#,
+        r#"IF(C30=7,"https://a.test/",HYPERLINK("https://b.test/"))"#,
+        r##"HYPERLINK("#Nowhere!B2","go")"##,
+        r#"HYPERLINK(OFFSET(B30,0,0),"go")"#,
+        r#"HYPERLINK(D30,"go")"#,
+        r#"HYPERLINK(C30,"go")"#,
+        r#"HYPERLINK(E30,"go")"#,
+        r#"HYPERLINK(1/0,"go")"#,
+        r#"HYPERLINK(,"go")"#,
+        "HYPERLINK()",
+        r#"HYPERLINK("https://a.test/","go",1)"#,
+        r#"HYPERLINK("https://a.test/""#,
+    ]);
+    assert_eq!(links, [const { None::<String> }; 14]);
+}
+
+#[test]
+fn cells_that_share_a_formula_lead_each_to_its_own_place() {
+    let shared = r#"<f t="shared" si="3"/>"#;
+    let sheet = worked_out(
+        &[
+            ("A1", r#"<f t="shared" ref="A1:A3" si="0">LEN(B1)</f>"#, "1"),
+            ("A2", r#"<f t="shared" ref="A2:A5" si="3">HYPERLINK("https://a.test/"&amp;B2,"go")</f>"#, "go"),
+            ("B2", "", "two"),
+            ("A3", shared, "go"),
+            ("B3", "", "three"),
+            ("A4", r#"<f t="shared" si="0"/>"#, "1"),
+            ("A5", r#"<f t="shared" si="9"/>"#, "1"),
+        ],
+        "",
+    );
+    let viewer = opened(&[(r#"name="S""#, sheet)], "", "");
+    let links = ["A1", "A2", "A3", "A4", "A5"].map(|cell| on_cell(&viewer, 0, cell));
+    assert_eq!(links, [None, is("url:https://a.test/two"), is("url:https://a.test/three"), None, None]);
+}
+
+#[test]
+fn a_link_of_the_sheet_goes_before_one_that_a_formula_makes() {
+    let formula = r#"HYPERLINK("https://made.test/","go")"#;
+    let rest = r#"<mergeCells count="1"><mergeCell ref="A4:B5"/></mergeCells><hyperlinks><hyperlink ref="A1" r:id="web"/></hyperlinks>"#;
+    let viewer = opened(&[(r#"name="S""#, worked_out(&[("A1", formula, "go"), ("A2", formula, "go"), ("A4", formula, "go")], rest))], "", "");
+    assert_eq!([on_cell(&viewer, 0, "A1"), on_cell(&viewer, 0, "A2")], [is("url:https://a.test/?x=1&y=2"), is("url:https://made.test/")]);
+    assert_eq!(on_cell(&viewer, 0, "B5"), is("url:https://made.test/"), "one cell to the reader");
+    assert_eq!(on_paper(&viewer, 0, (9, 3 * ROW + 9)), is("url:https://made.test/"), "on paper too");
+}
+
 // ─── Places ──────────────────────────────────────────────────────────────────
 
 /// A workbook with sheets of odd names, a hidden one, a chart sheet and names. Its sheet

@@ -277,7 +277,7 @@ are held stable regardless.
   - rules that compare a cell with a value or with another cell, that look for a text in
     it, and that are for blank cells or for errors;
   - rules that go by a formula, such as one that colours a whole row by one of its cells,
-    or every other row. A formula can read single cells of any sheet and use 38 functions,
+    or every other row. A formula can read single cells of any sheet and use 39 functions,
     among them `AND`, `IF`, `ISBLANK`, `SEARCH`, `MOD`, `ROW` and `TODAY`;
   - rules for dates: yesterday, today, tomorrow, the last 7 days, and the last, this or
     the next week or month. They count from the day on which the workbook is opened, and
@@ -297,7 +297,7 @@ are held stable regardless.
   lines and number format, also where the cell is empty or in a table. The order of the
   rules counts, and so does "Stop If True". This is not as in Excel:
   - A rule does not show if its formula needs a range of cells, a name, another file or a
-    function that is not among the 38, or if it reads a formula whose result the file does
+    function that is not among the 39, or if it reads a formula whose result the file does
     not store. A weaker rule does not show in its place, as it could be the wrong one.
   - The icons are plain drawings that mean what Excel's do. They have no shades and no
     outline, and neither they nor the data bars are Excel's to the pixel.
@@ -515,8 +515,9 @@ are held stable regardless.
   workbook that it leads to: their sheet shows, and they are selected and in view. The
   pointer is a hand over a link, in the grid and on the pages. The click selects the cell
   as well, and a drag only selects. As in documents, only web, mail and telephone links
-  open; one to a file, to a hidden sheet or to a name that is not there is no link. Not
-  yet: links that the formula `HYPERLINK` makes, and the tip of a link.
+  open; one to a file, to a hidden sheet or to a name that is not there is no link. The
+  formula `HYPERLINK` makes a link too, if it is all of the formula of its cell and its
+  address can be worked out here. Not yet: the tip of a link.
 - Presentations: each slide has the colours and the fonts of its own theme. Where a deck
   has more than one, as one that was put together from others, all slides had those of a
   single theme, and which one it was could change each time the deck was opened. A slide

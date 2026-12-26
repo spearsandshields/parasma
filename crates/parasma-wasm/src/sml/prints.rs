@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use super::formula::{quoted, LONGEST};
 use super::index::attr_val;
-use super::links::{area, defined_names, text_of_name};
+use super::links::{area, defined_names, text_at};
 use super::merges::MergeRegion;
 use super::model::{MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
 
@@ -46,7 +46,7 @@ impl Prints {
                 continue;
             }
             let sheet = attr_val(tag, "localSheetId").and_then(|sheet| sheet.parse().ok());
-            let areas = text_of_name(names, at).and_then(|text| areas(&text));
+            let areas = text_at(names, at).and_then(|text| areas(&text));
             let (Some(sheet), Some(areas)) = (sheet, areas) else { continue };
             let prints = found.entry(sheet).or_default();
             if !is_area {
