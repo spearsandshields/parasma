@@ -12,13 +12,13 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use ooxml_dml::types::{CTTable, CTTableCell, CTTableCellProperties, CTTextBodyProperties, LineProperties, STTextVerticalType};
+use ooxml_dml::types::{CTTable, CTTableCell, CTTableCellProperties, CTTextBodyProperties, LineProperties};
 
 use crate::engine::border::EdgeSide;
 use crate::engine::fonts::FontCache;
 use crate::engine::geom::Insets;
 use crate::engine::shape::{explicit_fill, themed_line, SchemeColor, ShapeFill, ShapeOutline, ShapePaint};
-use crate::engine::text_body::{read_blank_too, resolve_scheme_color, text_anchor, text_quarter, BodyParagraph, Quarter, VAnchor, WrapMode};
+use crate::engine::text_body::{read_blank_too, resolve_scheme_color, text_anchor, text_quarter, BodyParagraph, Flow, Quarter, VAnchor, WrapMode};
 use crate::engine::text_lines::{lay, Room};
 use crate::engine::transform::{Mat, Transform, Xywh};
 use crate::engine::units::{emu_to_px, EMU_PER_PX};
@@ -327,13 +327,14 @@ struct Stands {
     anchor: VAnchor,
     is_centred: bool,
     on_end: Option<Quarter>,
+    flow: Flow,
 }
 
 impl Stands {
     fn of(pr: Option<&CTTableCellProperties>) -> Self {
         let px = |own: Option<&String>, default| emu_to_px(own.and_then(|own| own.trim().parse().ok()).unwrap_or(default));
-        // Declared, as for shapes: East Asian and stacked vertical text runs across its cell.
-        let vert = pr.and_then(|pr| pr.vert).filter(|vert| matches!(vert, STTextVerticalType::Vert | STTextVerticalType::Vert270));
+        // `@vert` means what it does in a shape.
+        let body = CTTextBodyProperties { vert: pr.and_then(|pr| pr.vert), ..Default::default() };
         Stands {
             margins: Insets {
                 left: px(pr.and_then(|pr| pr.mar_l.as_ref()), DEFAULT_MAR_LR_EMU),
@@ -343,7 +344,8 @@ impl Stands {
             },
             anchor: text_anchor(pr.and_then(|pr| pr.anchor)),
             is_centred: pr.and_then(|pr| pr.anchor_ctr).unwrap_or(false),
-            on_end: text_quarter(&CTTextBodyProperties { vert, ..Default::default() }),
+            on_end: text_quarter(&body),
+            flow: Flow::of(&body),
         }
     }
 
@@ -362,7 +364,7 @@ impl Stands {
             keeps_outer: false,
             keeps_top: true,
             foot: f64::INFINITY,
-            flow: Default::default(),
+            flow: self.flow.clone(),
         };
         (room, turn.matrix(frame))
     }

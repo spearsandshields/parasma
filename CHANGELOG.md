@@ -484,7 +484,8 @@ are held stable regardless.
   stand, and a copy has them in the order in which they are read. In vertical text the
   East Asian letters stand upright, and in stacked text all letters stand below each other.
   Highlighted words have their colour behind them, and small letters beside large ones stand
-  at their top, their middle or their foot where the file says so.
+  at their top, their middle or their foot where the file says so. All of this holds for
+  the text of tables on slides too, but for the columns, which a cell cannot have.
 - Presentations: bullets have their own sign, size and colour, and stand at their distance
   from the text. Signs of Wingdings and Symbol show as those signs, in the text too. The
   numbers of a list go on after a blank paragraph and begin again where a new list does.

@@ -6,6 +6,7 @@ use super::object_tests::{deck, frame, marks, viewer, PICTURE};
 use super::{calibri_font_cache, solid};
 use crate::engine::displaylist::DrawCmd;
 use crate::engine::shape::ShapeFill;
+use crate::engine::text_lines::lay;
 use crate::pml::links::link_at;
 use crate::pml::select::{hit_test, selection_rects, PmlPos, PmlSelection, PmlTarget};
 use crate::pml::table::SlideTable;
@@ -397,8 +398,34 @@ fn a_text_stands_on_its_end_in_its_cell() {
     assert_eq!((x, y, w, ends, found, high), (41.0, 25.0, 19.0, [Some(0), Some(4)], (41.0, 190.0), 200.0));
     let ((x, _, w), ends, ..) = of("vert270");
     assert_eq!((x, w, ends), (20.0, 19.0, [Some(4), Some(0)]));
-    let ((x, y, _), ..) = of("eaVert");
-    assert_eq!((x, y), (20.0, 25.0), "declared: it runs across");
+    // Letters below each other, each with 1.2 times its size: here the first line is at the left.
+    let ((x, y, _), ends, _, high) = of("wordArtVert");
+    assert_eq!((x, y, ends, high), (20.0, 25.0, [Some(0), Some(4)], 200.0));
+}
+
+/// A row is as high as its lines, whichever way they run and however they are spread.
+#[test]
+fn a_text_in_a_cell_is_laid_as_one_in_a_shape() {
+    let own = |props: &str, text: &str| cell("", text, "").replace("<a:pPr/>", &format!("<a:pPr {props}/>"));
+    let deck = deck(&table("", &[100, 100], &[(10, &[own(r#"algn="just""#, "ab cd ef gh ij kl"), own(r#"algn="r" rtl="1""#, "אב גד הו זח טי כל")])]));
+    let page = deck.load().build_pages_for_test(&calibri_font_cache()).remove(0);
+    let [left, right] = &page.tables()[0].cells[..] else { panic!("two cells") };
+    let lines = |own: &crate::pml::table::TableCell| lay(&own.paragraphs, &own.room, &calibri_font_cache()).paragraphs[0].lines.len() as f64;
+    assert!(lines(left) > 1.0 && lines(right) > 1.0);
+    assert_eq!(left.h.round(), (lines(left).max(lines(right)) * 19.2 + 9.6).round());
+
+    // The first line goes from side to side, and the first letter of the other text is at the right.
+    let fonts = calibri_font_cache();
+    let letter = |cell, byte| {
+        let target = PmlTarget::TableCell { table: 0, cell };
+        let at = PmlSelection { slide: 0, target, start_para: 0, start_byte: byte, end_para: 0, end_byte: byte + 1 };
+        selection_rects(&page, &at, &fonts).remove(0)
+    };
+    assert!((letter(0, 0).x - (10.0 + 9.6)).abs() < 1e-6);
+    let first = lay(&left.paragraphs, &left.room, &fonts).paragraphs[0].lines[0].pieces.iter().map(|piece| piece.x1).fold(0.0, f64::max);
+    assert!((first - (110.0 - 9.6)).abs() < 1e-6, "{first}");
+    let alef = letter(1, 0);
+    assert!((alef.x + alef.w - (210.0 - 9.6)).abs() < 1e-6, "{} {}", alef.x, alef.w);
 }
 
 /// What a click hits, what is selected, which link is followed and what a search finds is where
