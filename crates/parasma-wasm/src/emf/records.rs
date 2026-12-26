@@ -493,17 +493,17 @@ fn decode_inner(itype: u32, b: &Body) -> Option<EmrRecord> {
             })
         }
         EMR_STRETCHDIBITS => {
-            // rclBounds(16) xDest yDest xSrc ySrc cxSrc cySrc offBmiSrc cbBmiSrc
-            //   offBitsSrc cbBitsSrc iUsageSrc dwRop cxDest cyDest
+            // MS-EMF §2.3.1.7: rclBounds(16) xDest yDest xSrc ySrc cxSrc cySrc
+            //   offBmiSrc cbBmiSrc offBitsSrc cbBitsSrc iUsageSrc dwRop cxDest cyDest
             let xd = b.i32(16)?;
             let yd = b.i32(20)?;
-            let off_bmi = b.u32(44)? as usize;
-            let cb_bmi = b.u32(48)? as usize;
-            let off_bits = b.u32(52)? as usize;
-            let cb_bits = b.u32(56)? as usize;
-            let rop = b.u32(64)?;
-            let cxd = b.i32(68)?;
-            let cyd = b.i32(72)?;
+            let off_bmi = b.u32(40)? as usize;
+            let cb_bmi = b.u32(44)? as usize;
+            let off_bits = b.u32(48)? as usize;
+            let cb_bits = b.u32(52)? as usize;
+            let rop = b.u32(60)?;
+            let cxd = b.i32(64)?;
+            let cyd = b.i32(68)?;
             EmrRecord::Blit(BlitHeader {
                 dest: RectL { left: xd, top: yd, right: xd + cxd, bottom: yd + cyd },
                 blit: None,

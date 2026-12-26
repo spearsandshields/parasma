@@ -827,3 +827,43 @@ fn dib_whose_row_size_would_wrap_is_refused() {
     bmi[14..16].copy_from_slice(&24u16.to_le_bytes());
     assert_eq!(dib::decode(&bmi, &[0u8; 4]), None);
 }
+
+/// The body of a record that draws a bitmap of `w` by `h` at (1, 5): the fields that it has
+/// before the bitmap, then the header of the bitmap with its colours, then its pixels.
+fn bitmap_body(itype: u32, rop: u32, (w, h, bits): (i32, i32, u16), colors: &[u8], pixels: &[u8]) -> Vec<u8> {
+    let mut bmi = [&b_u32(40)[..], &b_i32(w), &b_i32(h), &1u16.to_le_bytes(), &bits.to_le_bytes()].concat();
+    bmi.resize(40, 0);
+    bmi.extend_from_slice(colors);
+    let is_stretch = itype == records::EMR_STRETCHDIBITS;
+    // Offsets are from the start of the record, whose type and size take 8 bytes.
+    let at = if is_stretch { 80 } else { 100 };
+    let place = [at, bmi.len() as i32, at + bmi.len() as i32, pixels.len() as i32];
+    let mut fields = vec![0; 4]; // rclBounds
+    if is_stretch {
+        fields.extend([1, 5, 0, 0, w, h]);
+        fields.extend(place);
+        fields.extend([0, rop as i32, w, h]);
+    } else {
+        fields.extend([1, 5, w, h, rop as i32]);
+        fields.extend([0; 10]); // the point in the source, its transform, colour and usage
+        fields.extend(place);
+    }
+    let mut body: Vec<u8> = fields.into_iter().flat_map(b_i32).collect();
+    assert_eq!(body.len(), at as usize - 8);
+    body.extend(bmi);
+    body.extend(pixels);
+    body
+}
+
+#[test]
+fn a_bitmap_is_drawn_from_each_record_that_has_one() {
+    let pixels = [1, 2, 3, 0, 4, 5, 6, 0]; // two rows of one pixel, the bottom one first
+    for itype in [records::EMR_STRETCHDIBITS, records::EMR_BITBLT] {
+        let body = bitmap_body(itype, 0x00CC_0020, (1, 2, 24), &[], &pixels);
+        let pic = parse(&emf_with(itype, &body)).unwrap();
+        assert_eq!(pic.blits.first().expect("a bitmap").rgba, [6, 5, 4, 255, 3, 2, 1, 255], "itype {itype}");
+        let rec = RecordingPainter::default();
+        render::paint(&pic, &rec, 0.0, 0.0, 10.0, 10.0).unwrap();
+        assert!(rec.ops().contains(&Op::DrawImage("emf::0".into(), 1.0, 5.0, 1.0, 2.0)), "itype {itype}: {:?}", rec.ops());
+    }
+}

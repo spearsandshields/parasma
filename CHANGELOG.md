@@ -775,6 +775,8 @@ are held stable regardless.
   every page but the first.
 - Documents: EMF pictures in headers and footers are drawn, as in the body.
   They showed a placeholder.
+- Documents: a bitmap inside an EMF picture, such as a photo, a logo or a shadow, is
+  drawn when the picture holds it in the most common way. It was left out.
 - Documents: text after a right tab stop at the right margin stays on its
   line, flush with the margin. Depending on the exact text widths, a rounding
   error could wrap it to a line of its own, as with the right-hand part of a
