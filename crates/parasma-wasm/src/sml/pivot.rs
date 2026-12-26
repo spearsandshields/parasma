@@ -43,6 +43,16 @@ struct Line {
     last: u8,
 }
 
+/// A field on rows.
+#[derive(Debug, PartialEq)]
+struct RowField {
+    /// The column with its items.
+    col: u32,
+    /// Whether an item has a row of its own above those inside it. In the tabular form it shares
+    /// the row of the first of them.
+    outline: bool,
+}
+
 /// A pivot table without its page fields.
 #[derive(Debug, PartialEq)]
 pub(super) struct Pivot {
@@ -53,8 +63,7 @@ pub(super) struct Pivot {
     first_items: u32,
     rows: Vec<Line>,
     cols: Vec<Line>,
-    /// For each row field the column with its items.
-    row_fields: Vec<u32>,
+    row_fields: Vec<RowField>,
     // What it shows of its style (§18.10.1.74).
     row_headers: bool,
     column_headers: bool,
@@ -82,6 +91,8 @@ pub(super) struct PageColumn {
 /// A field of the source (§18.10.1.69).
 #[derive(Clone, Copy)]
 struct Field {
+    /// As [`RowField`] has it.
+    outline: bool,
     /// Whether its items share a column with those of the field after it.
     compact: bool,
     /// Its button. The field of the values has none.
@@ -97,7 +108,7 @@ struct Fields {
 impl Fields {
     /// The one that a part names by `field`. A negative number is for the values.
     fn get(&self, field: i32) -> Field {
-        usize::try_from(field).map_or(self.values, |place| self.list.get(place).copied().unwrap_or(Field { compact: true, button: Some(false) }))
+        usize::try_from(field).map_or(self.values, |place| self.list.get(place).copied().unwrap_or(Field { outline: true, compact: true, button: Some(false) }))
     }
 
     /// For each field of an axis, how many columns after the first of them its items are, and
@@ -124,7 +135,7 @@ impl PivotPart {
     pub(super) fn read(xml: &[u8]) -> Option<Self> {
         let mut pivot = None;
         let mut style = None;
-        let mut fields = Fields { list: Vec::new(), values: Field { compact: false, button: None } };
+        let mut fields = Fields { list: Vec::new(), values: Field { outline: false, compact: false, button: None } };
         // The numbers of those on rows and on columns, and of those above the table with whether
         // one item is chosen.
         let (mut row_fields, mut column_fields, mut page_fields) = (Vec::new(), Vec::new(), Vec::new());
@@ -147,7 +158,8 @@ impl PivotPart {
                 ((b"pivotTableDefinition", _), _) => {
                     over_then_down = attr_bool_on(tag, "pageOverThenDown");
                     show_headers = attr_bool(tag, "showHeaders", true);
-                    fields.values.compact = attr_bool(tag, "compactData", true) && attr_bool_on(tag, "outlineData");
+                    let outline = attr_bool_on(tag, "outlineData");
+                    fields.values = Field { outline, compact: outline && attr_bool(tag, "compactData", true), button: None };
                 }
                 ((b"location", _), None) => {
                     let cells = parse_merge_ref(attr_val(tag, "ref")?).filter(|cells| cells.first() != (cells.max_row, cells.max_col))?;
@@ -168,8 +180,8 @@ impl PivotPart {
                     }));
                 }
                 ((b"pivotField", _), _) => {
-                    let compact = attr_bool(tag, "compact", true) && attr_bool(tag, "outline", true);
-                    fields.list.push(Field { compact, button: Some(false) });
+                    let outline = attr_bool(tag, "outline", true);
+                    fields.list.push(Field { outline, compact: outline && attr_bool(tag, "compact", true), button: Some(false) });
                 }
                 ((b"item", _), _) if attr_bool_on(tag, "h") => set_filter(fields.list.last_mut()),
                 ((b"filter", _), _) => set_filter(fields.list.get_mut(field("fld") as usize)),
@@ -202,7 +214,8 @@ impl PivotPart {
         let (cells, mut pivot) = pivot?;
         let (places, mut row_buttons) = fields.columns(&row_fields);
         let (_, mut column_buttons) = fields.columns(&column_fields);
-        pivot.row_fields = places.into_iter().map(|place| cells.min_col + place).collect();
+        let row_field = |(place, &field): (u32, &i32)| RowField { col: cells.min_col + place, outline: fields.get(field).outline };
+        pivot.row_fields = places.into_iter().zip(&row_fields).map(row_field).collect();
 
         // The captions of the row fields are in the last row of the header, and those of the
         // column fields above the first items.
@@ -303,6 +316,18 @@ pub(super) fn page_spot(cells: MergeRegion, row: u32, col: u32) -> Spot {
 }
 
 impl Pivot {
+    /// Whether the gridlines of the sheet go on inside it, as those of a pivot table in the
+    /// tabular form do in Excel for Mac, and those of one in the compact or the outline form do
+    /// not.
+    ///
+    /// Declared: it is in the tabular form if a field on its rows is, and this is what the field
+    /// itself says (§18.10.1.69 `@outline`), or `@outlineData` for that of the values. What the
+    /// table says (§18.10.1.73 `@outline`) is only for "new fields". In the files that Excel was
+    /// asked about all of them say the same.
+    pub(super) fn has_gridlines(&self) -> bool {
+        self.row_fields.iter().any(|field| !field.outline)
+    }
+
     /// What the style looks at in a cell of the pivot table, which has the cells `cells`. The
     /// stripes of the style have these `sizes`.
     ///
@@ -359,7 +384,7 @@ impl Pivot {
         }
 
         if let Some(line) = row.checked_sub(self.first_row).and_then(|place| self.rows.get(place as usize)) {
-            let from = |field: u8| self.row_fields.get(usize::from(field)).copied().unwrap_or(min_col);
+            let from = |field: u8| self.row_fields.get(usize::from(field)).map_or(min_col, |field| field.col);
             let subheading = |field: u8| level([FirstRowSubheading, SecondRowSubheading, ThirdRowSubheading], field);
             match line.kind {
                 Kind::Grand => at.range(TotalRow, (row, row), cols),

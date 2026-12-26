@@ -403,10 +403,10 @@ fn plain(view: &str, rows: &str, after: &str) -> SmlRenderer {
     open("", &sheet, &[("pivotTable", &part)])
 }
 
-/// As in the pictures of the built-in styles (§18.18.77): they end at its edges, and are round
-/// its page fields.
+/// In the compact form, as in the pictures of the built-in styles (§18.18.77), they end at its
+/// edges, and are round its page fields.
 #[test]
-fn no_gridlines_are_inside_a_pivot_table() {
+fn no_gridlines_are_inside_a_compact_pivot_table() {
     let inside = ["++++++++", "++++++++", "+++___++", "++|...++", "++|...++", "++++++++"];
     let row = |cell: &str| format!(r#"<row r="5"><c r="{cell}" t="str"><v>as long as two of the cells are</v></c></row>"#);
     let cases = [
@@ -423,6 +423,41 @@ fn no_gridlines_are_inside_a_pivot_table() {
     }
     let none = plain(r#"<sheetViews><sheetView showGridLines="0" workbookViewId="0"/></sheetViews>"#, "", "");
     assert_eq!(gridlines(&views(&none, &calibri_font_cache())[0], (3, 7)), ["|......."; 5], "only the edge of the headings");
+}
+
+/// In the tabular form of a field on rows they go through it. What the table says of itself is
+/// for new fields.
+#[test]
+fn gridlines_go_through_a_pivot_table_in_the_tabular_form() {
+    let at = r#"ref="C4:F6" firstHeaderRow="1" firstDataRow="1" firstDataCol="2""#;
+    let part = |form: &str, rows: &[i32]| pivot(at, form, (rows, "i02 g"), (&[2], "i01 g"), &style(ALL));
+    // Its field number `n` alone is in the tabular form.
+    let one = |n: usize| {
+        let compact = part(COMPACT, &[0, 1]);
+        let (from, name) = compact.match_indices("<pivotField>").nth(n).expect("a field");
+        format!(r#"{}<pivotField outline="0">{}"#, &compact[..from], &compact[from + name.len()..])
+    };
+    let says = |part: String, outline: &str| part.replacen(r#" name="P""#, &format!(r#" name="P" outline="{outline}""#), 1);
+    let cases = [
+        ("compact", part(COMPACT, &[0, 1]), false),
+        ("outline", part(OUTLINE, &[0, 1]), false),
+        ("tabular", part(TABULAR, &[0, 1]), true),
+        ("the first field on rows", one(0), true),
+        ("the last field on rows", one(1), true),
+        ("the field on columns", one(2), false),
+        ("compact, and new fields tabular", says(part(COMPACT, &[0, 1]), "0"), false),
+        ("tabular, and new fields not", says(part(TABULAR, &[0, 1]), "1"), true),
+        ("the field of the values", part(COMPACT, &[-2, 0]), false),
+        ("the same, tabular", part(COMPACT, &[-2, 0]).replace(r#"outlineData="1""#, ""), true),
+        ("no field on rows", part(TABULAR, &[]), false),
+    ];
+    let sheet = format!(r#"{FAR}<printOptions gridLines="1"/>"#);
+    for (name, part, go_through) in cases {
+        for view in views(&open("", &sheet, &[("pivotTable", &part)]), &calibri_font_cache()) {
+            let expected = if go_through { ["++++++++"; 5] } else { ["++++++++", "+++___++", "++|...++", "++|...++", "++++++++"] };
+            assert_eq!(gridlines(&view, (3, 7)), expected, "{name}");
+        }
+    }
 }
 
 /// Where the edges do not show, no line is in their place.

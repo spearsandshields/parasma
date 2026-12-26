@@ -1168,9 +1168,10 @@ pub(super) fn paint_grid_lines(
     }
 }
 
-/// No gridline is inside a pivot table, as in the pictures of §18.18.77. Those at its left and
-/// its top stay, but for where one of `texts` runs over them, whose boxes are given by two
-/// corners each. Declared: a pivot table without a style is no other in that (not seen in Excel).
+/// No gridline is inside a pivot table in the compact or the outline form, as in Excel for Mac
+/// and in the pictures of §18.18.77. Those at its left and its top stay, but for where one of
+/// `texts` runs over them, whose boxes are given by two corners each. Declared: a pivot table
+/// without a style is no other in that (not seen in Excel).
 fn paint_pivot_ground(p: &dyn Painter, page: &SheetPage, view: Rect, (ox, oy): (f64, f64), texts: &[(f64, f64, f64, f64)]) {
     // What shows of the bands from number `from` to `to`, where the first of all has number
     // `first`: its two ends, and whether the first of them is at its start.
@@ -1181,7 +1182,7 @@ fn paint_pivot_ground(p: &dyn Painter, page: &SheetPage, view: Rect, (ox, oy): (
     };
     let Some(&first_row) = page.row_numbers.first() else { return };
     let (cols, rows) = (visible_bands(&page.col_rails, view.x0, view.x1), visible_bands(&page.row_rails, view.y0, view.y1));
-    for MergeRegion { min_row, min_col, max_row, max_col } in page.tables.pivot_tables() {
+    for MergeRegion { min_row, min_col, max_row, max_col } in page.tables.without_gridlines() {
         let Some((x0, x1, has_left)) = shown(&page.col_rails, cols, page.first_col, (min_col, max_col)) else { continue };
         let Some((y0, y1, has_top)) = shown(&page.row_rails, rows, first_row, (min_row, max_row)) else { continue };
         let (x0, y0, x1, y1) = (ox + x0, oy + y0, ox + x1, oy + y1);

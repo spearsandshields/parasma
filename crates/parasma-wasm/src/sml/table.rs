@@ -292,9 +292,9 @@ impl Tables {
         &self.list[usize::from(number)].style
     }
 
-    /// The cells of each pivot table, without its page fields.
-    pub(super) fn pivot_tables(&self) -> impl Iterator<Item = MergeRegion> + '_ {
-        self.list.iter().filter(|area| matches!(area.of, Of::PivotTable(_))).map(|area| area.cells)
+    /// The cells of each pivot table that has no gridlines in it.
+    pub(super) fn without_gridlines(&self) -> impl Iterator<Item = MergeRegion> + '_ {
+        self.list.iter().filter(|area| matches!(&area.of, Of::PivotTable(pivot) if !pivot.has_gridlines())).map(|area| area.cells)
     }
 
     /// The last column up to which the cells of a row after column `col` of an area are at
