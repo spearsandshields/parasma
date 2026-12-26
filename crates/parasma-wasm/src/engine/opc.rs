@@ -10,12 +10,7 @@
 //!
 //! [`OpcPackage`] replaces that: ONE archive open per byte image (zero byte
 //! copies — the cursor borrows the caller's bytes) and each `.rels` part parsed
-//! at most once (an `Rc`-handed cache keyed by source part path). PML holds up
-//! to TWO byte images per document — the EFFECTIVE bytes (original or RULE-3
-//! custGeom-repaired) and the ORIGINAL pre-repair bytes that the custGeom
-//! geometry scan needs — so the handle is per-image by construction, never per-document
-//! (and never global). When no repair fired the images are identical and one
-//! handle serves both.
+//! at most once (an `Rc`-handed cache keyed by source part path).
 //!
 //! Error posture: every consumer degrades gracefully and independently, so the
 //! whole surface is `Option`-shaped — `open` failure yields `None` and each
@@ -59,9 +54,8 @@ pub(crate) struct OpcPackage<'a> {
     pkg: Package<Cursor<&'a [u8]>>,
     /// Parsed relationships keyed by SOURCE part path (`""` = package root).
     /// `Rc` so callers hold the collection while continuing to read parts
-    /// through `&mut self`; `None` records a rels-part PARSE failure (an
-    /// ABSENT `.rels` part is `Some(empty)` — the fork's own distinction).
-    rels: HashMap<String, Option<Rc<Relationships>>>,
+    /// through `&mut self`.
+    rels: HashMap<String, Rc<Relationships>>,
 }
 
 impl<'a> OpcPackage<'a> {
@@ -89,24 +83,13 @@ impl<'a> OpcPackage<'a> {
 
     /// The relationships of `part_path` (`""` = the package root `.rels`),
     /// parsed AT MOST ONCE per package. An absent `.rels` part or a rels parse
-    /// error both yield the empty collection — every consumer but one follows
-    /// the read with a lookup, for which "no rels" and "unreadable rels" were
-    /// already indistinguishable at all the earlier per-site parses.
+    /// error both yield the empty collection: every consumer follows
+    /// the read with a lookup, for which the two are the same.
     pub(crate) fn rels(&mut self, part_path: &str) -> Rc<Relationships> {
-        self.try_rels(part_path).unwrap_or_default()
-    }
-
-    /// Like [`Self::rels`] but a rels-part PARSE failure surfaces as `None`
-    /// (an absent `.rels` part is still `Some(empty)` — the fork's
-    /// `read_part_relationships` posture). The one consumer that needs the
-    /// distinction is `pml::parse_opc_geometry`, which has always bailed to
-    /// full defaults on a garbled presentation `.rels` while proceeding on an
-    /// absent one.
-    pub(crate) fn try_rels(&mut self, part_path: &str) -> Option<Rc<Relationships>> {
         if let Some(cached) = self.rels.get(part_path) {
             return cached.clone();
         }
-        let parsed = self.pkg.read_part_relationships(part_path).ok().map(Rc::new);
+        let parsed = Rc::new(self.pkg.read_part_relationships(part_path).unwrap_or_default());
         self.rels.insert(part_path.to_string(), parsed.clone());
         parsed
     }
@@ -121,12 +104,10 @@ impl<'a> OpcPackage<'a> {
         parts
     }
 
-    /// The RAW target of the package's officeDocument relationship (root rels
-    /// → `rel_type::OFFICE_DOCUMENT`) — the walk five sites re-spelled. Raw
-    /// because the sites disagree on target hygiene (SML trims a leading `/`,
-    /// PML uses the target verbatim) and that policy stays with them.
-    pub(crate) fn office_document_target(&mut self) -> Option<String> {
-        self.rels("").get_by_type(rel_type::OFFICE_DOCUMENT).map(|r| r.target.clone())
+    /// The main part of the package, the document, the workbook or the presentation: that
+    /// of the root's relationship `officeDocument`.
+    pub(crate) fn office_document(&mut self) -> Option<String> {
+        self.related("", rel_type::OFFICE_DOCUMENT).into_iter().next()
     }
 }
 
@@ -194,7 +175,7 @@ mod tests {
         assert_eq!(OPEN_COUNT.with(|c| c.get()) - before, 1);
 
         // Root rels walk + the shared officeDocument helper agree.
-        assert_eq!(pkg.office_document_target().as_deref(), Some("xl/workbook.xml"));
+        assert_eq!(pkg.office_document().as_deref(), Some("xl/workbook.xml"));
 
         // Part rels parse once and are cache-shared thereafter.
         let a = pkg.rels("xl/workbook.xml");

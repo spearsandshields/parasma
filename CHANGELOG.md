@@ -87,8 +87,9 @@ are held stable regardless.
   levels of a list, is now kept once, and a number in a file asks for no more
   than a page can show. New limits come with it, far beyond what a real
   document has. A file whose elements stand more than 256 deep in each other
-  does not open, and says so, nor does a presentation that shows one slide
-  thousands of times. A list counts in digits, not letters, past its 2,600th
+  does not open, and says so. A presentation shows its first 20,000 slides and
+  200,000 objects, and one that lists the same slide thousands of times shows it
+  blank once 8 MB of it were read again. A list counts in digits, not letters, past its 2,600th
   item, and the text of a number has at most 255 characters. A section with
   more than 100 columns has one. A paragraph has at most 256 tab stops, and a
   link's address 8,192 characters. Text in more than 64 comments at once is
@@ -381,6 +382,22 @@ are held stable regardless.
   as well, and a drag only selects. As in documents, only web, mail and telephone links
   open; one to a file, to a hidden sheet or to a name that is not there is no link. Not
   yet: links that the formula `HYPERLINK` makes, and the tip of a link.
+- Presentations: each slide has the colours and the fonts of its own theme. Where a deck
+  has more than one, as one that was put together from others, all slides had those of a
+  single theme, and which one it was could change each time the deck was opened. A slide
+  or a layout that swaps its light and dark colours has them swapped, and a chart has the
+  colours of the slide that it is on.
+- Presentations: many decks that did not open now do, among them those saved as "Strict
+  Open XML". A single slide or object that could not be read kept the whole deck from
+  opening. Such an object is left out now, and such a slide is blank and keeps its number;
+  the console of the browser says how many there are. A deck that lost the list of its
+  slides shows them by their numbers.
+- Presentations: a picture fills the shape or the background of the slide that it is for,
+  and the members of a group that take the fill of their group have it. Nothing was there.
+  A picture that repeats as tiles is stretched. The pictures and links in a diagram are
+  its own; it could show those of the slide.
+- Presentations: the fonts of the text in tables are loaded, so it no longer stands in
+  another font than the same text in a shape.
 - Presentations: links on shapes, pictures and words work, those to a web or mail address
   and those to another slide. Links that run a program or a macro do nothing.
 - A drag that ends on a link no longer follows it, nor does the second click of a double

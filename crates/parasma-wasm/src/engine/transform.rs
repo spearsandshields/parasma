@@ -434,30 +434,6 @@ impl GroupTransform {
         }
     }
 
-    /// [`inside`](Self::inside) the group whose `a:xfrm` (§20.1.7.5) is
-    /// `xfrm`. One whose `a:xfrm` is absent or lacks a box or a child space,
-    /// or whose child space is empty, holds its children as `self` would:
-    /// unscaled, unmoved and unturned by it.
-    #[cfg(feature = "pml")]
-    pub(crate) fn within(&self, xfrm: Option<&ooxml_dml::types::CTGroupTransform2D>) -> GroupTransform {
-        let Some(xfrm) = xfrm else {
-            return *self;
-        };
-        let (Some(off), Some(ext), Some(ch_off), Some(ch_ext)) = (
-            xfrm.offset.as_deref(),
-            xfrm.extents.as_deref(),
-            xfrm.child_offset.as_deref(),
-            xfrm.child_extents.as_deref(),
-        ) else {
-            return *self;
-        };
-        let emu = |v: &str| v.trim().parse::<i64>().unwrap_or(0);
-        let frame = EmuBox { off_x: emu(&off.x), off_y: emu(&off.y), ext_cx: ext.cx, ext_cy: ext.cy };
-        let child = EmuBox { off_x: emu(&ch_off.x), off_y: emu(&ch_off.y), ext_cx: ch_ext.cx, ext_cy: ch_ext.cy };
-        let turn = Transform::of(xfrm.rot.map(i64::from), xfrm.flip_h.unwrap_or(false), xfrm.flip_v.unwrap_or(false));
-        self.inside(frame, child, turn).unwrap_or(*self)
-    }
-
     /// Where a group with the box `frame`, itself put where `self` puts
     /// things, puts what it holds: its child space `child` laid onto its box
     /// (§20.1.7.5), composed with `self`'s mapping, and its box's `turn`,

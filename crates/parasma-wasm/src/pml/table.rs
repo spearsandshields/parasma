@@ -27,13 +27,13 @@
 //!    `rowSpan` grows it down its rows (§21.1.3.16); the `hMerge`/`vMerge`
 //!    continuation cells are skipped so the grown box fills their gap. A table
 //!    missing the strict-required `gridCol@w` / `tr@h` is dropped whole at
-//!    parse time (`parse_as::<CTTable>().ok()` in the fork extractor) — the
+//!    parse time ([`super::tree`]) — the
 //!    strict-attribute tolerance: dropped, not repaired.
 //!
 //! TABLE STYLES (§21.1.3): `<a:tblPr>` carries the part flags
 //! (`firstRow`/`firstCol`/`lastRow`/`lastCol`/`bandRow`/`bandCol`) + a
-//! `<a:tableStyleId>` GUID into `ppt/tableStyles.xml` (the OPC part, self-parsed
-//! once per deck like the theme/diagram parts — [`parse_table_styles`]). A
+//! `<a:tableStyleId>` GUID into `ppt/tableStyles.xml` (the OPC part, parsed
+//! once per deck — [`parse_table_styles`]). A
 //! matched `<a:tblStyle>` is a set of PARTS (`wholeTbl`, `band1H`/`band2H` row
 //! bands, `band1V`/`band2V` col bands, `firstRow`/`lastRow`/`firstCol`/`lastCol`,
 //! `nw/ne/sw/seCell` corners). Per cell we pick the parts that apply by
@@ -86,13 +86,11 @@ impl TableStyles {
     }
 }
 
-/// Self-parse `ppt/tableStyles.xml` into a [`TableStyles`] lookup (the OPC-part
-/// self-parse precedent the theme/diagram parts use — the fork exposes no typed
-/// accessor for this part). Parses the whole `<a:tblStyleLst>` via the fork's
+/// Parse `ppt/tableStyles.xml` into a [`TableStyles`] lookup. Parses the whole `<a:tblStyleLst>` via the fork's
 /// `CTTableStyleList::from_xml`, then keys each `<a:tblStyle>` by its `styleId`.
 /// A parse miss / absent part yields an empty table (every table unstyled). The
 /// `xmlns:a` namespace prefix is irrelevant — the fork parser keys on
-/// `local_name()`, exactly like the diagram `dsp:` self-parse.
+/// `local_name()`.
 pub(crate) fn parse_table_styles(xml: &str) -> TableStyles {
     let mut reader = xml_reader(xml.as_bytes());
     reader.config_mut().check_end_names = false;
@@ -312,20 +310,6 @@ fn themeable_line_outline(
     line_to_outline(edge?.line.as_deref(), theme)
 }
 
-/// One table captured before layout: the DML table paired with its containing
-/// graphicFrame `a:xfrm` box (EMU). Built in `PmlRenderer::from_pptx` while the
-/// fork `Presentation` is still alive (the frame xfrm is read off
-/// `slide.inner()` — `Slide::tables()` returns the `CTTable` but NOT the frame
-/// box, so the renderer walks the graphic_frame list itself to pair them).
-#[derive(Debug, Clone)]
-pub(crate) struct TableItem {
-    /// Frame box top-left in EMU (`p:graphicFrame/p:xfrm/a:off`).
-    pub off_x: i64,
-    pub off_y: i64,
-    /// The parsed DML table.
-    pub table: CTTable,
-}
-
 /// One table laid out as a fixed grid of cell boxes (the draw list). Painted as
 /// one ordered item among the slide's shapes (after the placeholder shapes).
 #[derive(Debug, Clone)]
@@ -367,21 +351,20 @@ pub(crate) enum CellAnchor {
     Bottom,
 }
 
-/// Build the [`SlideTable`] draw list from a captured [`TableItem`].
+/// Build the [`SlideTable`] draw list from the table `t` in a frame whose corner is `at`, EMU.
 ///
 /// Geometry: column x-rails are the prefix sums of `gridCol@w` offset by the
-/// frame `off_x`; row y-rails the prefix sums of `tr@h` offset by `off_y`
+/// frame's x; row y-rails the prefix sums of `tr@h` offset by its y
 /// (EMU → px). Each cell's box is `[col_x[c], col_x[c+1]) × [row_y[r], row_y[r+1])`.
 /// A cell that is a horizontal/vertical merge continuation is skipped.
 pub(crate) fn build_slide_table(
-    item: &TableItem,
+    t: &CTTable,
+    at: (i64, i64),
     styles: &TableStyles,
     theme: &BodyTheme,
     font_cache: &FontCache,
 ) -> SlideTable {
     use ooxml_dml::TableExt;
-
-    let t = &item.table;
 
     // Table styles: resolve the `<a:tblPr>` flags + the matched `<a:tblStyle>`
     // once for the whole table. A missing/empty tableStyleId, an empty style
@@ -398,7 +381,7 @@ pub(crate) fn build_slide_table(
 
     // Column x-rails (EMU) — prefix sums of gridCol@w, origin at the frame off.
     let mut col_x = Vec::with_capacity(t.tbl_grid.grid_col.len() + 1);
-    let mut acc = item.off_x;
+    let mut acc = at.0;
     col_x.push(acc);
     for gc in &t.tbl_grid.grid_col {
         acc += parse_coord(&gc.width);
@@ -407,7 +390,7 @@ pub(crate) fn build_slide_table(
 
     // Row y-rails (EMU) — prefix sums of tr@h, origin at the frame off.
     let mut row_y = Vec::with_capacity(t.rows().len() + 1);
-    let mut accy = item.off_y;
+    let mut accy = at.1;
     row_y.push(accy);
     for tr in t.rows() {
         accy += parse_coord(&tr.height);
@@ -624,15 +607,8 @@ mod tests {
     fn col_and_row_rails_are_prefix_sums() {
         // 2 columns (w 1000000, 2000000), 2 rows (h 500000, 700000), frame off
         // at (100000, 200000). Cell (0,0) box = off..off+col0, off..off+row0.
-        let item = TableItem {
-            off_x: 100_000,
-            off_y: 200_000,
-            table: build_test_table(
-                &[1_000_000, 2_000_000],
-                &[(500_000, 2), (700_000, 2)],
-            ),
-        };
-        let st = build_slide_table(&item, &TableStyles::default(), &BodyTheme::default(), &FontCache::new());
+        let table = build_test_table(&[1_000_000, 2_000_000], &[(500_000, 2), (700_000, 2)]);
+        let st = build_slide_table(&table, (100_000, 200_000), &TableStyles::default(), &BodyTheme::default(), &FontCache::new());
         assert_eq!(st.cells.len(), 4, "2×2 un-merged grid → 4 cells");
 
         // Cell (0,0): x = off_x, y = off_y, w = col0, h = row0.
@@ -655,12 +631,8 @@ mod tests {
     /// omits them.
     #[test]
     fn default_margins_inset_the_text_box() {
-        let item = TableItem {
-            off_x: 0,
-            off_y: 0,
-            table: build_test_table(&[1_000_000], &[(500_000, 1)]),
-        };
-        let st = build_slide_table(&item, &TableStyles::default(), &BodyTheme::default(), &FontCache::new());
+        let table = build_test_table(&[1_000_000], &[(500_000, 1)]);
+        let st = build_slide_table(&table, (0, 0), &TableStyles::default(), &BodyTheme::default(), &FontCache::new());
         let c = &st.cells[0];
         assert_eq!(c.text_x, c.x + emu_to_px(DEFAULT_MAR_LR_EMU));
         assert_eq!(c.text_y, c.y + emu_to_px(DEFAULT_MAR_TB_EMU));
@@ -679,12 +651,7 @@ mod tests {
         let mut table = build_test_table(&[1_000_000, 1_000_000], &[(500_000, 2)]);
         table.tr[0].tc[0].grid_span = Some(2);
         table.tr[0].tc[1].h_merge = Some(true);
-        let item = TableItem {
-            off_x: 0,
-            off_y: 0,
-            table,
-        };
-        let st = build_slide_table(&item, &TableStyles::default(), &BodyTheme::default(), &FontCache::new());
+        let st = build_slide_table(&table, (0, 0), &TableStyles::default(), &BodyTheme::default(), &FontCache::new());
         assert_eq!(st.cells.len(), 1, "only the spanning cell draws a box");
         // The spanning cell covers both columns.
         assert_eq!(st.cells[0].w, emu_to_px(2_000_000));
@@ -700,17 +667,7 @@ mod tests {
         let mut table = build_test_table(&[1_000_000], &[(500_000, 1), (700_000, 1)]);
         table.tr[0].tc[0].row_span = Some(2);
         table.tr[1].tc[0].v_merge = Some(true);
-        let item = TableItem {
-            off_x: 0,
-            off_y: 0,
-            table,
-        };
-        let st = build_slide_table(
-            &item,
-            &TableStyles::default(),
-            &BodyTheme::default(),
-            &FontCache::new(),
-        );
+        let st = build_slide_table(&table, (0, 0), &TableStyles::default(), &BodyTheme::default(), &FontCache::new());
         assert_eq!(st.cells.len(), 1, "only the spanning cell draws a box");
         assert_eq!(
             st.cells[0].h,
@@ -718,15 +675,9 @@ mod tests {
             "rowSpan=2 grows the box over both rows"
         );
         // A rowSpan overshooting the grid clamps to the last row rail.
-        let mut over = build_test_table(&[1_000_000], &[(500_000, 1)]);
-        over.tr[0].tc[0].row_span = Some(9);
-        let item = TableItem { off_x: 0, off_y: 0, table: over };
-        let st = build_slide_table(
-            &item,
-            &TableStyles::default(),
-            &BodyTheme::default(),
-            &FontCache::new(),
-        );
+        let mut table = build_test_table(&[1_000_000], &[(500_000, 1)]);
+        table.tr[0].tc[0].row_span = Some(9);
+        let st = build_slide_table(&table, (0, 0), &TableStyles::default(), &BodyTheme::default(), &FontCache::new());
         assert_eq!(st.cells[0].h, emu_to_px(500_000), "overshoot clamps to the grid");
     }
 

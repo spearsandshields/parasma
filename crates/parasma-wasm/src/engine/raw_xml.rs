@@ -133,6 +133,17 @@ pub(crate) fn raw_children<'a>(elem: &'a ooxml_xml::RawXmlElement, name: &'a str
     elements(elem).filter(move |e| xml_local_name(&e.name) == name)
 }
 
+/// Adds `element` to `out`, or what stands in for it if it has alternatives
+/// (`mc:AlternateContent`, Part 3 §9.3). Declared: no choice of a sheet or a slide is known
+/// here, such as slicers, form controls, ink or 3D models, so that is its fallback.
+#[cfg(any(feature = "sml", feature = "pml"))]
+pub(crate) fn understood<'a>(element: &'a ooxml_xml::RawXmlElement, out: &mut Vec<&'a ooxml_xml::RawXmlElement>) {
+    if xml_local_name(&element.name) != "AlternateContent" {
+        return out.push(element);
+    }
+    raw_children(element, "Fallback").flat_map(elements).for_each(|element| understood(element, out));
+}
+
 /// Read a string attribute `name="…"` out of a single start tag.
 pub(crate) fn scan_attr_str(tag: &str, name: &str) -> Option<String> {
     let key = format!("{name}=\"");

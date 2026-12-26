@@ -27,12 +27,8 @@
 //!  - **RULE 2 — [`wml_pgmar_attrs`]** (§17.6.11). `<w:pgMar>` missing
 //!    `@w:gutter` (or any other of the 7 required attrs) → inject `="0"`. Wired
 //!    via [`load_docx_tolerant`].
-//!  - **RULE 3 — [`pml_strip_custgeom`]** (§20.1.9.x). A `<a:custGeom>` custom
-//!    geometry subtree drives the fork's `CTAdjPoint2D` parser to look for x/y as
-//!    ATTRIBUTES on the attribute-less `<a:moveTo>`/`<a:lnTo>` path-command
-//!    wrapper (the coordinates actually live on the child `<a:pt>`), so it errors
-//!    `missing attribute: x`. We replace each `custGeom` with a `prstGeom`
-//!    rectangle placeholder so the slide parses. Wired via [`load_pptx_tolerant`].
+//!  - **RULE 3 (slides' `a:custGeom`) RETIRED**: slides are read object by object, a
+//!    `custGeom` from its markup (`engine/raw_shape.rs`), so none stops a parse.
 //!
 //! ## The fix: lenient fork codegen (deletes this module)
 //!
@@ -40,9 +36,7 @@
 //! `is_optional` flag (which already drives `Option<T>` type + skip-if-none
 //! serializer) so a listed attr becomes a faithful, round-trip-safe `Option` in
 //! ONE edit, with defaults applied at USE time (computed/render layer), never at
-//! parse time. For RULE 3, fix the `Path2DMoveToElement = Box<CTAdjPoint2D>`
-//! type-alias elision so codegen descends into the child `<a:pt>` instead of
-//! reading x/y off the wrapper. When that lands, this whole module + its `zip` dep
+//! parse time. When that lands, this whole module + its `zip` dep
 //! are deleted and the loaders call the fork directly.
 
 /// Shared byte-scanning primitives (find tag end honoring quotes, attr-present,
@@ -52,7 +46,7 @@
 pub(crate) mod xml_scan;
 
 /// Reading a part out of the package, for the rules whose repair target is an
-/// interior one (`word/document.xml` / `ppt/slides/slideN.xml`).
+/// interior one (`word/document.xml`).
 mod zip_read;
 
 // RULE 1 — SML `<col>` @min/@max (feature `sml`; migrated from sml/shim.rs).
@@ -60,17 +54,6 @@ mod zip_read;
 mod sml_col;
 #[cfg(feature = "sml")]
 pub(crate) use sml_col::repair_col_attrs as sml_col_attrs;
-
-// RULE 3 — PML custGeom strip (feature `pml`).
-#[cfg(feature = "pml")]
-mod pml_custgeom;
-#[cfg(feature = "pml")]
-pub(crate) use pml_custgeom::{
-    load_pptx_tolerant, repaired_parse_error as pml_custgeom_error,
-};
-// Re-exported only for the repair test battery (unused by the lib itself).
-#[cfg(all(feature = "pml", test))]
-pub(crate) use pml_custgeom::strip_custgeom as pml_strip_custgeom;
 
 // RULE 4 (opc_abs_target) RETIRED: absolute rels Targets are now resolved by
 // the parser itself (ooxml-opc resolve_part_path, fork durable fix) — the
@@ -82,8 +65,7 @@ mod wml_nesting;
 pub(crate) use wml_nesting::checked_docx;
 
 // RULE 6 — ISO Strict → Transitional namespace downgrade (translation shim;
-// retirable if the fork gains native Strict-namespace support). For documents and
-// workbooks.
+// retirable if the fork gains native Strict-namespace support). For all three formats.
 pub(crate) mod strict;
 
 // RULE 5 — WML malformed-input normalization (always compiled, same pipeline

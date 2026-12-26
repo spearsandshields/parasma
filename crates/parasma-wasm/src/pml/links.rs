@@ -1,4 +1,4 @@
-//! The links of a slide (`a:hlinkClick`, §20.1.2.2.23, §21.1.2.3.5): on its shapes, its
+//! The links of a slide (`a:hlinkClick`, §21.1.2.3.5): on its shapes, its
 //! pictures and the words in its shapes and tables.
 //!
 //! A link opens what its relationship leads to, or it has an action, which PowerPoint
@@ -6,14 +6,14 @@
 //! jumps to another slide are followed. All others are no link: those that run a program
 //! or a macro, that open a file or another presentation, and that end or start a show.
 //!
-//! Declared: a link on a group, on a line, on a chart or in a diagram is not read, nor is
+//! Declared: a link on a group, on a line, on a table or on a chart is not read, nor is
 //! one that a pointer only has to pass over (`a:hlinkHover`, `a:hlinkMouseOver`).
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
-use ooxml_dml::types::{CTHyperlink, CTTable};
+use ooxml_dml::types::CTHyperlink;
 use ooxml_opc::Relationships;
-use ooxml_pml::types::Shape;
 
 use super::select::{self, PmlTarget};
 use super::shape::SlidePage;
@@ -21,13 +21,16 @@ use super::REL_SLIDE;
 use crate::engine::fonts::FontCache;
 use crate::engine::link::{link_target, link_to};
 use crate::engine::opc;
-use crate::engine::text_body::{settle_links, BodyParagraph};
+use crate::engine::text_body::BodyParagraph;
 
-/// What the links of one slide are read with.
+/// What the links of one slide, or of a diagram on it, are read with.
 pub(super) struct SlideLinks<'a> {
-    pub(super) rels: Rc<Relationships>,
-    /// The parts of the slides, in their order, and which of them this one is.
-    pub(super) slides: &'a [String],
+    /// The part that they are in, and its relationships.
+    pub(super) part: &'a str,
+    pub(super) rels: &'a Relationships,
+    /// Which slide each slide part is, how many slides there are, and which of them this is.
+    pub(super) slides: &'a HashMap<String, usize>,
+    pub(super) count: usize,
     pub(super) place: usize,
 }
 
@@ -37,42 +40,18 @@ impl SlideLinks<'_> {
         let rel = click.id.as_deref().and_then(|id| self.rels.get(id));
         let slide = match click.action.as_deref().unwrap_or("") {
             "" | "ppaction://hlinksldjump" if rel.is_some_and(|rel| rel.relationship_type == REL_SLIDE) => {
-                let part = opc::resolve_target(self.slides.get(self.place)?, &rel?.target);
-                self.slides.iter().position(|slide| *slide == part)?
+                *self.slides.get(&opc::resolve_target(self.part, &rel?.target))?
             }
             "" => return link_to(Some(&rel?.target), None),
             action => match action.strip_prefix("ppaction://hlinkshowjump?jump=")? {
                 "nextslide" => self.place + 1,
                 "previousslide" => self.place.checked_sub(1)?,
                 "firstslide" => 0,
-                "lastslide" => self.slides.len() - 1,
+                "lastslide" => self.count - 1,
                 _ => return None,
             },
         };
-        (slide < self.slides.len()).then(|| link_target("anchor", &format!("{SLIDE}{}", slide + 1)))?
-    }
-
-    /// Put where its links lead in the place of their ids.
-    pub(super) fn settle_shape(&self, shape: &mut Shape) {
-        settle(shape, &|click| self.of(click));
-    }
-
-    pub(super) fn settle_table(&self, table: &mut CTTable) {
-        for text in table.tr.iter_mut().flat_map(|row| &mut row.tc).filter_map(|cell| cell.tx_body.as_mut()) {
-            settle_links(&mut text.p, &|click| self.of(click));
-        }
-    }
-}
-
-/// [`SlideLinks::settle_shape`] by any `link`.
-pub(super) fn settle(shape: &mut Shape, link: &dyn Fn(&CTHyperlink) -> Option<Rc<str>>) {
-    let own = &mut shape.non_visual_properties.c_nv_pr.hlink_click;
-    *own = own.take().and_then(|mut click| {
-        click.id = Some(link(&click)?.to_string());
-        Some(click)
-    });
-    if let Some(text) = &mut shape.text_body {
-        settle_links(&mut text.p, link);
+        (slide < self.count).then(|| link_target("anchor", &format!("{SLIDE}{}", slide + 1)))?
     }
 }
 

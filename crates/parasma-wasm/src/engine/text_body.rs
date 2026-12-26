@@ -35,12 +35,12 @@ use super::units::{emu_to_px, pt_to_px};
 /// What a text takes from its theme, and slides for all they draw: the 12-slot `clrScheme`
 /// (§20.1.6.2 — `dk1 lt1 dk2 lt2 accent1-6 hlink folHlink`, each already a
 /// `#rrggbb`/`RRGGBB` hex with `dk1/lt1` sysClr resolved via `lastClr`) plus the
-/// colour mapping, on slides the master's `<p:clrMap>` (§19.3.1.6), of the placeholder names
+/// colour mapping, on slides `<p:clrMap>` (§19.3.1.6), of the placeholder names
 /// `bg1/tx1/bg2/tx2` to scheme slots (possibly SWAPPED). A `<a:schemeClr>`
 /// resolves against this: `bg1/tx1/bg2/tx2` go through `clrmap` first, every
-/// other slot (and `dk1/lt1/dk2/lt2`) reads `scheme` directly. Built once per
-/// file: a presentation has the theme of its first master, and a slide's own
-/// override is not read. An empty theme (parse miss) yields `None` for every
+/// other slot (and `dk1/lt1/dk2/lt2`) reads `scheme` directly. A workbook has one, and
+/// in a presentation each master has one, whose mapping a layout or a slide can change.
+/// An empty theme (parse miss) yields `None` for every
 /// `schemeClr` (scheme colours then drop out).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct BodyTheme {
@@ -119,7 +119,6 @@ impl ThemeFontScheme {
     }
 }
 
-
 /// The CSS colour of an `EGFillProperties` that is a `solidFill` (see
 /// [`color_choice_css`]); gradient and pattern fills return `None`.
 pub(crate) fn solid_fill_hex(
@@ -134,10 +133,8 @@ pub(crate) fn solid_fill_hex(
 }
 
 /// Resolve any `EGColorChoice` as CSS (`#rrggbb`, or `rgba()` when the colour
-/// is translucent), a `schemeClr` through the theme (clrMap for
-/// `bg/tx`, the scheme slot otherwise); see
-/// [`crate::engine::shape::color_css`]. `phClr` has no colour of its own
-/// here (style-matrix fills are out of scope).
+/// is translucent), a `schemeClr` through the theme and its colour map
+/// ([`resolve_scheme_color`]); see [`crate::engine::shape::color_css`].
 pub(crate) fn color_choice_css(
     choice: Option<&ooxml_dml::types::EGColorChoice>,
     theme: &BodyTheme,
@@ -145,39 +142,20 @@ pub(crate) fn color_choice_css(
     crate::engine::shape::color_css(choice, &|v| resolve_scheme_color(v, theme))
 }
 
-/// Resolve a `<a:schemeClr@val>` to a base `#rrggbb` against the theme.
-/// `bg1/tx1/bg2/tx2` (and `phClr`) route through the master `<p:clrMap>` to a
-/// scheme slot; every other value reads the scheme slot directly. `dk1/lt1`
-/// resolve through the theme's sysClr `lastClr` (already baked into `scheme`).
+/// Resolve a `<a:schemeClr@val>` to a base `#rrggbb` against the theme. The names of
+/// `<p:clrMap>` (§19.3.1.6) go through it, those that it lacks standing for themselves, and
+/// `dk1`, `lt1`, `dk2` and `lt2` are colours of the theme itself. `phClr` is one only where
+/// a style of the theme is drawn (§20.1.4.1.7).
 pub(crate) fn resolve_scheme_color(
     val: &ooxml_dml::types::STSchemeColorVal,
     theme: &BodyTheme,
 ) -> Option<String> {
     use ooxml_dml::types::STSchemeColorVal as V;
-    // Map the val to a placeholder name (clrMap-routed) or a direct slot name.
-    let via_clrmap = |ph: &str, theme: &BodyTheme| -> Option<String> {
-        let slot = theme.clrmap.get(ph).cloned().unwrap_or_else(|| ph.to_string());
-        theme.slot_hex(&slot)
-    };
+    let name = val.to_string();
     match val {
-        V::Bg1 => via_clrmap("bg1", theme),
-        V::Tx1 => via_clrmap("tx1", theme),
-        V::Bg2 => via_clrmap("bg2", theme),
-        V::Tx2 => via_clrmap("tx2", theme),
-        V::Dk1 => theme.slot_hex("dk1"),
-        V::Lt1 => theme.slot_hex("lt1"),
-        V::Dk2 => theme.slot_hex("dk2"),
-        V::Lt2 => theme.slot_hex("lt2"),
-        V::Accent1 => theme.slot_hex("accent1"),
-        V::Accent2 => theme.slot_hex("accent2"),
-        V::Accent3 => theme.slot_hex("accent3"),
-        V::Accent4 => theme.slot_hex("accent4"),
-        V::Accent5 => theme.slot_hex("accent5"),
-        V::Accent6 => theme.slot_hex("accent6"),
-        V::Hlink => theme.slot_hex("hlink"),
-        V::FolHlink => theme.slot_hex("folHlink"),
-        // phClr (placeholder/style-matrix colour) is out of scope.
         V::PhClr => None,
+        V::Dk1 | V::Lt1 | V::Dk2 | V::Lt2 => theme.slot_hex(&name),
+        _ => theme.slot_hex(theme.clrmap.get(&name).unwrap_or(&name)),
     }
 }
 
@@ -910,16 +888,6 @@ pub(crate) fn run_doc_complex(props: RunProps, theme: &BodyTheme) -> String {
         Some(_) => run_doc_latin(props, theme),
         None => fonts::DEFAULT_COMPLEX_FAMILY.to_string(),
     }
-}
-
-/// The run's explicit latin name resolved against the theme (`None` when the
-/// run sets no latin / it resolves empty) — the `font_families()` collector's
-/// per-run latin emission (theme major/minor are seeded separately).
-pub(crate) fn run_explicit_latin(
-    props: RunProps,
-    theme: &BodyTheme,
-) -> Option<String> {
-    run_latin_family(props).and_then(|n| theme.fonts.resolve_ref(&n))
 }
 
 /// The run's explicit `solidFill` colour as `#rrggbb`, if present. Reads

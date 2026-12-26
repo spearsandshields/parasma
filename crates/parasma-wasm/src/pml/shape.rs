@@ -8,8 +8,8 @@
 //! (the fidelity floor, §19.3.1.x placeholder inheritance).
 //!
 //! Everything here is web-sys-free so the layout is natively unit-testable: the
-//! renderer ([`super::PmlRenderer`]) feeds parsed slides + the layout placeholder
-//! geometry through [`build_slide_page`], which produces a [`SlidePage`] draw
+//! renderer ([`super::PmlRenderer`]) feeds each [`Slide`]
+//! through [`build_slide_page`], which produces a [`SlidePage`] draw
 //! list; `mod.rs::render_page_clipped` paints that list through `engine::paint`.
 
 #![cfg_attr(not(test), allow(dead_code))]
@@ -23,18 +23,18 @@ use crate::engine::geom::{connector_path, open_path_ends, Insets, PathCmd};
 use crate::engine::images::PictureStyle;
 use crate::engine::shape::{
     blip_alpha_mod_fix, blip_fill_crop, outer_shadow, preset_geometry, shape_line, LineEnds,
-    ShapeFill, ShapeOutline, ShapePaint, ShapeProps,
+    ShapeFill, ShapeOutline, ShapePaint,
 };
 use crate::engine::text_body::{
-    build_paragraphs_from_inner, list_style_from, resolve_scheme_color, text_anchor, text_insets, text_wrap,
+    build_paragraphs_from_inner, faces_of, list_style_from, resolve_scheme_color, text_anchor, text_insets, text_wrap,
     BodyParagraph, BodyRules, BodyTheme, CellTextDefaults, ListStyle, TextStyleChain, VAnchor, WrapMode,
 };
 use crate::engine::transform::{EmuBox, GroupTransform, Mat, Transform, Xywh};
 use crate::engine::units::emu_to_px;
 
-use ooxml_dml::types::CTHyperlink;
-use ooxml_pml::ext::ShapeExt;
-use ooxml_pml::types::Shape;
+use super::deck::Slide;
+use super::table::{build_slide_table, SlideTable, TableStyles};
+use super::tree::{Pic, Sp, What};
 
 /// Type-based size FINAL fallback for runs whose `rPr` carries no
 /// explicit `sz` AND whose lstStyle→txStyles chain provides none: titles read
@@ -42,57 +42,24 @@ use ooxml_pml::types::Shape;
 const TITLE_DEFAULT_PT: f64 = 44.0;
 pub(crate) const BODY_DEFAULT_PT: f64 = 18.0;
 
-/// A resolved slide background fill (§19.3.1.2 `cSld/bg/bgPr`), slide → layout
-/// → master inherited: solid fills, the linear
-/// gradient (`a:gradFill`, §20.1.8.33); path gradients (`<a:path>`, §20.1.8.46)
-/// paint as a radial focused at the `fillToRect` centre.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum SlideBg {
-    /// `a:solidFill` → `#rrggbb`.
-    Solid(String),
-    /// `a:gradFill` → ordered colour stops + linear angle.
-    Gradient {
-        /// `(pos, #rrggbb)` stops sorted by `pos` ∈ 0..=1 (`a:gs@pos` / 100000).
-        stops: Vec<(f64, String)>,
-        /// Gradient direction in degrees, clockwise from 3-o'clock (`a:lin@ang`
-        /// / 60000 — §20.1.8.41). No `a:lin` and no `a:path` → 45.0, the
-        /// top-left → bottom-right default feel.
-        angle_deg: f64,
-    },
-    /// `a:gradFill` with `<a:path>` — painted as a radial: stop 0 at the
-    /// `fillToRect` focus, the last stop at the farthest page corner. The
-    /// common corner-focus case (fillToRect l/t=100000 → focus bottom-right,
-    /// a common authored form) reads radial in PowerPoint's own render; the
-    /// previous 45°-linear approximation put the colours at OPPOSITE corners.
-    Radial {
-        /// `(pos, #rrggbb)` stops sorted by `pos` ∈ 0..=1.
-        stops: Vec<(f64, String)>,
-        /// Focus point as page fractions (x, y) ∈ 0..=1 — the centre of the
-        /// `a:fillToRect` inset rectangle (missing attrs default to 0).
-        focus: (f64, f64),
-    },
-}
-
 /// One slide laid out as a print page: page geometry + a positioned
 /// shape draw list + a positioned picture draw list (§19.3.1.x
-/// `p:pic`); pictures are painted BEFORE the placeholder shapes so any shape
-/// fill/text sits above the picture (the honest z-order floor — true spTree
-/// interleaving of `p:pic` among `p:sp` is a follow-on, since the shape
-/// list is placeholder-derived rather than the raw spTree).
+/// `p:pic`); pictures are painted BEFORE the shapes so any shape
+/// fill/text sits above the picture (declared: a slide lays its objects over
+/// each other in the order of the file, and here each kind has its layer).
 #[derive(Debug, Clone)]
 pub(crate) struct SlidePage {
     /// Page width in CSS px (from `p:sldSz@cx`, §19.2.1.39, EMU → px).
     pub width: f64,
     /// Page height in CSS px (from `p:sldSz@cy`, §19.2.1.39, EMU → px).
     pub height: f64,
-    /// Slide background fill (solid or linear gradient), resolved from the
-    /// slide → layout → master `cSld/bg/bgPr` inheritance chain (solid +
-    /// gradient, §19.3.1.2). `None` = no resolvable background (e.g. a blip
-    /// bg, or no `p:bg` at all) → `render_page_clipped` paints the white default.
-    pub bg: Option<SlideBg>,
+    /// The fill of the background (`p:bgPr`, §19.3.1.2) of the slide, else of its
+    /// layout, else of its master. The page is white under it.
+    pub bg: Option<ShapeFill>,
     /// The pictures to paint (§19.3.1.x `p:pic`), drawn first (behind shapes).
     pub pictures: Vec<SlidePicture>,
-    /// The shapes to paint, in document (z) order.
+    /// The shapes to paint, those of the slide before those in its groups and those
+    /// in its diagrams ([`super::tree::Holder`]).
     pub shapes: Vec<SlideShape>,
     /// The connection shapes to paint (§19.3.1.19 `p:cxnSp`): dashed/solid
     /// connector lines + arrowhead ends. Painted after the shapes (the z-order
@@ -103,7 +70,7 @@ pub(crate) struct SlidePage {
     /// a fixed-position cell grid; painted after the placeholder shapes (the
     /// z-order floor — true spTree interleaving of the graphicFrame among `p:sp`
     /// is a follow-on, mirroring the picture-before-shapes ordering floor).
-    pub tables: Vec<super::table::SlideTable>,
+    pub tables: Vec<SlideTable>,
     /// The charts to paint (DML chart part referenced from a `p:graphicFrame`,
     /// §19.3.1.16 → §21.2). Each carries the frame box (EMU → px) + the slide-
     /// namespaced chart-XML key the renderer feeds to the SHARED `crate::chart::
@@ -139,21 +106,6 @@ impl SlideChart {
     }
 }
 
-/// One chart's raw geometry + chart-XML key, captured from the slide's
-/// graphicFrame walk before layout. `chart_key` is already slide-namespaced.
-#[derive(Debug, Clone)]
-pub(crate) struct ChartItem {
-    pub off_x: i64,
-    pub off_y: i64,
-    pub ext_cx: i64,
-    pub ext_cy: i64,
-    pub chart_key: String,
-    /// The frame's rotation (`p:graphicFrame/p:xfrm@rot`, §19.3.1.53).
-    pub transform: Transform,
-    /// How the groups holding the frame turn it ([`GroupTransform::turn`]).
-    pub group: Mat,
-}
-
 /// One positioned picture on a slide (`p:pic`, §19.3.1.37). Carries the pixel
 /// box (from the picture's `a:xfrm` off/ext, EMU → px) plus the slide-namespaced
 /// image key the renderer looks the decoded `ImageBitmap` up under. A picture
@@ -185,19 +137,6 @@ impl SlidePicture {
     pub(crate) fn transform(&self) -> Transform {
         Transform::of_style(self.style.as_deref())
     }
-}
-
-/// One picture's raw geometry + embed rel id, captured from the fork-parsed
-/// slide before layout. `image_key` is already slide-namespaced.
-#[derive(Debug, Clone)]
-pub(crate) struct PictureItem {
-    pub off_x: i64,
-    pub off_y: i64,
-    pub ext_cx: i64,
-    pub ext_cy: i64,
-    pub image_key: String,
-    pub style: Option<Box<PictureStyle>>,
-    pub link: Option<Rc<str>>,
 }
 
 /// One positioned shape on a slide. Carries the pixel box (resolved from the
@@ -281,30 +220,6 @@ pub(crate) struct SlideConnector {
     pub shadow: Option<OuterShadow>,
 }
 
-/// Flatten a `p:grpSp` group tree into a document-order list of `(Shape,
-/// GroupTransform)` pairs. Each descendant `p:sp` is paired with where its
-/// groups put it ([`GroupTransform::within`], from the slide root down). The
-/// shape itself is borrowed (not cloned) — the caller clones only when it
-/// needs an owned copy.
-///
-/// Tier-1 covers `p:sp` and nested `p:grpSp` (the common authored cases
-/// + the synthetic nested case). Group-child `p:pic`/`p:cxnSp` are NOT
-///   flattened here, nor anywhere else, so they are not drawn; of a group's
-///   `p:graphicFrame`s only charts are drawn, collected by the chart walk.
-pub(crate) fn flatten_group_shapes<'a>(
-    group: &'a ooxml_pml::types::GroupShape,
-    outer: GroupTransform,
-    out: &mut Vec<(&'a Shape, GroupTransform)>,
-) {
-    let xform = outer.within(group.grp_sp_pr.transform.as_deref());
-    for sp in &group.shape {
-        out.push((sp, xform));
-    }
-    for nested in &group.group_shape {
-        flatten_group_shapes(nested, xform, out);
-    }
-}
-
 /// The placeholder geometry of one slide layout (or slide master — the
 /// master hop reuses this shape): a lookup from a placeholder's (type, idx)
 /// identity to its box. Slide placeholders that omit `a:xfrm` inherit from here
@@ -373,40 +288,20 @@ impl LayoutGeom {
         }
         None
     }
-
-    /// Every captured placeholder `lstStyle` (for the font-plan collector — the
-    /// JS side must load any typeface a chain-inherited run can paint with).
-    pub(crate) fn list_styles(&self) -> impl Iterator<Item = &ListStyle> {
-        self.lst_by_type_idx
-            .values()
-            .chain(self.lst_by_type.values())
-            .chain(self.lst_by_idx.values())
-    }
 }
 
 /// Build a [`LayoutGeom`] from a layout's (or master's) spTree shapes:
 /// index every placeholder that carries an `a:xfrm` by its (type, idx)
 /// identity, AND every placeholder's `txBody/lstStyle` (§21.1.2.4.12) by
 /// the same keys. A placeholder without an `a:xfrm` still contributes its
-/// `lstStyle` (text properties inherit independently of geometry). Same `Shape`
-/// type as a slide's, so `ShapeExt` works directly on layout/master shapes.
-pub(crate) fn layout_placeholder_geom(layout_shapes: &[Shape]) -> LayoutGeom {
+/// `lstStyle` (text properties inherit independently of geometry).
+pub(super) fn layout_placeholder_geom<'a>(places: impl Iterator<Item = &'a Sp>) -> LayoutGeom {
     let mut geom = LayoutGeom::default();
-    for sp in layout_shapes {
-        if !sp.is_placeholder() {
-            continue;
-        }
-        let ph_type = sp.placeholder_type().map(|t| t.to_string());
-        let ph_idx = sp.placeholder_index();
-        if let (Some((ox, oy)), Some((cx, cy))) = (sp.offset_emu(), sp.extent_emu()) {
-            let b = EmuBox {
-                off_x: ox,
-                off_y: oy,
-                ext_cx: cx,
-                ext_cy: cy,
-            };
-            if let Some(t) = &ph_type {
-                geom.by_type.entry(t.clone()).or_insert(b);
+    for sp in places {
+        let (ph_type, ph_idx) = (sp.kind(), sp.idx());
+        if let Some(b) = sp.own {
+            if let Some(t) = ph_type {
+                geom.by_type.entry(t.to_string()).or_insert(b);
                 if let Some(i) = ph_idx {
                     geom.by_type_idx.insert(format!("{t}|{i}"), b);
                 }
@@ -415,14 +310,10 @@ pub(crate) fn layout_placeholder_geom(layout_shapes: &[Shape]) -> LayoutGeom {
                 geom.by_idx.entry(i).or_insert(b);
             }
         }
-        if let Some(ls) = sp
-            .text_body
-            .as_deref()
-            .and_then(|tb| tb.lst_style.as_deref())
-            .map(|own| list_style_from(own, None))
-        {
-            if let Some(t) = &ph_type {
-                geom.lst_by_type.entry(t.clone()).or_insert_with(|| ls.clone());
+        let list = sp.body.as_ref().and_then(|body| body.list.as_ref());
+        if let Some(ls) = list.map(|own| list_style_from(own, None)) {
+            if let Some(t) = ph_type {
+                geom.lst_by_type.entry(t.to_string()).or_insert_with(|| ls.clone());
                 if let Some(i) = ph_idx {
                     geom.lst_by_type_idx.insert(format!("{t}|{i}"), ls.clone());
                 }
@@ -439,8 +330,7 @@ pub(crate) fn layout_placeholder_geom(layout_shapes: &[Shape]) -> LayoutGeom {
 
 /// The slide master's `<p:txStyles>` (§19.3.1.52): the per-role default list
 /// styles rPr-less placeholder text inherits when neither the shape's own
-/// `lstStyle` nor the layout placeholder's provides a value. Parsed once per
-/// presentation from the SAME master self-parse the clrMap/theme scan uses.
+/// `lstStyle` nor the layout placeholder's provides a value.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MasterTextStyles {
     /// `titleStyle` (§19.3.1.49) — title-family placeholders.
@@ -467,34 +357,21 @@ impl MasterTextStyles {
             _ => self.other.as_ref(),
         }
     }
-
-    /// Every list style (for the font-plan collector).
-    pub(crate) fn list_styles(&self) -> impl Iterator<Item = &ListStyle> {
-        [self.title.as_ref(), self.body.as_ref(), self.other.as_ref()]
-            .into_iter()
-            .flatten()
-    }
 }
 
 /// Build the [`TextStyleChain`] for a slide shape: own `lstStyle` (strongest)
 /// → layout placeholder `lstStyle` (§19.7.10 match) → master `txStyles` role
 /// style (§19.3.1.52). Non-placeholder shapes carry only their own `lstStyle`.
-pub(crate) fn resolve_text_chain(
-    sp: &Shape,
-    ph_type: Option<&str>,
-    ph_idx: Option<u32>,
-    layout: &LayoutGeom,
-    master_txs: &MasterTextStyles,
-) -> TextStyleChain {
+fn resolve_text_chain(sp: &Sp, slide: &Slide) -> TextStyleChain {
     let mut layers = Vec::new();
-    if let Some(own) = sp.text_body.as_deref().and_then(|tb| tb.lst_style.as_deref()) {
+    if let Some(own) = sp.body.as_ref().and_then(|body| body.list.as_ref()) {
         layers.push(list_style_from(own, None));
     }
-    if sp.is_placeholder() {
-        if let Some(l) = layout.resolve_lst(ph_type, ph_idx) {
+    if sp.ph.is_some() {
+        if let Some(l) = slide.layout.places.resolve_lst(sp.kind(), sp.idx()) {
             layers.push(l.clone());
         }
-        if let Some(m) = master_txs.for_placeholder(ph_type) {
+        if let Some(m) = slide.layout.master.text.for_placeholder(sp.kind()) {
             layers.push(m.clone());
         }
     }
@@ -552,39 +429,6 @@ fn default_ph_box(ph_type: Option<&str>, sld_cx: i64, sld_cy: i64) -> EmuBox {
     }
 }
 
-/// Collect the positioned-picture items for a slide: each `p:pic` with a
-/// resolvable `a:xfrm` off/ext and an embed rel id (§19.3.1.37) becomes a
-/// [`PictureItem`] keyed by `pml::{slide_idx}::{relId}`, its style's colours
-/// through `theme`. Pictures missing the xfrm box or the embed rel id are
-/// dropped (nothing to draw). The same `Picture` type as a slide layout's, so
-/// `PictureExt` works directly. `link` says where a link leads.
-pub(crate) fn slide_picture_items(
-    pictures: &[ooxml_pml::types::Picture],
-    slide_idx: usize,
-    theme: &BodyTheme,
-    link: &dyn Fn(&CTHyperlink) -> Option<Rc<str>>,
-) -> Vec<PictureItem> {
-    use ooxml_pml::ext::PictureExt;
-    let mut out = Vec::new();
-    for pic in pictures {
-        let (Some((ox, oy)), Some((cx, cy)), Some(rel)) =
-            (pic.offset_emu(), pic.extent_emu(), pic.embed_rel_id())
-        else {
-            continue;
-        };
-        out.push(PictureItem {
-            off_x: ox,
-            off_y: oy,
-            ext_cx: cx,
-            ext_cy: cy,
-            image_key: image_key(slide_idx, rel),
-            style: picture_style(pic, theme),
-            link: pic.non_visual_picture_properties.c_nv_pr.hlink_click.as_deref().and_then(link),
-        });
-    }
-    out
-}
-
 /// The style of a slide picture (`p:pic`, §19.3.1.37): the crop and opacity
 /// of its fill (`p:blipFill`, §19.3.1.4: `a:srcRect`, `a:stretch/a:fillRect`
 /// and the `a:alphaModFix` effects of its `a:blip`), and what its shape
@@ -595,10 +439,10 @@ pub(crate) fn slide_picture_items(
 /// Deviations, declared: a picture's style reference (`p:style`) is not
 /// read, so a theme line or a theme effect alone draws nothing. A tiled fill
 /// (`a:tile`) is drawn stretched.
-fn picture_style(pic: &ooxml_pml::types::Picture, theme: &BodyTheme) -> Option<Box<PictureStyle>> {
-    let fill = &pic.blip_fill;
-    let turn = Transform::of_xfrm(pic.shape_properties.transform.as_deref());
-    crate::engine::shape::picture_style(Some(&pic.shape_properties), turn, blip_fill_crop(fill), blip_alpha_mod_fix(fill), &|v| resolve_scheme_color(v, theme))
+fn picture_style(pic: &Pic, theme: &BodyTheme) -> Option<Box<PictureStyle>> {
+    let fill = &pic.fill;
+    let turn = Transform::of_xfrm(pic.sp_pr.transform.as_deref());
+    crate::engine::shape::picture_style(Some(&pic.sp_pr), turn, blip_fill_crop(fill), blip_alpha_mod_fix(fill), &|v| resolve_scheme_color(v, theme))
 }
 
 /// Where a slide shape (`p:sp`, §19.3.1.43) drawn upright in `frame` lands,
@@ -608,9 +452,9 @@ fn picture_style(pic: &ooxml_pml::types::Picture, theme: &BodyTheme) -> Option<B
 /// centre and turns by the rule of [`Transform::text`] read off the whole
 /// composed turn, further by its body (`bodyPr@rot` and `@upright`,
 /// §21.1.2.1.1).
-fn shape_turn(sp: &Shape, group: Mat, frame: Xywh) -> (Mat, Mat) {
-    let turn = group.compose(&Transform::of_xfrm(sp.shape_properties.transform.as_deref()).matrix(frame));
-    let body = sp.text_body.as_deref().map(|tb| &tb.body_pr);
+fn shape_turn(sp: &Sp, group: Mat, frame: Xywh) -> (Mat, Mat) {
+    let turn = group.compose(&Transform::of_xfrm(sp.props.typed.transform.as_deref()).matrix(frame));
+    let body = sp.body.as_ref().map(|body| &body.pr);
     let text = turn.orientation().text(body.and_then(|b| b.rot).map(i64::from), body.and_then(|b| b.upright).unwrap_or(false));
     (turn, group.carry(frame, text))
 }
@@ -621,20 +465,20 @@ fn shape_turn(sp: &Shape, group: Mat, frame: Xywh) -> (Mat, Mat) {
 /// turns by the rule its text would, [`Transform::text`], read off the whole
 /// composed turn.
 ///
-/// Deviation, declared: a flipped group mirrors where its chart goes but not
-/// the chart, which a vertical flip turns half round; not measured.
-fn chart_turn(c: &ChartItem) -> Mat {
-    let frame = (emu_to_px(c.off_x), emu_to_px(c.off_y), emu_to_px(c.ext_cx), emu_to_px(c.ext_cy));
-    let turn = c.group.compose(&c.transform.matrix(frame)).orientation().text(None, false);
-    c.group.carry(frame, turn)
+/// Deviations, declared: a flipped group mirrors where its chart goes but not
+/// the chart, which a vertical flip turns half round; not measured. A frame's
+/// own flips are not read, so neither mirrors its chart nor, as a vertical flip
+/// turns text, turns it half round.
+fn chart_turn(frame: Xywh, group: Mat, own: Transform) -> Mat {
+    let own = Transform { rot: own.rot, ..Transform::default() };
+    let turn = group.compose(&own.matrix(frame)).orientation().text(None, false);
+    group.carry(frame, turn)
 }
 
-/// The slide-namespaced image key for a picture's embed rel id. Rel ids restart
-/// per slide (each slide's `.rels` numbers from rId1), so the bare rel id would
-/// collide across slides — namespace it with the slide index (mirrors the
-/// `chart::{relId}` namespacing already used for WML charts).
-pub(crate) fn image_key(slide_idx: usize, rel_id: &str) -> String {
-    format!("pml::{slide_idx}::{rel_id}")
+/// The key of the picture `rel_id` of `part`, which tells the relationships of one part
+/// from those of another: ids begin anew in each (each slide's `.rels` numbers from rId1).
+pub(crate) fn image_key(part: &str, rel_id: &str) -> String {
+    format!("pml::{part}::{rel_id}")
 }
 
 /// The slide-namespaced chart-XML key for a chart's `c:chart@r:id`. Mirrors the
@@ -642,171 +486,121 @@ pub(crate) fn image_key(slide_idx: usize, rel_id: &str) -> String {
 /// because PML rel ids restart per slide. The renderer stores the raw chart part
 /// bytes under this key in the Viewer's shared `chart_xml` map.
 pub(crate) fn chart_key(slide_idx: usize, rel_id: &str) -> String {
-    format!("chart::pml::{slide_idx}::{rel_id}")
+    format!("{CHART}{slide_idx}::{rel_id}")
 }
 
-/// Lay out one slide into a [`SlidePage`]: size the page from `sldSz` (EMU → px),
-/// then for each picture resolve its pixel box and for each shape resolve its box
-/// (own `a:xfrm` → inherited layout placeholder → inherited MASTER placeholder
-/// (the third §19.7.10 tier) → `sldSz`-derived default) and shape its text
-/// runs through `engine::fonts`. `layout`/`master_geom` supply the placeholder
-/// geometry tiers; `master_txs` the master `txStyles` layer of the text chain;
-/// `pictures` the per-slide picture draw items.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn build_slide_page(
-    shapes: &[Shape],
-    shape_transforms: &[GroupTransform],
-    connectors: &[ooxml_pml::types::Connector],
-    pictures: &[PictureItem],
-    tables: &[super::table::TableItem],
-    charts: &[ChartItem],
-    layout: &LayoutGeom,
-    master_geom: &LayoutGeom,
-    master_txs: &MasterTextStyles,
-    sld_cx_emu: i64,
-    sld_cy_emu: i64,
-    bg: Option<SlideBg>,
-    theme: &BodyTheme,
-    table_styles: &super::table::TableStyles,
-    custgeom_paths: &[Option<String>],
-    font_cache: &FontCache,
-) -> SlidePage {
-    let pics = pictures
-        .iter()
-        .map(|p| SlidePicture {
-            x: emu_to_px(p.off_x),
-            y: emu_to_px(p.off_y),
-            w: emu_to_px(p.ext_cx),
-            h: emu_to_px(p.ext_cy),
-            image_key: p.image_key.clone(),
-            style: p.style.clone(),
-            link: p.link.clone(),
-        })
-        .collect();
+const CHART: &str = "chart::pml::";
 
-    let slide_charts = charts
-        .iter()
-        .map(|c| SlideChart {
-            x: emu_to_px(c.off_x),
-            y: emu_to_px(c.off_y),
-            w: emu_to_px(c.ext_cx),
-            h: emu_to_px(c.ext_cy),
-            chart_key: c.chart_key.clone(),
-            transform: chart_turn(c),
-        })
-        .collect();
+/// The slide that the chart `key` is on, from 0.
+pub(crate) fn slide_of_chart(key: &str) -> Option<usize> {
+    key.strip_prefix(CHART)?.split_once("::")?.0.parse().ok()
+}
 
-    let mut out = Vec::new();
-    for (sp_idx, sp) in shapes.iter().enumerate() {
-        let ph_type = sp.placeholder_type().map(|t| t.to_string());
-        let ph_type_ref = ph_type.as_deref();
-        let ph_idx = sp.placeholder_index();
-        // Where this shape's groups put it (identity for a top-level shape).
-        // A group child's own `a:xfrm` is in the group's CHILD coordinate
-        // space — map it to the frame it is drawn in on the slide.
-        let xform = shape_transforms
-            .get(sp_idx)
-            .copied()
-            .unwrap_or(GroupTransform::IDENTITY);
-
-        // Box resolution: own xfrm wins; else inherit from the layout; else
-        // from the MASTER placeholder (§19.7.10's third tier — the
-        // layout's master restates geometry the layout omits); else a
-        // sldSz-derived default so the shape never lands at (0,0). A group
-        // child always carries its own xfrm, mapped through `xform`; inherited /
-        // default boxes only ever apply to top-level (identity) shapes.
-        let bx = match (sp.offset_emu(), sp.extent_emu()) {
-            (Some((ox, oy)), Some((cx, cy))) => xform.apply_box(ox, oy, cx, cy),
-            _ => layout
-                .resolve(ph_type_ref, ph_idx)
-                .or_else(|| resolve_master_ph(master_geom, ph_type_ref, ph_idx))
-                .unwrap_or_else(|| default_ph_box(ph_type_ref, sld_cx_emu, sld_cy_emu)),
-        };
-
-        let paragraphs =
-            build_paragraphs(sp, ph_type_ref, ph_idx, layout, master_txs, theme, font_cache);
-        let (w_px, h_px) = (emu_to_px(bx.ext_cx), emu_to_px(bx.ext_cy));
-        // A raw-scanned `<a:custGeom>` for THIS spTree-ordered shape (RULE 3
-        // stripped it to a rect in the parsed `sp`, so the real path lives only
-        // in the original bytes). Keyed by `sp_idx` = the `Slide::shapes()` index.
-        let custgeom_xml = custgeom_paths.get(sp_idx).and_then(|o| o.as_deref());
-        // The shadow turns with the shape's own `a:xfrm`; a group's turn of it
-        // is not read (see `OuterShadow::of`).
-        //
-        // Deviation, declared: a deck's format scheme (`a:fmtScheme`,
-        // §20.1.4.1.14) is not read, so a shape or connector styled by its
-        // theme draws `ShapePaint`'s approximations: a solid fill, Office
-        // 2013's line widths, and no shadow.
-        let props = ShapeProps { typed: (*sp.shape_properties).clone(), custgeom: custgeom_xml.map(str::to_owned), group_fill: None };
-        let mut paint = ShapePaint::of(
-            &props,
-            sp.style.as_deref(),
-            None,
-            (w_px, h_px),
-            Transform::of_xfrm(sp.shape_properties.transform.as_deref()),
-            &|v| resolve_scheme_color(v, theme),
-        );
-        // Deviation, declared: a shape's picture fill (`a:blipFill`) is not
-        // drawn. The slide registers bitmaps for its pictures only, under
-        // slide-namespaced keys (`image_key`), so the fill's relationship id
-        // names none.
-        if matches!(paint.fill, Some(ShapeFill::Picture(_))) {
-            paint.fill = None;
+/// Lay out one slide into a [`SlidePage`] of `size` (`p:sldSz`, EMU): each object in its box,
+/// px, and the text of a shape through `engine::fonts`.
+pub(super) fn build_slide_page(slide: &Slide, size: (i64, i64), table_styles: &TableStyles, font_cache: &FontCache) -> SlidePage {
+    let theme = &*slide.theme;
+    let mut page = SlidePage {
+        width: emu_to_px(size.0),
+        height: emu_to_px(size.1),
+        bg: slide.bg.clone(),
+        pictures: Vec::new(),
+        shapes: Vec::new(),
+        connectors: Vec::new(),
+        tables: Vec::new(),
+        charts: Vec::new(),
+    };
+    for item in &slide.items {
+        match &item.what {
+            What::Shape(sp) => page.shapes.extend(build_shape(sp, item.group, slide, size, font_cache)),
+            What::Line(line) => page.connectors.extend(build_slide_connector(line, theme)),
+            What::Picture(pic) => {
+                let (x, y, w, h) = px_box(pic.own);
+                page.pictures.push(SlidePicture { x, y, w, h, image_key: pic.key.clone(), style: picture_style(pic, theme), link: pic.link.clone() });
+            }
+            What::Table(table, at) => page.tables.push(build_slide_table(table, (at.off_x, at.off_y), table_styles, theme, font_cache)),
+            What::Chart(key, at, turn) => {
+                let frame = px_box(item.group.apply_box(at.off_x, at.off_y, at.ext_cx, at.ext_cy));
+                let (x, y, w, h) = frame;
+                page.charts.push(SlideChart { x, y, w, h, chart_key: key.clone(), transform: chart_turn(frame, item.group.turn, *turn) });
+            }
         }
-        // Skip shapes contributing nothing: no text, no fill, no outline, AND
-        // neither a geometry nor a `<p:style>` ref (a style-matrix shape always
-        // renders, and a geometry-only shape is kept so a later fill source
-        // can't silently vanish it). A shadow alone draws nothing: it is cast
-        // by the fill or the outline.
-        if paragraphs.is_empty()
-            && paint.fill.is_none()
-            && paint.outline.is_none()
-            && paint.geometry.is_none()
-            && sp.style.is_none()
-        {
-            continue;
+    }
+    page
+}
+
+fn px_box(b: EmuBox) -> Xywh {
+    (emu_to_px(b.off_x), emu_to_px(b.off_y), emu_to_px(b.ext_cx), emu_to_px(b.ext_cy))
+}
+
+/// Hands `add` the name of each face that the texts of `slide` ask for.
+pub(super) fn faces(slide: &Slide, add: &mut dyn FnMut(String)) {
+    let rules = BodyRules::default();
+    for item in &slide.items {
+        match &item.what {
+            What::Shape(sp) => {
+                if let Some(body) = &sp.body {
+                    faces_of(&body.p, &rules, &resolve_text_chain(sp, slide), &slide.theme, &mut *add);
+                }
+            }
+            What::Table(table, _) => {
+                for text in table.tr.iter().flat_map(|row| &row.tc).filter_map(|cell| cell.tx_body.as_deref()) {
+                    faces_of(&text.p, &rules, &TextStyleChain::default(), &slide.theme, &mut *add);
+                }
+            }
+            _ => {}
         }
-
-        let frame = (emu_to_px(bx.off_x), emu_to_px(bx.off_y), w_px, h_px);
-        let (transform, text_transform) = shape_turn(sp, xform.turn, frame);
-        let body = sp.text_body.as_deref().map(|text| &*text.body_pr);
-        let room = paint.text.for_text(&transform, &text_transform, false);
-        out.push(SlideShape {
-            x: emu_to_px(bx.off_x),
-            y: emu_to_px(bx.off_y),
-            w: w_px,
-            h: h_px,
-            paint,
-            paragraphs,
-            anchor: text_anchor(body),
-            wrap: text_wrap(body),
-            insets: text_insets(body).inside(room, w_px),
-            transform,
-            text_transform,
-            link: sp.non_visual_properties.c_nv_pr.hlink_click.as_ref().and_then(|click| Some(click.id.as_deref()?.into())),
-        });
     }
+}
 
-    let slide_tables = tables
-        .iter()
-        .map(|t| super::table::build_slide_table(t, table_styles, theme, font_cache))
-        .collect();
-
-    let slide_connectors = connectors
-        .iter()
-        .filter_map(|c| build_slide_connector(c, theme))
-        .collect();
-
-    SlidePage {
-        width: emu_to_px(sld_cx_emu),
-        height: emu_to_px(sld_cy_emu),
-        bg,
-        pictures: pics,
-        shapes: out,
-        connectors: slide_connectors,
-        tables: slide_tables,
-        charts: slide_charts,
+/// The shape `sp` that its groups put where `group` says, `None` if it draws nothing.
+fn build_shape(sp: &Sp, group: GroupTransform, slide: &Slide, (sld_cx, sld_cy): (i64, i64), font_cache: &FontCache) -> Option<SlideShape> {
+    // Its own box; else that of the layout's placeholder; else that of the master's
+    // (§19.7.10), which the layout can leave out; else one by the size of the slide, so that
+    // it never lands at (0,0).
+    let bx = match sp.own {
+        Some(b) => group.apply_box(b.off_x, b.off_y, b.ext_cx, b.ext_cy),
+        None => (slide.layout.places.resolve(sp.kind(), sp.idx()))
+            .or_else(|| resolve_master_ph(&slide.layout.master.places, sp.kind(), sp.idx()))
+            .unwrap_or_else(|| default_ph_box(sp.kind(), sld_cx, sld_cy)),
+    };
+    let paragraphs = build_paragraphs(sp, slide, font_cache);
+    let frame = px_box(bx);
+    let (x, y, w, h) = frame;
+    // The shadow turns with the shape's own `a:xfrm`; a group's turn of it
+    // is not read (see `OuterShadow::of`).
+    //
+    // Deviation, declared: a deck's format scheme (`a:fmtScheme`,
+    // §20.1.4.1.14) is not read, so a shape or connector styled by its
+    // theme draws `ShapePaint`'s approximations: a solid fill, Office
+    // 2013's line widths, and no shadow.
+    let own_turn = Transform::of_xfrm(sp.props.typed.transform.as_deref());
+    let paint = ShapePaint::of(&sp.props, sp.style.as_ref(), None, (w, h), own_turn, &|v| resolve_scheme_color(v, &slide.theme));
+    // Skip shapes contributing nothing: no text, no fill, no outline, AND
+    // neither a geometry nor a `<p:style>` ref (a style-matrix shape always
+    // renders, and a geometry-only shape is kept so a later fill source
+    // can't silently vanish it). A shadow alone draws nothing: it is cast
+    // by the fill or the outline.
+    if paragraphs.is_empty() && paint.fill.is_none() && paint.outline.is_none() && paint.geometry.is_none() && sp.style.is_none() {
+        return None;
     }
+    let (transform, text_transform) = shape_turn(sp, group.turn, frame);
+    let body = sp.body.as_ref().map(|body| &body.pr);
+    let room = paint.text.for_text(&transform, &text_transform, false);
+    Some(SlideShape {
+        x,
+        y,
+        w,
+        h,
+        paint,
+        paragraphs,
+        anchor: text_anchor(body),
+        wrap: text_wrap(body),
+        insets: text_insets(body).inside(room, w),
+        transform,
+        text_transform,
+        link: sp.link.clone(),
+    })
 }
 
 /// Build one [`SlideConnector`] from a parsed `p:cxnSp` (§19.3.1.19). Reads
@@ -816,16 +610,9 @@ pub(crate) fn build_slide_page(
 /// shadow its `a:effectLst` casts, and
 /// its `a:headEnd`/`a:tailEnd` arrowheads. Returns `None` when no line colour
 /// resolves (nothing to stroke) or the box has zero extent (no segment).
-fn build_slide_connector(
-    c: &ooxml_pml::types::Connector,
-    theme: &BodyTheme,
-) -> Option<SlideConnector> {
-    use ooxml_dml::ext::ShapePropertiesExt;
-
-    let spr = c.shape_properties.as_ref();
-    let (ox, oy) = spr.offset_emu()?;
-    let (cx, cy) = spr.extent_emu()?;
-    let (w_px, h_px) = (emu_to_px(cx), emu_to_px(cy));
+fn build_slide_connector(c: &Sp, theme: &BodyTheme) -> Option<SlideConnector> {
+    let spr = &c.props.typed;
+    let (x, y, w_px, h_px) = px_box(c.own?);
     // A zero-area box is still a valid connector IF one axis is non-zero (a
     // horizontal/vertical line has cy=0 / cx=0). Reject only the truly empty.
     if w_px <= 0.0 && h_px <= 0.0 {
@@ -842,12 +629,12 @@ fn build_slide_connector(
 
     // No line → no connector (a connector is its line).
     let scheme = |v: &ooxml_dml::types::STSchemeColorVal| resolve_scheme_color(v, theme);
-    let line = shape_line(spr, c.style.as_deref(), None, &scheme)?;
+    let line = shape_line(spr, c.style.as_ref(), None, &scheme)?;
     let LineEnds { head: head_arrow, tail: tail_arrow } = open_path_ends(&path).map(|at| line.ends(at)).unwrap_or_default();
 
     Some(SlideConnector {
-        x: emu_to_px(ox),
-        y: emu_to_px(oy),
+        x,
+        y,
         w: w_px,
         h: h_px,
         transform: Transform { rot, ..Transform::default() },
@@ -865,16 +652,9 @@ fn build_slide_connector(
 /// placeholder `lstStyle` → master `txStyles`, per the paragraph's `pPr@lvl`);
 /// the type-based size default remains the FINAL fallback so an rPr-less run
 /// never becomes unreadable.
-fn build_paragraphs(
-    sp: &Shape,
-    ph_type: Option<&str>,
-    ph_idx: Option<u32>,
-    layout: &LayoutGeom,
-    master_txs: &MasterTextStyles,
-    theme: &BodyTheme,
-    font_cache: &FontCache,
-) -> Vec<BodyParagraph> {
-    let default_pt = if is_title_ph(ph_type) {
+fn build_paragraphs(sp: &Sp, slide: &Slide, font_cache: &FontCache) -> Vec<BodyParagraph> {
+    let Some(body) = &sp.body else { return Vec::new() };
+    let default_pt = if is_title_ph(sp.kind()) {
         TITLE_DEFAULT_PT
     } else {
         BODY_DEFAULT_PT
@@ -882,10 +662,9 @@ fn build_paragraphs(
     // A body-placeholder paragraph whose CHAIN provides no bullet keeps the
     // flat '•' default (the final fallback). Title placeholders never take the
     // default bullet.
-    let bullets = is_body_placeholder(ph_type, sp.is_placeholder());
-    let chain = resolve_text_chain(sp, ph_type, ph_idx, layout, master_txs);
+    let bullets = is_body_placeholder(sp.kind(), sp.ph.is_some());
     let rules = BodyRules { default_pt, bullets, ..Default::default() };
-    build_paragraphs_from_inner(sp.paragraphs(), &rules, &chain, theme, font_cache)
+    build_paragraphs_from_inner(&body.p, &rules, &resolve_text_chain(sp, slide), &slide.theme, font_cache)
 }
 
 /// True when a shape is a placeholder whose paragraphs default to a bullet: a

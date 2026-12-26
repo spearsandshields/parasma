@@ -25,7 +25,7 @@ mod field;
 // Consolidated parser-repair stopgap (dispatch-on-FAILURE, mirrors sml/shim.rs):
 // makes real-but-technically-malformed Office files PARSE by byte-rewriting the
 // offending package part BEFORE the fork parses, ONLY on a specific failure.
-// RULE 1 (sml <col>), RULE 2 (wml pgMar gutter), RULE 3 (pml custGeom). Each is a
+// RULE 1 (sml <col>), RULE 2 (wml pgMar gutter) and others for Word. Each is a
 // deliberate workaround, removed by making the fork codegen lenient (which
 // deletes this module). See src/repair/mod.rs.
 mod repair;
@@ -308,7 +308,7 @@ pub fn parser_info() -> String {
     // pml is reported only when the `pml` feature links ooxml-pml:
     // feature-off must truly exclude the crate so docx-only stays byte-identical.
     #[cfg(feature = "pml")]
-    let pml = std::any::type_name::<ooxml_pml::types::Slide>();
+    let pml = std::any::type_name::<ooxml_pml::types::CTSlideMasterTextStyles>();
     #[cfg(not(feature = "pml"))]
     let pml = "(not linked)";
     format!(
@@ -5968,7 +5968,7 @@ impl Viewer {
         // White ground under the vectors (see doc comment).
         ctx.set_fill_style_str("#ffffff");
         ctx.fill_rect(0.0, 0.0, w_px / scale, h_px / scale);
-        let ok = self.with_chart_scheme(|| crate::chart::render_chart(xml, &painter, 0.0, 0.0, w_px / scale, h_px / scale));
+        let ok = self.with_chart_scheme(&rel_key, || crate::chart::render_chart(xml, &painter, 0.0, 0.0, w_px / scale, h_px / scale));
         ctx.restore();
         ok
     }
@@ -6425,24 +6425,17 @@ impl Viewer {
         Self::pack_display_list(self.record_page(idx, Some(&win))?)
     }
 
-    /// The whole WML page body, painted through an injected `p: &dyn Painter`
-    /// (canvas backend for live render, recording backend for the display-list
-    /// export). Threaded by `clip`: `None` = full page (byte-identical to the
-    /// original `render_page` body), `Some(win)` = windowed — each positioned
-    /// item is culled by its page-logical-px bbox ∩ `win` (`cull::keep`), so the
-    /// item walk is O(visible). O(1) full-page chrome paints unconditionally.
-    /// References NO concrete `ctx` and NO `self.image_bitmaps`: the painter owns
-    /// image resolution (`draw_image` resolves keys), so the free fns are passed
-    /// an empty bitmap map (a dead arg they no longer read).
     /// Run `f` with the loaded document's theme as the chart theme
-    /// (`chart::with_scheme`), so a chart's theme colours are its document's.
-    fn with_chart_scheme<R>(&self, f: impl FnOnce() -> R) -> R {
+    /// (`chart::with_scheme`), so a chart's theme colours are its document's, or on a slide
+    /// those of the slide, which the `key` of the chart names.
+    #[cfg_attr(not(feature = "pml"), allow(unused_variables))]
+    fn with_chart_scheme<R>(&self, key: &str, f: impl FnOnce() -> R) -> R {
         match &self.loaded {
             LoadedDoc::Wml(w) => crate::chart::with_scheme(|n| w.theme_fonts.scheme_color(n).map(str::to_owned), f),
             #[cfg(feature = "sml")]
             LoadedDoc::Sml(s) => crate::chart::with_scheme(s.chart_scheme(), f),
             #[cfg(feature = "pml")]
-            LoadedDoc::Pml(p) => crate::chart::with_scheme(p.chart_scheme(), f),
+            LoadedDoc::Pml(p) => crate::chart::with_scheme(p.chart_scheme(pml::shape::slide_of_chart(key).unwrap_or(0)), f),
             #[allow(unreachable_patterns)]
             _ => f(),
         }
@@ -6474,9 +6467,18 @@ impl Viewer {
         p: &dyn Painter,
         clip: Option<&cull::Rect>,
     ) -> Result<(), JsValue> {
-        self.with_chart_scheme(|| self.paint_wml_page_body(idx, p, clip))
+        self.with_chart_scheme("", || self.paint_wml_page_body(idx, p, clip))
     }
 
+    /// The whole WML page body, painted through an injected `p: &dyn Painter`
+    /// (canvas backend for live render, recording backend for the display-list
+    /// export). Threaded by `clip`: `None` = full page (byte-identical to the
+    /// original `render_page` body), `Some(win)` = windowed — each positioned
+    /// item is culled by its page-logical-px bbox ∩ `win` (`cull::keep`), so the
+    /// item walk is O(visible). O(1) full-page chrome paints unconditionally.
+    /// References NO concrete `ctx` and NO `self.image_bitmaps`: the painter owns
+    /// image resolution (`draw_image` resolves keys), so the free fns are passed
+    /// an empty bitmap map (a dead arg they no longer read).
     fn paint_wml_page_body(
         &self,
         idx: u32,

@@ -24,8 +24,8 @@ use crate::cull::Rect;
 use crate::engine::fonts::{parse_theme_fonts, FontCache, ThemeFonts};
 use crate::engine::images::{draw_picture, ImageCrop, PartBytes, PictureStyle};
 use crate::engine::paint::Painter;
-use crate::engine::raw_shape::{child_space, emu_pair, group_fill, key_picture, member_is_hidden, member_link, pic_style, scheme_hex, shape_props, xfrm_of};
-use crate::engine::raw_xml::{child, elements, raw_attr, raw_children, xml_local_name};
+use crate::engine::raw_shape::{child_space, emu_pair, group_fill, key_picture, member_click, member_is_hidden, pic_style, scheme_hex, shape_props, xfrm_of};
+use crate::engine::raw_xml::{child, elements, raw_attr, understood, xml_local_name};
 use crate::engine::shape::{GroupFill, ShapePaint, ShapeProps};
 use crate::engine::text_body::BodyTheme;
 use crate::engine::transform::{EmuBox, GroupTransform, Transform, Xywh};
@@ -279,7 +279,7 @@ impl DrawingReader<'_> {
         let turn = props.and_then(|props| child(props, "xfrm")).map(|xfrm| Transform::from_attrs(|name| raw_attr(xfrm, name)));
         let turn = turn.unwrap_or_default();
         let own = props.and_then(xfrm_of).map_or(EmuBox { off_x: 0, off_y: 0, ext_cx: 0, ext_cy: 0 }, |(own, _)| own);
-        let link = member_link(element).and_then(self.link).or_else(|| group_link.cloned());
+        let link = member_click(element).and_then(|click| raw_attr(click, "id")).and_then(self.link).or_else(|| group_link.cloned());
         let what = match name {
             "pic" => {
                 let blip = child(element, "blipFill").and_then(|fill| child(fill, "blip"))?;
@@ -328,16 +328,6 @@ pub(crate) fn faces(objects: &[SheetObject], add: &mut dyn FnMut(String)) {
         }
     }
     objects.iter().for_each(|object| of_member(&object.what, add));
-}
-
-/// Adds `element` to `out`, or what stands in for it if it has alternatives
-/// (`mc:AlternateContent`, Part 3 §9.3). All of its choices are extensions that are not
-/// known here, such as slicers and form controls, so that is its fallback.
-fn understood<'a>(element: &'a RawXmlElement, out: &mut Vec<&'a RawXmlElement>) {
-    if xml_local_name(&element.name) != "AlternateContent" {
-        return out.push(element);
-    }
-    raw_children(element, "Fallback").flat_map(elements).for_each(|element| understood(element, out));
 }
 
 /// The place that the `xdr:from` and the `xdr:to` in `anchor` name, or the first and `ext`.

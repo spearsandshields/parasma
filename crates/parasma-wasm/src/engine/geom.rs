@@ -246,9 +246,7 @@ impl PictureShape {
     ///
     /// Deviation, declared: a picture's `a:custGeom` (a silhouette Word draws
     /// by hand, §20.1.9.8) is not read, and such a picture draws as its whole
-    /// rectangle. No picture in that corpus carried one, 0 of 1,848, and in
-    /// PowerPoint the parser mis-reads custGeom anyway, which is why a slide
-    /// SHAPE's freeform path is rebuilt from the pre-repair bytes.
+    /// rectangle. No picture in that corpus carried one, 0 of 1,848.
     pub(crate) fn of<'a>(preset: Option<&str>, guides: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<Self> {
         let preset = preset.map(str::trim).filter(|p| !RECT_PRESETS.contains(p))?;
         let adjs = guides

@@ -404,11 +404,6 @@ pub(crate) fn css_color(hex: &str, alpha: f64) -> String {
     }
 }
 
-/// The local names of the DrawingML colour elements (§20.1.2.3), for the
-/// readers that scan raw part XML.
-#[cfg(any(feature = "pml", feature = "sml"))]
-pub(crate) const DML_COLOR_MODELS: [&str; 6] = ["srgbClr", "schemeClr", "scrgbClr", "hslClr", "prstClr", "sysClr"];
-
 /// The base colour of a DrawingML colour element other than `schemeClr`
 /// (which needs the host's theme), as `#RRGGBB` (§20.1.2.3): `srgbClr@val`,
 /// `scrgbClr` (linear-light percentages, gamma 1.0, so 50 % is `BC`),
@@ -468,62 +463,6 @@ pub(crate) fn resolve_color_choice(
         C::PrstClr(c) => (preset_color(&c.value.to_string()).map(|h| format!("#{h}"))?, &c.color_transform),
     };
     let xs: Vec<DmlTransform> = xs.iter().filter_map(DmlTransform::from_typed).collect();
-    Some(apply_color_transforms(&base, &xs))
-}
-
-/// Resolve the first DrawingML colour element in an XML fragment (any of the
-/// six colour models, with its transform children in document order), for
-/// readers that scan raw part XML. `scheme` resolves a `schemeClr@val` to its
-/// base colour.
-#[cfg(any(feature = "pml", feature = "sml"))]
-pub(crate) fn resolve_dml_color_xml(
-    fragment: &str,
-    scheme: impl FnOnce(&str) -> Option<String>,
-) -> Option<(String, f64)> {
-    use quick_xml::events::{BytesStart, Event};
-    let local = |e: &BytesStart| String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
-    let attr = |e: &BytesStart, name: &str| {
-        e.attributes()
-            .flatten()
-            .find(|a| a.key.local_name().as_ref() == name.as_bytes())
-            .and_then(|a| a.unescape_value().ok().map(|v| v.into_owned()))
-    };
-    let mut reader = quick_xml::Reader::from_str(fragment);
-    let (element, has_children) = loop {
-        match reader.read_event().ok()? {
-            Event::Start(e) if DML_COLOR_MODELS.contains(&local(&e).as_str()) => break (e.into_owned(), true),
-            Event::Empty(e) if DML_COLOR_MODELS.contains(&local(&e).as_str()) => break (e.into_owned(), false),
-            Event::Eof => return None,
-            _ => {}
-        }
-    };
-    let model = local(&element);
-    let base = if model == "schemeClr" {
-        scheme(&attr(&element, "val")?)?
-    } else {
-        dml_base_color(&model, |n| attr(&element, n))?
-    };
-    let mut xs = Vec::new();
-    if has_children {
-        let mut depth = 0usize;
-        loop {
-            match reader.read_event().ok()? {
-                Event::Start(e) => {
-                    if depth == 0 {
-                        xs.extend(DmlTransform::parse(&local(&e), attr(&e, "val").as_deref()));
-                    }
-                    depth += 1;
-                }
-                Event::Empty(e) if depth == 0 => {
-                    xs.extend(DmlTransform::parse(&local(&e), attr(&e, "val").as_deref()));
-                }
-                Event::End(_) if depth == 0 => break,
-                Event::End(_) => depth -= 1,
-                Event::Eof => break,
-                _ => {}
-            }
-        }
-    }
     Some(apply_color_transforms(&base, &xs))
 }
 
@@ -1072,18 +1011,18 @@ mod dml_transform_tests {
         assert_eq!(dml_base_color("schemeClr", attrs(&[("val", "accent1")])), None);
     }
 
-    /// The raw-XML reader keeps the document's transform order.
-    #[cfg(feature = "pml")]
+    /// The transforms of a colour apply in the order of the file (§20.1.2.3).
     #[test]
-    fn xml_fragment_reader_keeps_document_order() {
-        let frag = |xs: &str| format!(r#"<a:solidFill xmlns:a="a"><a:srgbClr val="4472C4">{xs}</a:srgbClr></a:solidFill>"#);
-        let a = super::resolve_dml_color_xml(&frag(r#"<a:tint val="50000"/><a:lumMod val="50000"/>"#), |_| None).unwrap();
-        let b = super::resolve_dml_color_xml(&frag(r#"<a:lumMod val="50000"/><a:tint val="50000"/>"#), |_| None).unwrap();
-        assert_eq!(a.0, hex("4472C4", &[("tint", "50000"), ("lumMod", "50000")]));
-        assert_eq!(b.0, hex("4472C4", &[("lumMod", "50000"), ("tint", "50000")]));
-        let s = super::resolve_dml_color_xml(r#"<a:gs pos="0"><a:schemeClr val="accent1"><a:alpha val="40%"/></a:schemeClr></a:gs>"#, |v| (v == "accent1").then(|| "#4472C4".to_owned())).unwrap();
-        assert_eq!(s, ("#4472C4".to_owned(), 0.4));
-        assert_eq!(super::resolve_dml_color_xml(r#"<a:prstClr val="red"/>"#, |_| None).unwrap().0, "#FF0000");
+    fn a_parsed_colour_keeps_the_order_of_its_transforms() {
+        let color = |xml: &str| {
+            let fill: ooxml_dml::types::SolidColorFill = crate::engine::typed_xml::read_first(format!("<a:solidFill>{xml}</a:solidFill>").as_bytes()).expect("a fill");
+            super::resolve_color_choice(fill.color_choice.as_deref().expect("a colour"), |_: &ooxml_dml::types::STSchemeColorVal| Some("#4472C4".to_owned())).expect("a value")
+        };
+        let of = |xs: &str| color(&format!(r#"<a:srgbClr val="4472C4">{xs}</a:srgbClr>"#)).0;
+        assert_eq!(of(r#"<a:tint val="50000"/><a:lumMod val="50000"/>"#), hex("4472C4", &[("tint", "50000"), ("lumMod", "50000")]));
+        assert_eq!(of(r#"<a:lumMod val="50000"/><a:tint val="50000"/>"#), hex("4472C4", &[("lumMod", "50000"), ("tint", "50000")]));
+        assert_eq!(color(r#"<a:schemeClr val="accent1"><a:alpha val="40%"/></a:schemeClr>"#), ("#4472C4".to_owned(), 0.4));
+        assert_eq!(color(r#"<a:prstClr val="red"/>"#).0, "#FF0000");
     }
 
     #[test]

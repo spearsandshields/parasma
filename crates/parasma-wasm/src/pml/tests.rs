@@ -3,9 +3,8 @@
 //! Web-sys-free: builds a minimal `.pptx` package in-test with the `zip`
 //! dev-dependency (no binary fixtures in git; bytes reproducible from this
 //! source) and drives `PmlRenderer::from_pptx`. These tests verify-by-LOADING:
-//! the synthetic deck parses through `Presentation::from_reader`'s hard
-//! requirements (valid OPC zip + [Content_Types].xml + root officeDocument rel +
-//! readable ppt/presentation.xml + p:sldIdLst/p:sldId@r:id), reports
+//! the synthetic deck opens (valid OPC zip + [Content_Types].xml + root
+//! officeDocument rel + ppt/presentation.xml), reports
 //! `slide_count == 1`, the page box is the §19.2.1.39 4:3 size in px, AND the
 //! core layout behaviour: the title placeholder (no slide a:xfrm) inherits the
 //! LAYOUT ctrTitle box (§19.3.1.x), the body placeholder inherits its idx-keyed
@@ -18,13 +17,14 @@
 //! carries title + body placeholders WITH a:xfrm so the placeholder
 //! inheritance floor has geometry to inherit.
 
+mod deck_tests;
 mod link_tests;
 
 use std::io::{Cursor, Write};
 
 use super::{shape, PmlRenderer};
 use crate::engine::images::PartBytes;
-use crate::engine::shape::ShapeFill;
+use crate::engine::shape::{ShapeFill, Spread};
 use crate::engine::text_body;
 use crate::engine::units::emu_to_px;
 
@@ -607,22 +607,9 @@ fn group_shapes_flatten_to_mapped_absolute_boxes() {
 }
 
 #[test]
-fn font_families_reports_no_explicit_latin() {
-    // The fixture runs set no rPr/latin typeface, so the deck reports none; the
-    // JS font plan then loads only the engine default (mirrors SML's contract).
+fn texts_without_a_font_ask_for_the_default_one() {
     let renderer = PmlRenderer::from_pptx(minimal_pptx()).expect("minimal pptx must load");
-    assert!(renderer.font_families().is_empty());
-}
-
-#[test]
-fn garbage_bytes_fail_to_parse() {
-    // A non-pptx blob must fail the fork parse rather than load. We drive the
-    // fork's `Presentation::from_reader` directly (NOT `from_pptx`, whose
-    // error path constructs a `JsValue` that panics off-wasm32 — that wrapper is
-    // covered on the wasm target) and assert it errors.
-    use std::io::Cursor;
-    let res = ooxml_pml::Presentation::from_reader(Cursor::new(vec![1u8, 2, 3, 4, 5]));
-    assert!(res.is_err(), "garbage bytes must fail the pptx parse");
+    assert_eq!(renderer.font_families(), [crate::engine::fonts::DEFAULT_FONT_FAMILY]);
 }
 
 #[test]
@@ -741,13 +728,6 @@ fn fills_colors_body_bullets_and_alignment() {
     assert_eq!(p1.bullet.as_deref(), Some("\u{2022}"));
     assert_eq!(p1.align, ParaAlign::Right, "second line right-aligned");
     assert_eq!(p1.runs[0].color, "#b91c1c", "right line red run colour");
-}
-
-#[test]
-fn fills_colors_font_families_empty() {
-    // No explicit latin typeface anywhere → JS loads only the engine default.
-    let renderer = PmlRenderer::from_pptx(fills_colors_pptx()).expect("fills-colors pptx loads");
-    assert!(renderer.font_families().is_empty());
 }
 
 // ─── bodyPr@wrap text wrapping (§21.1.2.1.1) ────────────────────────────────
@@ -915,41 +895,6 @@ fn picture_media_bytes_extracted_with_png_mime() {
     assert_eq!(**img.data, *TINY_PNG, "the exact media part bytes");
     // take_images drains, so a second call is empty (Viewer drains once at load).
     assert!(renderer.take_images().is_empty(), "images drained after take");
-}
-
-/// Slides, layouts and notes that many relationships name are parsed for each.
-#[test]
-fn a_part_that_is_parsed_very_many_times_is_too_much() {
-    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-    let rels = |n: usize, kind: &str, target: &str| {
-        let rel = |i| format!(r#"<Relationship Id="r{i}" Type="{REL}/{kind}" Target="{target}"/>"#);
-        format!("<Relationships>{}</Relationships>", (0..n).map(rel).collect::<String>())
-    };
-    let megabyte = " ".repeat(1 << 20);
-    let too_much = |top: &str, inner: &str, tops: usize, inners: usize| {
-        let bytes = build_pptx(&[
-            ("[Content_Types].xml", CONTENT_TYPES),
-            ("_rels/.rels", &rels(1, "officeDocument", "ppt/presentation.xml")),
-            ("ppt/_rels/presentation.xml.rels", &rels(tops, top, "./top.xml")),
-            ("ppt/top.xml", if inners == 0 { &megabyte } else { "" }),
-            ("ppt/_rels/top.xml.rels", &rels(inners, inner, "/ppt/x/../inner.xml")),
-            ("ppt/inner.xml", &megabyte),
-        ]);
-        super::parses_too_much_again(&mut crate::engine::opc::OpcPackage::open(&bytes).expect("a package"))
-    };
-    assert_eq!([8, 9].map(|slides| too_much("slide", "notesSlide", slides, 0)), [false, true]);
-    assert_eq!([8, 9].map(|slides| too_much("slide", "notesSlide", slides, 1)), [false, true]);
-    assert_eq!([8, 9].map(|layouts| too_much("slideMaster", "slideLayout", 1, layouts)), [false, true]);
-    assert!(!too_much("theme", "slide", 99, 0), "a part of another kind is not parsed for each");
-}
-
-#[test]
-fn a_picture_that_many_slides_name_is_held_once() {
-    let bytes = picture_pptx();
-    let mut pkg = crate::engine::opc::OpcPackage::open(&bytes);
-    let on_slide = |key: &str| (key.to_string(), "ppt/slides/slide1.xml".to_string(), "rId2".to_string());
-    let images = super::resolve_picture_images(pkg.as_mut(), &[on_slide("a"), on_slide("b")]);
-    assert!(images.len() == 2 && std::rc::Rc::ptr_eq(&images[0].1.data, &images[1].1.data));
 }
 
 #[test]
@@ -2564,7 +2509,7 @@ fn combined_gridspan_rowspan_dash_deck() {
 #[test]
 fn malformed_table_missing_grid_w_is_dropped() {
     // #56/#63 tolerance: a gridCol missing the strict-required @w fails the
-    // per-table parse_as::<CTTable>() in the fork extractor, so the whole table
+    // parse of the table, so the whole table
     // degrades to "no table on the slide" (dropped, not repaired). No panic.
     const BAD_TABLE_SLIDE: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
@@ -3545,7 +3490,7 @@ fn schemeclr_background_resolves_to_theme_color() {
     // The slide bg is solidFill/schemeClr accent1 → #4472c4 (not the white default).
     assert_eq!(
         pages[0].bg,
-        Some(shape::SlideBg::Solid("#4472c4".to_string())),
+        Some(ShapeFill::Solid("#4472c4".to_string())),
         "themed slide bg resolves"
     );
 }
@@ -3623,9 +3568,9 @@ fn gradfill_background_resolves_stops_and_angle() {
     // leave a white bg under the white title text.
     assert_eq!(
         pages[0].bg,
-        Some(shape::SlideBg::Gradient {
-            stops: vec![(0.0, "#002060".to_string()), (1.0, "#7030A0".to_string())],
-            angle_deg: 90.0,
+        Some(ShapeFill::Gradient {
+            stops: [(0.0, "#002060".to_string()), (1.0, "#7030a0".to_string())].into(),
+            spread: Spread::Line(90.0),
         }),
         "2-stop srgbClr gradFill bg resolves with its linear angle"
     );
@@ -3673,9 +3618,9 @@ fn gradfill_path_background_resolves_radial_with_corner_focus() {
     // PowerPoint's own render of this gradient.
     assert_eq!(
         pages[0].bg,
-        Some(shape::SlideBg::Radial {
-            stops: vec![(0.0, "#002060".to_string()), (1.0, "#7030A0".to_string())],
-            focus: (1.0, 1.0),
+        Some(ShapeFill::Gradient {
+            stops: [(0.0, "#002060".to_string()), (1.0, "#7030a0".to_string())].into(),
+            spread: Spread::Point(1.0, 1.0),
         }),
         "path gradFill resolves to a radial bg focused at the fillToRect corner"
     );
@@ -3691,9 +3636,9 @@ fn gradfill_schemeclr_stops_resolve_sorted_with_default_angle() {
     // accent1 + lumMod 50% = #203864 (the colour-transform pin). No <a:lin> → 45°.
     assert_eq!(
         pages[0].bg,
-        Some(shape::SlideBg::Gradient {
-            stops: vec![(0.0, "#4472c4".to_string()), (0.3, "#203864".to_string())],
-            angle_deg: 45.0,
+        Some(ShapeFill::Gradient {
+            stops: [(0.0, "#4472c4".to_string()), (0.3, "#203864".to_string())].into(),
+            spread: Spread::Line(45.0),
         }),
         "schemeClr stops resolve via the theme, sorted, with the 45° default"
     );
@@ -3971,13 +3916,10 @@ fn prstdash_threads_a_dash_array_onto_the_outline() {
     );
 }
 
-/// #56-class audit gate for the newly-armed `pml-styling` (+ dml-shapes/
-/// dml-themes) parsers: every generated ppt fixture still parses — a
-/// `<p:style>` missing one of its 4 strict-required refs (or a ref missing
-/// `@idx`) would fail the whole slide parse. Skips when the generated
+/// Every slide of every generated ppt fixture is read. Skips when the generated
 /// fixtures are absent (clean CI checkout without generate-test-fixtures.ts).
 #[test]
-fn playground_ppt_fixtures_still_parse_with_pml_styling() {
+fn every_slide_of_the_generated_fixtures_is_read() {
     let dir = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../fixtures/ppt"
@@ -3993,9 +3935,8 @@ fn playground_ppt_fixtures_still_parse_with_pml_styling() {
             continue;
         }
         let bytes = std::fs::read(&p).expect("fixture readable");
-        let renderer = PmlRenderer::from_pptx(bytes)
-            .unwrap_or_else(|err| panic!("{} failed to parse: {err:?}", p.display()));
-        assert!(renderer.slide_count() > 0, "{} has slides", p.display());
+        let deck = super::deck::Deck::read(&bytes).unwrap_or_else(|| panic!("{} failed to parse", p.display()));
+        assert!(!deck.slides.is_empty() && deck.unread.is_empty(), "{} has slides", p.display());
         checked += 1;
     }
     assert!(checked > 0, "fixture dir present but empty");
@@ -4200,12 +4141,10 @@ fn cjk_estimate_is_full_width_per_char() {
     );
 }
 
-// ─── custGeom freeform overlay ──────────────────────────────────────────────
+// ─── custGeom freeform ──────────────────────────────────────────────
 
 // A slide whose only content shape carries an `<a:custGeom>` freeform path
-// (moveTo + lnTo + cubicBezTo + close) — the markup that trips the fork's
-// `<a:moveTo>`/`<a:pt>` parse bug, so loading this deck MUST go through RULE 3's
-// custGeom strip, after which the overlay raw-scans the ORIGINAL path back. The shape box
+// (moveTo + lnTo + cubicBezTo + close, §20.1.9.8). The shape box
 // is 100×100 px (914400 EMU = 96 px ≈ 100; we use 952500 EMU = 100 px exactly).
 // Path-local space is 100×100 too (sx=sy=1), so PathCmds equal the literal pts.
 const CUSTGEOM_SLIDE: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -4242,12 +4181,9 @@ fn custgeom_pptx() -> Vec<u8> {
 }
 
 #[test]
-fn custgeom_overlay_yields_the_real_freeform_path_not_a_rect() {
+fn custgeom_yields_the_real_freeform_path_not_a_rect() {
     use crate::engine::fonts::FontCache;
     use crate::engine::geom::PathCmd::*;
-    // Loading this deck exercises RULE 3 (the custGeom strip) then the overlay
-    // (raw-scanning the original path back). If either fails, from_pptx errors or
-    // the shape stays a rect.
     let renderer = PmlRenderer::from_pptx(custgeom_pptx()).expect("custGeom pptx must load");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let page = &pages[0];
@@ -4256,7 +4192,7 @@ fn custgeom_overlay_yields_the_real_freeform_path_not_a_rect() {
         .shapes
         .iter()
         .find(|s| s.paint.geometry.is_some())
-        .expect("the freeform shape must carry overlaid geometry, not a rect fallback");
+        .expect("the freeform shape must carry its geometry, not a rect fallback");
     // Exact PathCmd sequence: 100×100 path → 100×100 px box (1:1 scale).
     assert_eq!(
         sh.paint.geometry.as_deref().unwrap()[0].cmds,
@@ -4266,12 +4202,12 @@ fn custgeom_overlay_yields_the_real_freeform_path_not_a_rect() {
             Cubic { x1: 100.0, y1: 50.0, x2: 50.0, y2: 100.0, x: 0.0, y: 100.0 },
             Close,
         ],
-        "the custGeom overlay must apply the real moveTo/lnTo/cubicBezTo/close path"
+        "the custGeom must apply the real moveTo/lnTo/cubicBezTo/close path"
     );
 }
 
 #[test]
-fn custgeom_overlay_paints_non_rect_pixels() {
+fn custgeom_paints_non_rect_pixels() {
     use crate::engine::fonts::FontCache;
     use crate::engine::geom::testutil::{filled, point_in_path};
     let renderer = PmlRenderer::from_pptx(custgeom_pptx()).expect("custGeom pptx must load");
@@ -4280,7 +4216,7 @@ fn custgeom_overlay_paints_non_rect_pixels() {
         .shapes
         .iter()
         .find(|s| s.paint.geometry.is_some())
-        .expect("overlaid geometry");
+        .expect("a geometry");
     let cmds = &filled(sh.paint.geometry.as_deref().unwrap());
     // The path covers the top-left bulk; the FAR top-right corner is outside the
     // curved hypotenuse — a rect fallback would have filled it (proves the
@@ -4800,72 +4736,8 @@ fn paint_search_text_excludes_the_bullet_prefix() {
     assert_eq!(crate::find_matches(searchable, "1", opts).len(), 2);
 }
 
-/// O(1)-opens pin (synthetic deck, always runs): one `from_pptx` load of
-/// an unrepaired deck performs exactly ONE OPC archive open, shared by the
-/// geometry / theme / tableStyles / custGeom / diagram passes. (There is no
-/// connector pass — connectors come off the already-parsed slide.)
-/// An earlier version of the same load opened the archive 5 + N_slides times (plus 2 more
-/// when pictures/charts were present), each over a fresh `bytes.to_vec()`.
-#[test]
-fn pptx_load_opens_one_opc_package_per_byte_image() {
-    let bytes = minimal_pptx();
-    let before = crate::engine::opc::OPEN_COUNT.with(|c| c.get());
-    let r = PmlRenderer::from_pptx(bytes).expect("from_pptx");
-    let opens = crate::engine::opc::OPEN_COUNT.with(|c| c.get()) - before;
-    assert_eq!(opens, 1, "one shared OpcPackage per unrepaired pptx load, got {opens}");
-    assert_eq!(r.slide_count(), 1);
-}
-
-/// The same pin over a REAL generated deck from `fixtures/ppt` (skip-if-absent,
-/// the `title-body.pptx` precedent): multi-slide, so the retired per-slide
-/// diagram open would alone have pushed the count past 5 + N.
-#[test]
-fn real_multi_slide_pptx_load_opens_one_opc_package() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/ppt/multi-slide.pptx"
-    );
-    let Ok(bytes) = std::fs::read(path) else {
-        eprintln!("skipping: generated fixture absent (run generate-test-fixtures.ts)");
-        return;
-    };
-    let before = crate::engine::opc::OPEN_COUNT.with(|c| c.get());
-    let r = PmlRenderer::from_pptx(bytes).expect("from_pptx");
-    let opens = crate::engine::opc::OPEN_COUNT.with(|c| c.get()) - before;
-    assert_eq!(opens, 1, "one shared OpcPackage per real pptx load, got {opens}");
-    assert!(r.slide_count() > 1, "multi-slide fixture");
-}
-
-/// Parse-once pin: one `from_pptx` load of an unrepaired deck calls
-/// `Presentation::slides()` exactly ONCE.
-///
-/// `slides()` is uncached — the fork's `load_slide` re-reads and re-parses the
-/// part on every call — and an earlier tolerant path called it twice: a probe
-/// that drained every slide purely to surface a missing-attribute error, then a
-/// second `Presentation` the caller drained for real. On a 200-slide synthetic
-/// deck that pair measured 20.2 ms against 9.3 ms for a single parse: 10.9 ms,
-/// 24% of the entire load, spent building a value that was dropped. It also kept
-/// three copies of the deck bytes live at once instead of two.
-#[test]
-fn pptx_load_parses_each_slide_exactly_once() {
-    let bytes = multi_slide_connectors_pptx();
-    let before = super::SLIDE_PARSE_COUNT.with(|c| c.get());
-    let r = PmlRenderer::from_pptx(bytes).expect("from_pptx");
-    let parses = super::SLIDE_PARSE_COUNT.with(|c| c.get()) - before;
-    assert_eq!(parses, 1, "an unrepaired pptx load parses the slide set once, got {parses}");
-    // A multi-slide deck, so a per-slide re-parse would show up as N, not 2.
-    assert_eq!(r.slide_count(), 3);
-}
-
-/// Connectors come off the ALREADY-PARSED slide (`Slide::inner()`), not
-/// from a second typed parse of the slide part through the OPC package. The
-/// swapped source must keep each slide's `p:cxnSp` on its OWN slide — the
-/// retired pass produced an index-aligned `Vec<Vec<Connector>>` paired by
-/// `slide_paths` order, the new one reads the slide in hand, and a misalignment
-/// between the two orderings would silently move connectors between slides.
-///
-/// The fixture makes every slide's connector set DISTINCT (0 / 2 / 1, with a
-/// slide-3-only colour), so a shifted or shared list cannot satisfy all three.
+/// The lines of a slide (`p:cxnSp`, §19.3.1.19) stay on it: those of the three slides are
+/// all different.
 #[test]
 fn multi_slide_connectors_stay_with_their_own_slide() {
     use crate::engine::fonts::FontCache;

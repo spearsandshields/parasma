@@ -493,7 +493,7 @@ fn shape_fill(
 /// `Gradient`, `pattFill` → `Pattern` or its fg/bg 50/50-blend `Solid`,
 /// `blipFill` → `Picture`; nothing for `noFill`, nor for `grpFill`, which only a group
 /// gives a meaning.
-fn explicit_fill(fill: &EGFillProperties, scheme: SchemeColor) -> Option<ShapeFill> {
+pub(crate) fn explicit_fill(fill: &EGFillProperties, scheme: SchemeColor) -> Option<ShapeFill> {
     use EGFillProperties as F;
     match fill {
         F::SolidFill(sf) => color_css(sf.color_choice.as_deref(), scheme).map(ShapeFill::Solid),
@@ -835,9 +835,8 @@ pub(crate) fn preset_geometry(sp_pr: &CTShapeProperties) -> Option<(String, Vec<
 /// has one, else its preset's. `None` for neither, and for a custGeom that
 /// does not parse, which debug-probe logs.
 ///
-/// `custgeom_xml` is the markup because the parsed geometry never holds the
-/// real freeform: the fork mis-parses `<a:moveTo>`/`<a:pt>`, so the host scans
-/// the custGeom from the original bytes.
+/// `custgeom_xml` is the markup because the typed parser rejects the points of a
+/// path ([`crate::engine::raw_shape::shape_props`]).
 fn shape_geometry(sp_pr: &CTShapeProperties, w_px: f64, h_px: f64, custgeom_xml: Option<&str>) -> Option<Outline> {
     if let Some(xml) = custgeom_xml {
         let outline = crate::engine::geom::custom_outline(xml, w_px, h_px);
@@ -975,7 +974,7 @@ fn line_end(e: &CTLineEndProperties) -> Option<LineEnd> {
 /// back to the first stop as a solid on a surface miss); a pattern rasterises a
 /// tile (falling back to the 50/50 fg/bg blend). A picture sets none: it draws
 /// by its own paint ([`ShapePaint::paint_picture`]).
-fn set_shape_fill_style(
+pub(crate) fn set_shape_fill_style(
     p: &dyn Painter,
     fill: &ShapeFill,
     x: f64,

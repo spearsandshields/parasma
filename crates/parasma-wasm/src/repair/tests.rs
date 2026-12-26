@@ -4,7 +4,7 @@
 //! (`repair_col_attrs_injects_only_missing` + the tolerant-load warnings tests),
 //! which still call `shim::repair_col_attrs` (now a delegating wrapper) — those
 //! prove the migration kept behavior identical. The tests here add direct
-//! coverage of the repair fns + the WML/PML tolerant-load dispatch.
+//! coverage of the repair fns + the WML tolerant-load dispatch.
 
 use std::io::{Cursor, Write};
 
@@ -198,37 +198,6 @@ fn valid_docx_loads_unchanged_via_tolerant_path() {
     let repaired = Default::default();
     let doc = super::load_docx_tolerant(&good, &repaired).expect("valid docx loads");
     assert!(doc.gen_doc().body.is_some());
-}
-
-// ─── RULE 3: pml custGeom ────────────────────────────────────────────────────
-
-#[cfg(feature = "pml")]
-#[test]
-fn strip_custgeom_replaces_paired_span_with_rect() {
-    let xml = br#"<p:sp><a:custGeom><a:pathLst><a:path><a:moveTo><a:pt x="1" y="2"/></a:moveTo></a:path></a:pathLst></a:custGeom></p:sp>"#;
-    let s = String::from_utf8(super::pml_strip_custgeom(xml)).unwrap();
-    assert!(!s.contains("custGeom"), "custGeom removed: {s}");
-    assert!(!s.contains("moveTo"), "moveTo subtree removed: {s}");
-    assert!(s.contains(r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#));
-    // The surrounding element is preserved.
-    assert!(s.starts_with("<p:sp>") && s.ends_with("</p:sp>"));
-}
-
-#[cfg(feature = "pml")]
-#[test]
-fn strip_custgeom_handles_multiple_and_self_closing() {
-    let xml = br#"<root><a:custGeom/><x/><a:custGeom><a:pt x="0"/></a:custGeom></root>"#;
-    let s = String::from_utf8(super::pml_strip_custgeom(xml)).unwrap();
-    assert_eq!(s.matches(r#"prst="rect""#).count(), 2, "both stripped: {s}");
-    assert!(!s.contains("custGeom"));
-    assert!(s.contains("<x/>"), "interleaved element preserved");
-}
-
-#[cfg(feature = "pml")]
-#[test]
-fn strip_custgeom_no_custgeom_is_untouched() {
-    let xml = br#"<p:sp><a:prstGeom prst="ellipse"/></p:sp>"#;
-    assert_eq!(super::pml_strip_custgeom(xml), xml.to_vec());
 }
 
 // ─── RULE 4: OPC absolute rels Targets ───────────────────────────────────────

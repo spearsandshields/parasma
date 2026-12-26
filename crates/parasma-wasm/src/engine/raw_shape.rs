@@ -1,7 +1,7 @@
-//! The drawing markup that Word's groups and a sheet's drawings share, read from
+//! The drawing markup that Word's groups, a sheet's drawings and slides share, read from
 //! elements the parser keeps raw: where an object lies and how it turns, whether
-//! it is hidden, its shape properties and the style of a picture. The two spell
-//! their elements with prefixes of their own (`wps:`, `pic:`, `xdr:`) and mean the
+//! it is hidden, its shape properties and the style of a picture. They spell
+//! their elements with prefixes of their own (`wps:`, `pic:`, `xdr:`, `p:`) and mean the
 //! same DrawingML types by them (§20.1), so names are compared without prefix.
 
 use std::rc::Rc;
@@ -31,10 +31,9 @@ pub(crate) fn member_is_hidden(member: &RawXmlElement) -> bool {
     own_props(member).and_then(|p| raw_attr(p, "hidden")).is_some_and(crate::on_off)
 }
 
-/// The id of the relationship that a click on an object follows (`a:hlinkClick`,
-/// §20.1.2.2.23).
-pub(crate) fn member_link(member: &RawXmlElement) -> Option<&str> {
-    raw_attr(child(own_props(member)?, "hlinkClick")?, "id")
+/// What a click on an object does (`a:hlinkClick`, §21.1.2.3.5).
+pub(crate) fn member_click(member: &RawXmlElement) -> Option<&RawXmlElement> {
+    child(own_props(member)?, "hlinkClick")
 }
 
 /// The box and the turn of the `xfrm` in `props`: the `a:xfrm` of shape or
@@ -59,14 +58,26 @@ pub(crate) fn emu_pair(e: &RawXmlElement, a: &str, b: &str) -> (i64, i64) {
 /// says nothing of a group without them, nor of a child space empty on an
 /// axis, as that of a group of level lines is. The first has a child space
 /// the size of its box that starts at 0, which is how the one producer seen
-/// to leave them out places its members; the second keeps the box's size on
-/// that axis, so nothing scales there. Not measured in Word or Excel.
+/// to leave them out places its members; the second is for [`space_in`]. Not measured.
 pub(crate) fn child_space(props: Option<&RawXmlElement>, frame: EmuBox) -> EmuBox {
     let xfrm = props.and_then(|p| child(p, "xfrm"));
     let pair = |name, a, b| xfrm.and_then(|x| child(x, name)).map_or((0, 0), |e| emu_pair(e, a, b));
     let ((off_x, off_y), (cx, cy)) = (pair("chOff", "x", "y"), pair("chExt", "cx", "cy"));
-    let size = |child: i64, own: i64| if child > 0 { child } else { own.max(1) };
-    EmuBox { off_x, off_y, ext_cx: size(cx, frame.ext_cx), ext_cy: size(cy, frame.ext_cy) }
+    space_in(EmuBox { off_x, off_y, ext_cx: cx, ext_cy: cy }, frame)
+}
+
+/// The space `space` for what is laid onto `frame`: on an axis on which it is empty it has
+/// the size of the frame, so that nothing scales there.
+pub(crate) fn space_in(space: EmuBox, frame: EmuBox) -> EmuBox {
+    let size = |space: i64, own: i64| if space > 0 { space } else { own.max(1) };
+    EmuBox { ext_cx: size(space.ext_cx, frame.ext_cx), ext_cy: size(space.ext_cy, frame.ext_cy), ..space }
+}
+
+/// The fill element among the properties `props` of a shape, a group or a background
+/// (`EG_FillProperties`, §20.1.8).
+pub(crate) fn fill_of(props: &RawXmlElement) -> Option<&RawXmlElement> {
+    let fills = ["noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"];
+    elements(props).find(|e| fills.contains(&xml_local_name(&e.name)))
 }
 
 /// The fill that a group with the properties `props` gives its members (§20.1.8): its own,
@@ -76,8 +87,7 @@ pub(crate) fn group_fill(
     outer: Option<&Rc<GroupFill>>,
     key: &mut dyn FnMut(&str) -> Option<String>,
 ) -> Option<Rc<GroupFill>> {
-    let fills = ["noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"];
-    let own = elements(props?).find(|e| fills.contains(&xml_local_name(&e.name)))?;
+    let own = fill_of(props?)?;
     if xml_local_name(&own.name) == "grpFill" {
         return outer.cloned();
     }
@@ -97,12 +107,12 @@ pub(crate) fn key_picture(fill: Option<&mut EGFillProperties>, key: &mut dyn FnM
     }
 }
 
-/// A shape's or picture's shape properties (`wps:spPr`, `pic:spPr`, `xdr:spPr`:
+/// A shape's or picture's shape properties (`wps:spPr`, `pic:spPr`, `xdr:spPr`, `p:spPr`:
 /// `a:CT_ShapeProperties`, §20.1.2.2.35) as the shared
 /// shape model reads them. The typed
 /// parser rejects a `custGeom`'s path points, so the `custGeom` comes out
-/// before the parse and its path is read from the markup instead, as a slide
-/// shape's is. `None` when the rest does not parse.
+/// before the parse and its path is read from the markup instead. `None` when the rest
+/// does not parse.
 pub(crate) fn shape_props(sp_pr: &RawXmlElement, group_fill: Option<&Rc<GroupFill>>) -> Option<ShapeProps> {
     let mut rest = sp_pr.clone();
     let mut custgeom = None;

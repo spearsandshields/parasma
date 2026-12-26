@@ -6,7 +6,7 @@
 //! asked for the other, `http://schemas.openxmlformats.org/{family}/2006/…`) and
 //! Strict (`http://purl.oclc.org/ooxml/{family}/…`). The parser fork matches
 //! literal prefixed names plus TRANSITIONAL relationship-type URIs, so a Strict
-//! document or workbook fails at the very first step: the root rels'
+//! file fails at the very first step: the root rels'
 //! officeDocument relationship type never matches.
 //!
 //! Unlike RULE 5 (malformed input), Strict files are FULLY LEGAL — the root

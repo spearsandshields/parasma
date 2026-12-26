@@ -1850,8 +1850,7 @@ impl WorkbookPart {
     pub(crate) fn read(pkg: Option<&mut opc::OpcPackage<'_>>) -> Self {
         let Some(pkg) = pkg else { return Self::default() };
         // What the root relationships say, or the usual place.
-        let path = pkg.office_document_target();
-        let path = path.map_or("xl/workbook.xml".to_string(), |t| t.trim_start_matches('/').to_string());
+        let path = pkg.office_document().unwrap_or_else(|| "xl/workbook.xml".to_string());
         let xml = pkg.read_part(&path).unwrap_or_default();
         // Only as far as the list of sheets, if its end is found as it is mostly
         // written: the names that a workbook defines come after it, and there can
