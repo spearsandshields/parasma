@@ -165,6 +165,7 @@ features = [
   "Element",
   "HtmlCanvasElement",
   "CanvasRenderingContext2d",
+  "CanvasWindingRule",
   "TextMetrics",
   "ImageBitmap",
   # The streaming-layout yield is a MessageChannel round trip rather

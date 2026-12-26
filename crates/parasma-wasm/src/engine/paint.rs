@@ -403,6 +403,11 @@ pub(crate) trait Painter {
     #[allow(dead_code)]
     fn bezier_curve_to(&self, cp1x: f64, cp1y: f64, cp2x: f64, cp2y: f64, x: f64, y: f64);
     fn fill(&self);
+    /// `fill` by the even-odd rule. Only a metafile asks for it, which is drawn on a canvas and
+    /// never recorded.
+    fn fill_alternate(&self) {
+        self.fill();
+    }
     fn stroke(&self);
     fn clip(&self);
 
@@ -809,6 +814,9 @@ impl Painter for CanvasPainter<'_> {
     }
     fn fill(&self) {
         self.ctx.fill();
+    }
+    fn fill_alternate(&self) {
+        self.ctx.fill_with_canvas_winding_rule(web_sys::CanvasWindingRule::Evenodd);
     }
     fn stroke(&self) {
         self.ctx.stroke();

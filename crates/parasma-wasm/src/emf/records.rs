@@ -22,6 +22,7 @@ pub(crate) const EMR_SETVIEWPORTEXTEX: u32 = 11;
 pub(crate) const EMR_SETVIEWPORTORGEX: u32 = 12;
 pub(crate) const EMR_SETBRUSHORGEX: u32 = 13;
 pub(crate) const EMR_EOF: u32 = 14;
+pub(crate) const EMR_SETPIXELV: u32 = 15;
 pub(crate) const EMR_SETMAPMODE: u32 = 17;
 pub(crate) const EMR_SETBKMODE: u32 = 18;
 pub(crate) const EMR_SETPOLYFILLMODE: u32 = 19;
@@ -45,7 +46,10 @@ pub(crate) const EMR_ELLIPSE: u32 = 42;
 pub(crate) const EMR_RECTANGLE: u32 = 43;
 pub(crate) const EMR_ROUNDRECT: u32 = 44;
 pub(crate) const EMR_ARC: u32 = 45;
+pub(crate) const EMR_CHORD: u32 = 46;
+pub(crate) const EMR_PIE: u32 = 47;
 pub(crate) const EMR_LINETO: u32 = 54;
+pub(crate) const EMR_EXTSELECTCLIPRGN: u32 = 75;
 pub(crate) const EMR_BITBLT: u32 = 76;
 pub(crate) const EMR_STRETCHBLT: u32 = 77;
 pub(crate) const EMR_STRETCHDIBITS: u32 = 81;
@@ -81,6 +85,12 @@ pub(crate) const PS_DOT: u32 = 2;
 pub(crate) const PS_DASHDOT: u32 = 3;
 pub(crate) const PS_STYLE_MASK: u32 = 0x0000000F;
 pub(crate) const BS_NULL: u32 = 1;
+
+/// The way to fill a shape (MS-EMF §2.1.27) that [`super::dc::Dc::is_alternate`] is about.
+pub(crate) const ALTERNATE: u32 = 1;
+
+/// How a region is joined with what is drawn into (MS-EMF §2.1.29): it takes the place of that.
+const RGN_COPY: u32 = 5;
 
 // ── stock objects (MS-EMF §2.1.31 StockObject; high bit 0x80000000 set) ─────
 pub(crate) const STOCK_FLAG: u32 = 0x8000_0000;
@@ -131,6 +141,8 @@ pub(crate) struct LogBrush {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct LogFont {
     pub height: i32,
+    /// How far the text is turned against the clock, in tenths of a degree.
+    pub escapement: i32,
     pub weight: i32,
     pub italic: bool,
     /// MS-WMF §2.1.1.5.
@@ -192,6 +204,16 @@ pub(crate) struct BlitHeader {
     pub has_alpha: bool,
 }
 
+/// What becomes of a part of an ellipse.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Arc {
+    Open,
+    /// Its ends are joined by a line.
+    Chord,
+    /// Its ends are joined with the middle.
+    Pie,
+}
+
 /// The decoded record variants the renderer walks. Everything unhandled decodes
 /// to `Skip` so parsing continues gracefully.
 #[derive(Clone, Debug, PartialEq)]
@@ -205,7 +227,13 @@ pub(crate) enum EmrRecord {
     Bezier { points: Vec<PointL>, from_cur: bool },
     Rectangle(RectL),
     Ellipse(RectL),
-    RoundRect(RectL),
+    /// The width and the height of the ellipse that its corners are quarters of.
+    RoundRect(RectL, i32, i32),
+    /// The part of the ellipse in `of` from the ray through `from` against the clock to that
+    /// through `to`. That it is against the clock too where y goes up is a guess.
+    Arc { of: RectL, from: PointL, to: PointL, shape: Arc },
+    /// A point of one unit in a colour.
+    Pixel(PointL, String),
     SetWindowExtEx(i32, i32),
     SetWindowOrgEx(i32, i32),
     SetViewportExtEx(i32, i32),
@@ -227,12 +255,14 @@ pub(crate) enum EmrRecord {
     SaveDc,
     RestoreDc(i32),
     IntersectClipRect(RectL),
+    /// In device units; None for all of the plane.
+    SelectClip(Option<RectL>),
     Blit(BlitHeader),
     Eof,
     Skip,
 }
 
-fn colorref(v: u32) -> String {
+pub(super) fn colorref(v: u32) -> String {
     // COLORREF = 0x00BBGGRR — low byte is red.
     let r = v & 0xFF;
     let g = (v >> 8) & 0xFF;
@@ -393,10 +423,14 @@ fn decode_ext_text(b: &Body, wide: bool) -> Option<EmrRecord> {
     Some(EmrRecord::ExtTextOut(EmrText { reference, text, dx, options, bounds }))
 }
 
-fn cp1252(c: u8) -> char {
-    // ASCII passthrough; the 0x80..0x9F band has the Windows-1252 specials, but a
-    // lossless-enough mapping is fine for a viewer — fall back to the code point.
-    c as char
+/// The character `c` of Windows code page 1252. That is Latin-1 but for the 32 from 0x80, and
+/// five of those stand for nothing.
+pub(super) fn cp1252(c: u8) -> char {
+    const FROM_80: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}',
+        '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+    ];
+    c.checked_sub(0x80).and_then(|n| FROM_80.get(usize::from(n))).copied().unwrap_or(c.into())
 }
 
 fn decode_inner(itype: u32, b: &Body) -> Option<EmrRecord> {
@@ -423,7 +457,16 @@ fn decode_inner(itype: u32, b: &Body) -> Option<EmrRecord> {
 
         EMR_RECTANGLE => EmrRecord::Rectangle(rectl(b, 0)?),
         EMR_ELLIPSE => EmrRecord::Ellipse(rectl(b, 0)?),
-        EMR_ROUNDRECT => EmrRecord::RoundRect(rectl(b, 0)?),
+        EMR_ROUNDRECT => EmrRecord::RoundRect(rectl(b, 0)?, b.i32(16)?, b.i32(20)?),
+        EMR_ARC | EMR_CHORD | EMR_PIE => {
+            let shape = match itype {
+                EMR_ARC => Arc::Open,
+                EMR_CHORD => Arc::Chord,
+                _ => Arc::Pie,
+            };
+            EmrRecord::Arc { of: rectl(b, 0)?, from: point_l(b, 16)?, to: point_l(b, 24)?, shape }
+        }
+        EMR_SETPIXELV => EmrRecord::Pixel(point_l(b, 0)?, colorref(b.u32(8)?)),
 
         EMR_SETWINDOWEXTEX => EmrRecord::SetWindowExtEx(b.i32(0)?, b.i32(4)?),
         EMR_SETWINDOWORGEX => EmrRecord::SetWindowOrgEx(b.i32(0)?, b.i32(4)?),
@@ -487,6 +530,7 @@ fn decode_inner(itype: u32, b: &Body) -> Option<EmrRecord> {
             //   weight(i32) italic(u8) underline(u8) strikeOut(u8) charSet(u8) ... face[32]*u16}
             let ih = b.u32(0)?;
             let height = b.i32(4)?;
+            let escapement = b.i32(12)?;
             let weight = b.i32(20)?;
             let italic = b.u16(24).map(|v| (v & 0xFF) != 0).unwrap_or(false);
             let charset = b.slice(27, 1).map_or(0, |set| set[0]);
@@ -501,7 +545,7 @@ fn decode_inner(itype: u32, b: &Body) -> Option<EmrRecord> {
                 off += 2;
             }
             let face = String::from_utf16_lossy(&chars);
-            EmrRecord::CreateFont(ih, LogFont { height, weight, italic, charset, face })
+            EmrRecord::CreateFont(ih, LogFont { height, escapement, weight, italic, charset, face })
         }
 
         EMR_SELECTOBJECT => EmrRecord::SelectObject(b.u32(0)?),
@@ -509,6 +553,12 @@ fn decode_inner(itype: u32, b: &Body) -> Option<EmrRecord> {
         EMR_SAVEDC => EmrRecord::SaveDc,
         EMR_RESTOREDC => EmrRecord::RestoreDc(b.i32(0)?),
         EMR_INTERSECTCLIPRECT => EmrRecord::IntersectClipRect(rectl(b, 0)?),
+        // cbRgnData(u32) iMode(u32) then a RegionData (MS-EMF §2.2.24), whose bounds are 16 bytes
+        // into it. Declared: a region of more than one rectangle is its bounds, and one that is
+        // joined in another way is left out.
+        EMR_EXTSELECTCLIPRGN if b.u32(4)? == RGN_COPY => {
+            EmrRecord::SelectClip(if b.u32(0)? == 0 { None } else { Some(rectl(b, 8 + 16)?) })
+        }
 
         EMR_BITBLT | EMR_STRETCHBLT | EMR_ALPHABLEND => {
             // MS-EMF §2.3.1.2, §2.3.1.6, §2.3.1.1: rclBounds(16) xDest yDest cxDest cyDest
@@ -568,12 +618,9 @@ fn decode_inner(itype: u32, b: &Body) -> Option<EmrRecord> {
 
         // Recognised but deliberately degraded to source-copy / no-op (by design):
         // SETROP2 R2_COPYPEN is the only honoured mode; the stretch-blt mode and
-        // brush origin do not affect our axis-aligned blits. ARC/ANGLEARC (curved
-        // outline primitives) are a documented rendering floor — skipped, not
+        // brush origin do not affect our axis-aligned blits. ANGLEARC is skipped, not
         // approximated.
-        EMR_SETROP2 | EMR_SETSTRETCHBLTMODE | EMR_SETBRUSHORGEX | EMR_ARC | EMR_ANGLEARC => {
-            EmrRecord::Skip
-        }
+        EMR_SETROP2 | EMR_SETSTRETCHBLTMODE | EMR_SETBRUSHORGEX | EMR_ANGLEARC => EmrRecord::Skip,
 
         _ => EmrRecord::Skip,
     })

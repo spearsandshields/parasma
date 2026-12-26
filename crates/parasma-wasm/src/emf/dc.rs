@@ -2,11 +2,17 @@
 //! stack for SAVEDC/RESTOREDC, plus the object table for CREATE*/SELECTOBJECT.
 
 use super::records::{
-    LogBrush, LogFont, LogPen, PointL, BLACK_BRUSH, BLACK_PEN, NULL_BRUSH, NULL_PEN, STOCK_FLAG,
+    EmrRecord, LogBrush, LogFont, LogPen, PointL, RectL, ALTERNATE, BLACK_BRUSH, BLACK_PEN,
+    NULL_BRUSH, NULL_PEN, STOCK_FLAG, TA_BASELINE, TA_BOTTOM, TA_CENTER, TA_RIGHT, TA_UPDATECP,
     WHITE_BRUSH,
 };
-use super::transform::MapState;
+use super::transform::{xform_to_mat, MapState};
 use crate::engine::transform::Mat;
+
+/// MODIFYWORLDTRANSFORM modes (MS-EMF §2.1.24 ModifyWorldTransformMode).
+const MWT_IDENTITY: u32 = 1;
+const MWT_LEFTMULTIPLY: u32 = 2;
+const MWT_RIGHTMULTIPLY: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum BkMode {
@@ -51,9 +57,11 @@ pub(crate) struct Dc {
     pub h_align: HAlign,
     pub v_baseline: VBaseline,
     pub update_cp: bool,
-    /// How many INTERSECTCLIPRECT `save()`s were opened at THIS save level, so a
-    /// RESTOREDC issues the matching Painter `restore()`s.
-    pub clip_depth: u32,
+    /// Whether a part of a shape that its outline goes round twice is no part of it, as the hole
+    /// of a letter, whichever way the outline goes there.
+    pub is_alternate: bool,
+    /// Left, top, right and bottom of what is drawn into, in device units; None for all.
+    pub clip: Option<[f64; 4]>,
 }
 
 impl Default for Dc {
@@ -64,7 +72,7 @@ impl Default for Dc {
             world: Mat::IDENTITY,
             pen: LogPen { style: 0, width: 0, color: "#000000".into() },
             brush: LogBrush { style: 0, color: "#ffffff".into() },
-            font: LogFont { height: -12, weight: 400, italic: false, charset: 0, face: String::new() },
+            font: LogFont { height: -12, escapement: 0, weight: 400, italic: false, charset: 0, face: String::new() },
             text_color: "#000000".into(),
             bk_color: "#ffffff".into(),
             // GDI default is OPAQUE, but the renderer only draws an opaque box
@@ -73,28 +81,106 @@ impl Default for Dc {
             h_align: HAlign::Left,
             v_baseline: VBaseline::Top,
             update_cp: false,
-            clip_depth: 0,
+            is_alternate: true,
+            clip: None,
         }
     }
+}
+
+impl Dc {
+    fn align_text(&mut self, flags: u32) {
+        self.h_align = if flags & TA_CENTER == TA_CENTER {
+            HAlign::Center
+        } else if flags & TA_RIGHT != 0 {
+            HAlign::Right
+        } else {
+            HAlign::Left
+        };
+        self.v_baseline = if flags & TA_BASELINE == TA_BASELINE {
+            VBaseline::Base
+        } else if flags & TA_BOTTOM != 0 {
+            VBaseline::Bottom
+        } else {
+            VBaseline::Top
+        };
+        self.update_cp = flags & TA_UPDATECP != 0;
+    }
+
+    fn intersect_clip(&mut self, [left, top, right, bottom]: [f64; 4]) {
+        let [l, t, r, b] = self.clip.unwrap_or([f64::MIN, f64::MIN, f64::MAX, f64::MAX]);
+        let (l, t) = (left.max(l), top.max(t));
+        self.clip = Some([l, t, right.min(r).max(l), bottom.min(b).max(t)]);
+    }
+}
+
+/// The least and the largest x and y of `r` where `m` puts it: left, top, right and bottom.
+pub(super) fn sides(m: &Mat, r: &RectL) -> [f64; 4] {
+    let (x0, y0) = m.apply(r.left.into(), r.top.into());
+    let (x1, y1) = m.apply(r.right.into(), r.bottom.into());
+    [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]
 }
 
 /// The most states that [`DcStack::save`] keeps.
 const MAX_SAVED: usize = 4096;
 
-/// The DC stack + object table + open clip count that survive across records.
+/// The DC stack + object table that survive across records.
 pub(crate) struct DcStack {
     pub dc: Dc,
     pub(super) stack: Vec<Dc>,
     objects: Vec<Option<GdiObject>>,
-    /// Total number of currently-open clip `save()`s (across all levels), so
-    /// picture-end can balance them.
-    pub open_clips: u32,
 }
 
 impl DcStack {
     pub(crate) fn new(map: MapState) -> DcStack {
         let dc = Dc { map, ..Dc::default() };
-        DcStack { dc, stack: Vec::new(), objects: Vec::new(), open_clips: 0 }
+        DcStack { dc, stack: Vec::new(), objects: Vec::new() }
+    }
+
+    /// Does what `record` does to the state; whether it is one that draws nothing.
+    pub(crate) fn follow(&mut self, record: &EmrRecord) -> bool {
+        let dc = &mut self.dc;
+        match record {
+            EmrRecord::MoveToEx(to) => dc.cur_pt = *to,
+            EmrRecord::SetWindowExtEx(cx, cy) => dc.map.win_ext = (*cx, *cy),
+            EmrRecord::SetWindowOrgEx(x, y) => dc.map.win_org = (*x, *y),
+            EmrRecord::SetViewportExtEx(cx, cy) => dc.map.vp_ext = (*cx, *cy),
+            EmrRecord::SetViewportOrgEx(x, y) => dc.map.vp_org = (*x, *y),
+            EmrRecord::SetMapMode(mode) => dc.map.mode = *mode,
+            EmrRecord::SetWorldTransform(x) => dc.world = xform_to_mat(x),
+            EmrRecord::ModifyWorldTransform(x, mode) => {
+                let xf = xform_to_mat(x);
+                dc.world = match *mode {
+                    MWT_IDENTITY => Mat::IDENTITY,
+                    // GDI row-vector LEFTMULTIPLY (specified·current) becomes a
+                    // column-vector world·xform; RIGHTMULTIPLY inverts.
+                    MWT_LEFTMULTIPLY => dc.world.compose(&xf),
+                    MWT_RIGHTMULTIPLY => xf.compose(&dc.world),
+                    _ => dc.world,
+                };
+            }
+            EmrRecord::SetTextColor(c) => dc.text_color.clone_from(c),
+            EmrRecord::SetBkColor(c) => dc.bk_color.clone_from(c),
+            EmrRecord::SetBkMode(m) => dc.bk_mode = if *m == 1 { BkMode::Transparent } else { BkMode::Opaque },
+            EmrRecord::SetTextAlign(flags) => dc.align_text(*flags),
+            EmrRecord::SetPolyFillMode(mode) => dc.is_alternate = *mode == ALTERNATE,
+            EmrRecord::CreatePen(ih, pen) => self.create(*ih, GdiObject::Pen(pen.clone())),
+            EmrRecord::CreateBrush(ih, brush) => self.create(*ih, GdiObject::Brush(brush.clone())),
+            EmrRecord::CreateFont(ih, font) => self.create(*ih, GdiObject::Font(font.clone())),
+            EmrRecord::SelectObject(ih) => self.select(*ih),
+            EmrRecord::DeleteObject(ih) => self.delete(*ih),
+            EmrRecord::SaveDc => self.save(),
+            EmrRecord::RestoreDc(n) => self.restore(*n),
+            EmrRecord::IntersectClipRect(r) => dc.intersect_clip(sides(&dc.map.matrix().compose(&dc.world), r)),
+            EmrRecord::SelectClip(region) => {
+                dc.clip = None;
+                if let Some(region) = region {
+                    dc.intersect_clip(sides(&Mat::IDENTITY, region));
+                }
+            }
+            EmrRecord::Eof | EmrRecord::Skip => {}
+            _ => return false,
+        }
+        true
     }
 
     /// As the count of saves comes from the file, one that is deeper than any picture needs is
@@ -104,14 +190,12 @@ impl DcStack {
             return;
         }
         self.stack.push(self.dc.clone());
-        // A fresh save level starts with no clips of its own.
-        self.dc.clip_depth = 0;
     }
 
     /// Restore to a save target. `n` follows GDI RESTOREDC semantics: a negative
     /// value is relative (`-1` = the immediately-saved DC), a positive value is an
-    /// absolute saved-DC index. Returns how many clip `save()`s must be undone.
-    pub(crate) fn restore(&mut self, n: i32) -> u32 {
+    /// absolute saved-DC index.
+    pub(crate) fn restore(&mut self, n: i32) {
         // Number of levels to pop.
         let levels = if n < 0 {
             n.unsigned_abs() as usize
@@ -122,28 +206,12 @@ impl DcStack {
         } else {
             0
         };
-        let mut undone = 0u32;
         for _ in 0..levels {
-            // The clips opened at the CURRENT top level are discarded on the way up.
-            undone += self.dc.clip_depth;
             match self.stack.pop() {
                 Some(prev) => self.dc = prev,
                 None => break,
             }
         }
-        self.open_clips = self.open_clips.saturating_sub(undone);
-        undone
-    }
-
-    /// Pop everything still on the stack at picture end (no state needed, just the
-    /// number of clip saves that leaked so the renderer can balance them).
-    pub(crate) fn take_open_clips(&self) -> u32 {
-        self.open_clips
-    }
-
-    pub(crate) fn note_clip_opened(&mut self) {
-        self.dc.clip_depth = self.dc.clip_depth.saturating_add(1);
-        self.open_clips = self.open_clips.saturating_add(1);
     }
 
     pub(crate) fn create(&mut self, ih: u32, obj: GdiObject) {

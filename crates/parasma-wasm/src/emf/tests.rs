@@ -29,7 +29,12 @@ enum Op {
     Rect(f64, f64, f64, f64),
     Bezier(f64, f64, f64, f64, f64, f64),
     Ellipse(f64, f64, f64, f64),
+    /// Its middle, its radii, and where it begins and ends going against the clock.
+    Arc([f64; 4], f64, f64),
+    /// A move, a scale or a turn in degrees, the others being those that change nothing.
+    Transform([f64; 2], [f64; 2], f64),
     Fill,
+    FillAlternate,
     Stroke,
     Clip,
     FillRect(f64, f64, f64, f64),
@@ -104,11 +109,11 @@ impl Painter for RecordingPainter {
         rx: f64,
         ry: f64,
         _rot: f64,
-        _s: f64,
-        _e: f64,
-        _a: bool,
+        s: f64,
+        e: f64,
+        is_against_clock: bool,
     ) -> Result<(), JsValue> {
-        self.push(Op::Ellipse(x, y, rx, ry));
+        self.push(if is_against_clock { Op::Arc([x, y, rx, ry], s, e) } else { Op::Ellipse(x, y, rx, ry) });
         Ok(())
     }
     fn quadratic_curve_to(&self, _cpx: f64, _cpy: f64, _x: f64, _y: f64) {}
@@ -117,6 +122,9 @@ impl Painter for RecordingPainter {
     }
     fn fill(&self) {
         self.push(Op::Fill);
+    }
+    fn fill_alternate(&self) {
+        self.push(Op::FillAlternate);
     }
     fn stroke(&self) {
         self.push(Op::Stroke);
@@ -161,13 +169,16 @@ impl Painter for RecordingPainter {
     fn set_shadow_offset_x(&self, _v: f64) {}
     fn set_shadow_offset_y(&self, _v: f64) {}
     fn set_shadow_blur(&self, _v: f64) {}
-    fn translate(&self, _x: f64, _y: f64) -> Result<(), JsValue> {
+    fn translate(&self, x: f64, y: f64) -> Result<(), JsValue> {
+        self.push(Op::Transform([x, y], [1.0; 2], 0.0));
         Ok(())
     }
-    fn rotate(&self, _a: f64) -> Result<(), JsValue> {
+    fn rotate(&self, angle: f64) -> Result<(), JsValue> {
+        self.push(Op::Transform([0.0; 2], [1.0; 2], angle.to_degrees()));
         Ok(())
     }
-    fn scale(&self, _x: f64, _y: f64) -> Result<(), JsValue> {
+    fn scale(&self, x: f64, y: f64) -> Result<(), JsValue> {
+        self.push(Op::Transform([0.0; 2], [x, y], 0.0));
         Ok(())
     }
     fn set_transform(&self, _a: f64, _b: f64, _c: f64, _d: f64, _e: f64, _f: f64) -> Result<(), JsValue> {
@@ -181,8 +192,9 @@ impl Painter for RecordingPainter {
         self.push(Op::DrawImageCrop(key.to_string(), [sx, sy, sw, sh], [dx, dy, dw, dh]));
         Ok(())
     }
-    fn measure_text_width(&self, _text: &str) -> f64 {
-        0.0
+    /// Ten for a character.
+    fn measure_text_width(&self, text: &str) -> f64 {
+        10.0 * text.chars().count() as f64
     }
     fn set_linear_gradient(&self, _x0: f64, _y0: f64, _x1: f64, _y1: f64, _stops: &[(f64, String)]) -> Result<(), JsValue> {
         Ok(())
@@ -759,7 +771,7 @@ fn polygon_fills_with_brush_then_strokes() {
     let ops = rec.ops();
     let i_close = ops.iter().position(|o| matches!(o, Op::ClosePath)).expect("close_path");
     let i_fill_style = ops.iter().position(|o| *o == Op::FillStyle("#00ff00".into())).expect("green fill");
-    let i_fill = ops.iter().position(|o| matches!(o, Op::Fill)).expect("fill");
+    let i_fill = ops.iter().position(|o| matches!(o, Op::FillAlternate)).expect("fill");
     assert!(i_close < i_fill, "path closed before fill");
     assert!(i_fill_style < i_fill, "brush color before fill");
 }
@@ -1135,6 +1147,227 @@ pub(crate) fn emf_in_fonts(fonts: &[(&str, u8)]) -> Vec<u8> {
     }
     w.record(records::EMR_EOF, &[0u8; 12]);
     w.finish()
+}
+
+/// A font whose text is turned by `escapement` tenths of a degree, made and selected as 1.
+fn font_in(w: &mut EmfWriter, face: &str, escapement: i32) {
+    let mut font = font_body(1, face, 0);
+    font[12..16].copy_from_slice(&b_i32(escapement));
+    w.record(records::EMR_EXTCREATEFONTINDIRECTW, &font);
+    w.record(records::EMR_SELECTOBJECT, &b_u32(1));
+}
+
+/// What is drawn of a picture with `records`, 100 by 100 units large, on 200 by 200 pixels.
+fn drawn(records: impl FnOnce(&mut EmfWriter), fonts: &FontCache) -> Vec<Op> {
+    let mut w = EmfWriter::new();
+    w.record(records::EMR_HEADER, &header_body((0, 0, 100, 100)));
+    records(&mut w);
+    w.record(records::EMR_EOF, &[0u8; 12]);
+    let rec = RecordingPainter::default();
+    render::paint(&parse(&w.finish()).expect("a picture"), &rec, fonts, 0.0, 0.0, 200.0, 200.0).unwrap();
+    rec.ops()
+}
+
+fn texts(ops: &[Op]) -> Vec<(&str, f64, f64)> {
+    ops.iter().filter_map(|op| if let Op::FillText(text, x, y) = op { Some((text.as_str(), *x, *y)) } else { None }).collect()
+}
+
+#[test]
+fn a_line_begins_where_the_last_one_ended() {
+    let ops = drawn(|w| {
+        w.record(records::EMR_MOVETOEX, &[10, 20].map(b_i32).concat());
+        w.record(records::EMR_LINETO, &[30, 20].map(b_i32).concat());
+        w.record(records::EMR_SETTEXTCOLOR, &b_u32(0));
+        w.record(records::EMR_LINETO, &[30, 40].map(b_i32).concat());
+    }, &FontCache::new());
+    let path: Vec<&Op> = ops.iter().filter(|op| matches!(op, Op::BeginPath | Op::MoveTo(..) | Op::LineTo(..) | Op::Stroke)).collect();
+    let line = |from: (f64, f64), to: (f64, f64)| [Op::BeginPath, Op::MoveTo(from.0, from.1), Op::LineTo(to.0, to.1), Op::Stroke];
+    assert_eq!(path, [line((20.0, 40.0), (60.0, 40.0)), line((60.0, 40.0), (60.0, 80.0))].iter().flatten().collect::<Vec<_>>());
+}
+
+/// Programs draw a white ground so.
+#[test]
+fn an_opaque_text_without_characters_fills_its_rectangle() {
+    let ops = drawn(|w| {
+        let mut body = ext_text_out_w_body(0, 0, "");
+        body[44..48].copy_from_slice(&b_u32(records::ETO_OPAQUE));
+        body[48..64].copy_from_slice(&[10, 20, 30, 60].map(b_i32).concat());
+        w.record(records::EMR_SETBKCOLOR, &b_u32(0x0000_00FF));
+        w.record(records::EMR_EXTTEXTOUTW, &body);
+    }, &FontCache::new());
+    assert_eq!(ops, [Op::FillStyle("#ff0000".into()), Op::FillRect(20.0, 40.0, 40.0, 80.0)]);
+}
+
+#[test]
+fn a_turned_text_goes_along_its_own_line() {
+    let ops = drawn(|w| {
+        font_in(w, "Arial", 900);
+        w.record(records::EMR_SETTEXTALIGN, &b_u32(records::TA_CENTER | records::TA_BASELINE));
+        w.record(records::EMR_EXTTEXTOUTW, &ext_text_out_w_body(10, 50, "up"));
+    }, &FontCache::new());
+    let transforms: Vec<&Op> = ops.iter().filter(|op| matches!(op, Op::Transform(..))).collect();
+    let [moved, scaled, turned] = [([20.0, 100.0], [1.0; 2], 0.0), ([0.0; 2], [1.0; 2], 0.0), ([0.0; 2], [1.0; 2], -90.0)].map(|(by, to, turn)| Op::Transform(by, to, turn));
+    assert_eq!(transforms, [&moved, &scaled, &turned]);
+    assert_eq!(texts(&ops), [("up", -10.0, 0.0)]);
+}
+
+/// Letters that keep their width would run into each other in a picture that is made narrower.
+#[test]
+fn the_letters_of_a_picture_are_as_narrow_as_its_place() {
+    let mut w = EmfWriter::new();
+    w.record(records::EMR_HEADER, &header_body((0, 0, 100, 100)));
+    font_in(&mut w, "Arial", 0);
+    w.record(records::EMR_SETTEXTALIGN, &b_u32(records::TA_RIGHT | records::TA_BASELINE));
+    let mut body = ext_text_out_w_body(50, 50, "ab");
+    let at = b_u32(8 + body.len() as u32);
+    body[64..68].copy_from_slice(&at); // offDx
+    body.extend([8, 12].map(b_i32).concat());
+    w.record(records::EMR_EXTTEXTOUTW, &body);
+    w.record(records::EMR_EOF, &[0u8; 12]);
+    let rec = RecordingPainter::default();
+    render::paint(&parse(&w.finish()).expect("a picture"), &rec, &FontCache::new(), 0.0, 0.0, 100.0, 200.0).unwrap();
+    let ops = rec.ops();
+    assert!(ops.contains(&Op::Transform([50.0, 100.0], [1.0; 2], 0.0)) && ops.contains(&Op::Transform([0.0; 2], [0.5, 1.0], 0.0)), "{ops:?}");
+    assert!(ops.iter().any(|op| matches!(op, Op::Font(font) if font.contains("40px"))), "{ops:?}");
+    assert_eq!(texts(&ops), [("a", -40.0, 0.0), ("b", -24.0, 0.0)]);
+}
+
+#[test]
+fn a_text_goes_on_where_the_last_one_ended() {
+    let at = |align: u32, escapement: i32| {
+        let ops = drawn(|w| {
+            font_in(w, "Arial", escapement);
+            w.record(records::EMR_SETTEXTALIGN, &b_u32(align | records::TA_UPDATECP | records::TA_BASELINE));
+            w.record(records::EMR_MOVETOEX, &[50, 60].map(b_i32).concat());
+            // Where they say that they stand does not count.
+            w.record(records::EMR_EXTTEXTOUTW, &ext_text_out_w_body(1, 2, "ab"));
+            w.record(records::EMR_LINETO, &[0, 0].map(b_i32).concat());
+        }, &FontCache::new());
+        ops.iter().find_map(|op| if let Op::MoveTo(x, y) = op { Some((*x, *y)) } else { None }).expect("where the line begins")
+    };
+    assert_eq!(at(0, 0), (120.0, 120.0));
+    assert_eq!(at(records::TA_RIGHT, 0), (80.0, 120.0));
+    assert_eq!(at(records::TA_CENTER, 0), (100.0, 120.0));
+    assert_eq!(at(0, 900), (100.0, 100.0), "upwards");
+}
+
+/// "t" is a Greek letter in Symbol, and "\u{F0B1}" stands for its character 0xB1.
+#[test]
+fn a_text_in_a_symbol_font_has_the_characters_of_that_font() {
+    let picture = |w: &mut EmfWriter| {
+        font_in(w, "Symbol", 0);
+        w.record(records::EMR_SETTEXTALIGN, &b_u32(records::TA_BASELINE));
+        w.record(records::EMR_EXTTEXTOUTW, &ext_text_out_w_body(0, 0, "t\u{F0B1}"));
+    };
+    let ops = drawn(picture, &FontCache::new());
+    assert_eq!(texts(&ops).iter().map(|(text, ..)| *text).collect::<String>(), "τ±");
+    assert!(ops.iter().all(|op| !matches!(op, Op::Font(font) if font.contains("Symbol"))), "{ops:?}");
+    let mut w = EmfWriter::new();
+    w.record(records::EMR_HEADER, &header_body((0, 0, 100, 100)));
+    picture(&mut w);
+    w.record(records::EMR_EOF, &[0u8; 12]);
+    let fonts = parse(&w.finish()).expect("a picture").text_fonts();
+    assert!(!fonts.is_empty() && fonts.iter().all(|font| font.face != "Symbol"), "{fonts:?}");
+}
+
+/// The top of a line is the ascent of the font above its letters' foot, and its bottom the
+/// descent below it.
+#[test]
+fn a_text_stands_on_the_line_that_its_font_gives_it() {
+    let mut fonts = FontCache::new();
+    let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/test-fonts/Carlito-Regular.ttf")).expect("a font");
+    fonts.insert("Carlito", bytes, 400, false).expect("a font");
+    let foot = |align: u32| {
+        let ops = drawn(|w| {
+            font_in(w, "Carlito", 0);
+            w.record(records::EMR_SETTEXTALIGN, &b_u32(align));
+            w.record(records::EMR_EXTTEXTOUTW, &ext_text_out_w_body(0, 50, "a"));
+        }, &fonts);
+        texts(&ops)[0].2
+    };
+    // 1950 and 550 of the font's 2048 units, its letters being 40 pixels high.
+    let expected = [100.0 + 40.0 * 1950.0 / 2048.0, 100.0, 100.0 - 40.0 * 550.0 / 2048.0];
+    assert_eq!([foot(0), foot(records::TA_BASELINE), foot(records::TA_BOTTOM)], expected);
+}
+
+/// Each clip narrows the one before, one on a region takes its place, and a restored state has
+/// its own again.
+#[test]
+fn what_is_drawn_into_is_part_of_the_state() {
+    let rect = |sides: [i32; 4]| sides.map(b_i32).concat();
+    let region = |bounds: [i32; 4]| [[48, 5, 32, 1, 1, 16].map(b_i32).concat(), rect(bounds), rect(bounds)].concat();
+    let ops = drawn(|w| {
+        let mut draw = |itype: u32, body: &[u8]| {
+            w.record(itype, body);
+            w.record(records::EMR_RECTANGLE, &rect([0, 0, 1, 1]));
+        };
+        draw(records::EMR_INTERSECTCLIPRECT, &rect([10, 10, 50, 50]));
+        draw(records::EMR_SAVEDC, &[]);
+        draw(records::EMR_INTERSECTCLIPRECT, &rect([20, 0, 90, 30]));
+        draw(records::EMR_EXTSELECTCLIPRGN, &region([60, 60, 80, 80]));
+        draw(records::EMR_INTERSECTCLIPRECT, &rect([0, 0, 10, 10]));
+        draw(records::EMR_EXTSELECTCLIPRGN, &[0, 5].map(b_i32).concat());
+        draw(records::EMR_RESTOREDC, &b_i32(-1));
+    }, &FontCache::new());
+    let (mut open, mut clips) = (0, Vec::new());
+    for op in &ops {
+        match op {
+            Op::Save => open += 1,
+            Op::Restore => open -= 1,
+            Op::Rect(x, y, w, h) => clips.push([*x, *y, *w, *h]),
+            Op::FillAlternate if open == 0 => clips.push([0.0; 4]),
+            _ => {}
+        }
+        assert!((0..=1).contains(&open));
+    }
+    let first = [20.0, 20.0, 80.0, 80.0];
+    assert_eq!(clips, [first, [40.0, 20.0, 60.0, 40.0], [120.0, 120.0, 40.0, 40.0], [120.0, 120.0, 0.0, 0.0], [0.0; 4], first]);
+    assert_eq!(open, 0);
+}
+
+#[test]
+fn a_shape_is_filled_the_way_the_state_says() {
+    let fill = |mode: Option<u32>| {
+        let ops = drawn(|w| {
+            if let Some(mode) = mode {
+                w.record(records::EMR_SETPOLYFILLMODE, &b_u32(mode));
+            }
+            w.record(records::EMR_RECTANGLE, &[1, 1, 9, 9].map(b_i32).concat());
+        }, &FontCache::new());
+        ops.into_iter().find(|op| matches!(op, Op::Fill | Op::FillAlternate))
+    };
+    assert_eq!([fill(None), fill(Some(1)), fill(Some(2))], [Some(Op::FillAlternate), Some(Op::FillAlternate), Some(Op::Fill)]);
+}
+
+#[test]
+fn a_part_of_an_ellipse_goes_against_the_clock() {
+    // From the top to the left of an ellipse twice as wide as high.
+    let body = [10, 10, 50, 30, 30, 0, 0, 20].map(b_i32).concat();
+    let part = |itype: u32| {
+        let ops = drawn(|w| w.record(itype, &body), &FontCache::new());
+        let Some(Op::Arc(of, from, to)) = ops.iter().find(|op| matches!(op, Op::Arc(..))) else { panic!("{ops:?}") };
+        assert_eq!(*of, [60.0, 40.0, 40.0, 20.0]);
+        assert_eq!([from.to_degrees(), to.to_degrees()], [-90.0, 180.0]);
+        [Op::MoveTo(60.0, 40.0), Op::ClosePath, Op::FillAlternate].map(|op| ops.contains(&op))
+    };
+    assert_eq!(part(records::EMR_ARC), [false, false, false]);
+    assert_eq!(part(records::EMR_CHORD), [false, true, true]);
+    assert_eq!(part(records::EMR_PIE), [true, true, true]);
+}
+
+#[test]
+fn a_rectangle_has_round_corners() {
+    let ops = drawn(|w| w.record(records::EMR_ROUNDRECT, &[10, 10, 50, 30, 8, 200].map(b_i32).concat()), &FontCache::new());
+    let corners: Vec<&Op> = ops.iter().filter(|op| matches!(op, Op::Ellipse(..))).collect();
+    // No corner is higher than half of the rectangle.
+    let corner = |x, y| Op::Ellipse(x, y, 8.0, 20.0);
+    assert_eq!(corners, [&corner(28.0, 40.0), &corner(92.0, 40.0), &corner(92.0, 40.0), &corner(28.0, 40.0)]);
+}
+
+#[test]
+fn a_point_is_one_unit_large() {
+    let ops = drawn(|w| w.record(records::EMR_SETPIXELV, &[b_i32(5), b_i32(6), b_u32(0x0000_FF00)].concat()), &FontCache::new());
+    assert_eq!(ops, [Op::FillStyle("#00ff00".into()), Op::FillRect(10.0, 12.0, 2.0, 2.0)]);
 }
 
 /// The browser takes the first of the names that it has.

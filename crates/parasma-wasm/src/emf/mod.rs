@@ -15,6 +15,7 @@ pub(crate) mod dib;
 pub(crate) mod reader;
 pub(crate) mod records;
 pub(crate) mod render;
+pub(crate) mod text;
 pub(crate) mod transform;
 
 #[cfg(test)]
@@ -31,7 +32,7 @@ use crate::engine::paint::Painter;
 use crate::engine::transform::Xywh;
 
 use reader::Cursor;
-use dc::{DcStack, GdiObject};
+use dc::DcStack;
 use records::{BlitHeader, EmrRecord, LogFont, RectL, ROP_AND, ROP_OR, ROP_XOR};
 use transform::MapState;
 
@@ -64,21 +65,24 @@ pub(crate) struct EmfPicture {
 
 impl EmfPicture {
     /// The fonts that it sets text in. It can make others, which programs do to select one back.
+    /// For characters of a symbol font it is those that draw them instead.
     pub(crate) fn text_fonts(&self) -> HashSet<LogFont> {
         let (mut dcs, mut fonts) = (DcStack::new(self.map), HashSet::new());
         for record in &self.records {
-            match record {
-                EmrRecord::CreateFont(ih, font) => dcs.create(*ih, GdiObject::Font(font.clone())),
-                EmrRecord::SelectObject(ih) => dcs.select(*ih),
-                EmrRecord::DeleteObject(ih) => dcs.delete(*ih),
-                EmrRecord::SaveDc => dcs.save(),
-                EmrRecord::RestoreDc(n) => {
-                    dcs.restore(*n);
+            dcs.follow(record);
+            let EmrRecord::ExtTextOut(text) = record else { continue };
+            let font = &dcs.dc.font;
+            let mut faces = Vec::new();
+            for (_, face) in text::characters(font, &text.text) {
+                if !faces.contains(&face) {
+                    faces.push(face);
                 }
-                EmrRecord::ExtTextOut(_) if !fonts.contains(&dcs.dc.font) => {
-                    fonts.insert(dcs.dc.font.clone());
-                }
-                _ => {}
+            }
+            for face in faces {
+                match face {
+                    Some(face) => fonts.insert(LogFont { face: face.to_owned(), ..font.clone() }),
+                    None => !fonts.contains(font) && fonts.insert(font.clone()),
+                };
             }
         }
         fonts
@@ -92,14 +96,15 @@ impl EmfPicture {
             .filter(|r| {
                 matches!(
                     r,
-                    EmrRecord::MoveToEx(_)
-                        | EmrRecord::LineTo(_)
+                    EmrRecord::LineTo(_)
                         | EmrRecord::Poly { .. }
                         | EmrRecord::PolyPoly { .. }
                         | EmrRecord::Bezier { .. }
                         | EmrRecord::Rectangle(_)
                         | EmrRecord::Ellipse(_)
-                        | EmrRecord::RoundRect(_)
+                        | EmrRecord::RoundRect(..)
+                        | EmrRecord::Arc { .. }
+                        | EmrRecord::Pixel(..)
                         | EmrRecord::ExtTextOut(_)
                         | EmrRecord::Blit(_)
                 )

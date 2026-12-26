@@ -876,6 +876,13 @@ are held stable regardless.
 - Documents and spreadsheets: an EMF picture with room around what is drawn in it, such as
   the icon of an embedded file, keeps that room and its proportions. What is drawn was
   stretched over the whole place, up to eight times as wide as it is.
+- Documents and spreadsheets: EMF pictures are drawn as their file says in more cases. A
+  line begins where the last one ended; many began in the upper left corner, which showed
+  as a fan of lines over a diagram. Greek letters and signs in the Symbol font and its kind
+  show as such, and turned text is turned. Text stands at its height, where it was a little
+  too high, and in a picture that is made narrower its letters are narrower too. A shape
+  with holes has them, arcs, pies and round corners are drawn, lines around shapes are
+  dashed, and nothing is drawn outside the area that the file sets for it.
 - Documents: text after a right tab stop at the right margin stays on its
   line, flush with the margin. Depending on the exact text widths, a rounding
   error could wrap it to a line of its own, as with the right-hand part of a
