@@ -1,37 +1,32 @@
-//! The text of a drawing (`a:CT_TextBody`, §21.1.2.1): what its paragraphs say, how
-//! they break into lines and how they are painted. Slides with their tables have it, and
-//! the shapes on sheets.
+//! The text of a drawing (`a:CT_TextBody`, §21.1.2.1): what its paragraphs say. Slides with
+//! their tables have it, and the shapes on sheets. [`super::text_lines`] breaks it into lines
+//! and paints it.
 //!
 //! The host brings what is its own: the styles that the text inherits, its box, and
 //! [`BodyRules`] for the rest.
 //!
-//! Deviations, declared: tabs, the space between lines and paragraphs (`a:lnSpc`,
-//! `a:spcBef`, `a:spcAft`) and between letters (`@spc`), capitals (`@cap`), raised and
-//! lowered text (`@baseline`), marked text (`a:highlight`), columns (`@numCol`), warped
-//! text (`a:prstTxWarp`), math (`a14:m`) and text from right to left are not read. A word
-//! that is wider than its box is not broken.
-
-// Slides alone paint a stack at once and select in it yet.
-#![cfg_attr(not(feature = "pml"), allow(dead_code))]
+//! Deviations, declared: marked text (`a:highlight`), columns (`@numCol`), warped text
+//! (`a:prstTxWarp`), letters with an outline or without a plain fill, math (`a14:m`) and how
+//! letters of several sizes stand on a line (`@fontAlgn`) are not read.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use wasm_bindgen::JsValue;
-
 use ooxml_dml::types::{
-    CTHyperlink, CTTextBodyProperties, CTTextListStyle, EGFillProperties, EGTextBullet, EGTextRun, STFontCollectionIndex, STSchemeColorVal, STTextAlignType,
-    ShapeStyle, SolidColorFill, TextCharacterProperties, TextFont, TextParagraph, TextParagraphProperties,
+    CTHyperlink, CTTextBodyProperties, CTTextListStyle, CTTextSpacing, EGFillProperties, EGTextBullet, EGTextBulletColor, EGTextBulletSize,
+    EGTextBulletTypeface, EGTextRun, STFontCollectionIndex, STSchemeColorVal, STTextAlignType, STTextAnchoringType, STTextCapsType, STTextVerticalType,
+    STTextWrappingType, ShapeStyle, SolidColorFill,
+    TextCharacterProperties, TextFont, TextParagraph, TextParagraphProperties,
 };
 
-use super::counter;
-use super::fonts::{self, css_font, font_metrics, FaceCache, FontCache, DEFAULT_FONT_FAMILY};
+use super::color::parse_dml_pct;
+use super::counter::{self, CounterStyle};
+use super::fonts::{self, font_slot_class, FontCache, FontSlot, DEFAULT_FONT_FAMILY};
 use super::geom::Insets;
-use super::paint::Painter;
-use super::raw_xml::scan_attr_str;
-use super::transform::Xywh;
-use super::units::{emu_to_px, pt_to_px};
+use super::raw_xml::{decode_char_refs, scan_attr_str};
+use super::symbol_font::{SymbolFace, SymbolFont};
+use super::units::{emu_to_px, length_px, pt_to_px};
 
 // ─── The theme ─────────────────────────────────────────────────────────────────
 
@@ -233,12 +228,12 @@ impl<'a> Styles<'a> {
         own.into_iter().chain(self.under.iter().filter_map(|p| p.def_r_pr.as_deref())).find_map(get)
     }
 
-    /// The names of the faces of a run for Latin, East Asian and complex scripts (`a:latin`,
+    /// The faces of `text` in a run for Latin, East Asian and complex scripts (`a:latin`,
     /// `a:ea` and `a:cs`, §21.1.2.3.7, .3 and .1), as the file has them. Where nothing names
     /// one it is that of the minor font of the theme. A theme that names none for a script
     /// (`<a:ea typeface=""/>`, as Office writes it where the Latin face has those letters)
     /// means its Latin one.
-    fn faces(&self, own: RunProps<'a>, theme: &BodyTheme) -> [String; 3] {
+    fn faces(&self, own: RunProps<'a>, text: &str, theme: &BodyTheme) -> Faces {
         let named = |face: Option<&'a str>| face.map(|name| theme.fonts.resolve_ref(name));
         let latin = named(self.r(own, |r| Some(r.latin.as_deref()?.typeface.as_str()))).flatten();
         let latin = latin.or_else(|| theme.fonts.resolve_ref("+mn-lt")).unwrap_or_else(|| DEFAULT_FONT_FAMILY.to_string());
@@ -250,15 +245,43 @@ impl<'a> Styles<'a> {
         };
         let ea = other(self.r(own, |r| Some(r.ea.as_deref()?.typeface.as_str())), &theme.fonts.minor_ea, fonts::DEFAULT_EAST_ASIA_FAMILY);
         let cs = other(self.r(own, |r| Some(r.cs.as_deref()?.typeface.as_str())), &theme.fonts.minor_cs, fonts::DEFAULT_COMPLEX_FAMILY);
-        [latin, ea, cs]
+        // A sign that was put in from a symbol font (`a:sym`, §21.1.2.3.10) has its code there:
+        // one from U+F020 on, or, as PowerPoint writes an arrow that it makes of `-->`, the
+        // letter of Latin-1 with that number. Guessed: the latter only if the run is nothing
+        // else, as text after such a sign keeps its `a:sym`.
+        let sym = self.r(own, |r| Some(r.sym.as_deref()?.typeface.as_str())).and_then(SymbolFont::from_family);
+        let is_sign = !text.trim().is_empty() && text.trim().chars().all(|c| ('\u{80}'..='\u{ff}').contains(&c));
+        let all = SymbolFont::from_family(&latin);
+        Faces { names: [latin, ea, cs], signs: Signs { all: all.or(sym.filter(|_| is_sign)), private: sym.or(all) } }
+    }
+}
+
+/// The faces of a run: their names for Latin, East Asian and complex scripts, and its symbol
+/// fonts.
+struct Faces {
+    names: [String; 3],
+    signs: Signs,
+}
+
+/// The symbol fonts of a run: that of all its letters, and that of those from U+F020 on, which
+/// no other font has.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Signs {
+    all: Option<SymbolFont>,
+    private: Option<SymbolFont>,
+}
+
+impl Signs {
+    /// The sign that `c` is, and the face that has it. [`super::symbol_font`] has the tables.
+    fn map(self, c: char) -> Option<(char, SymbolFace)> {
+        let font = if ('\u{f020}'..='\u{f0ff}').contains(&c) { self.private } else { self.all };
+        font?.map(c)
     }
 }
 
 // ─── The box ───────────────────────────────────────────────────────────────────
 
-/// Vertical anchoring of a shape's text block within its box (`bodyPr@anchor`,
-/// §21.1.2.1.1). Absent → top (the DrawingML default); `ctr` → centred; `b` →
-/// bottom. `just`/`dist` collapse to top (no vertical justification).
+/// Where a text is held in its box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VAnchor {
     Top,
@@ -266,49 +289,56 @@ pub(crate) enum VAnchor {
     Bottom,
 }
 
-/// Text wrapping of a shape's text body (`bodyPr@wrap`, §21.1.2.1.1). `square`
-/// (the default when absent) wraps text to the text box (the shape box inset by
-/// the bodyPr insets); `none` lays each paragraph on a single line that may
-/// overflow the box (no wrapping). Table cells always wrap (their
-/// text box is the cell inset by the tcPr margins).
+/// Whether the lines of a text end at the side of its box, or only where its paragraphs do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WrapMode {
     Square,
     None,
 }
 
-/// A shape's vertical text anchor (`txBody/bodyPr@anchor`, §21.1.2.1.1):
-/// absent/`t`/`just`/`dist` → top, `ctr` → centre, `b` → bottom.
-pub(crate) fn text_anchor(body: Option<&CTTextBodyProperties>) -> VAnchor {
-    use ooxml_dml::types::STTextAnchoringType;
-    match body.and_then(|body| body.anchor) {
+/// Where a text is held in its box: in a shape by `bodyPr@anchor` (§21.1.2.1.1), in a cell by
+/// `tcPr@anchor` (§21.1.3.17). `just` and `dist`, which spread its lines, are the top.
+pub(crate) fn text_anchor(own: Option<STTextAnchoringType>) -> VAnchor {
+    match own {
         Some(STTextAnchoringType::Ctr) => VAnchor::Center,
         Some(STTextAnchoringType::B) => VAnchor::Bottom,
         _ => VAnchor::Top,
     }
 }
 
-/// A shape's text wrapping (`txBody/bodyPr@wrap`, §21.1.2.1.1). Absent → `square`
-/// (the DrawingML default — text wraps to the text box); `none` → no wrap.
-pub(crate) fn text_wrap(body: Option<&CTTextBodyProperties>) -> WrapMode {
-    use ooxml_dml::types::STTextWrappingType;
-    match body.and_then(|body| body.wrap) {
-        Some(STTextWrappingType::None) => WrapMode::None,
-        _ => WrapMode::Square,
-    }
+/// Whether a text wraps at the side of its box (`bodyPr@wrap`, §21.1.2.1.1): it does if
+/// nothing says it.
+pub(crate) fn text_wrap(body: &CTTextBodyProperties) -> WrapMode {
+    if body.wrap == Some(STTextWrappingType::None) { WrapMode::None } else { WrapMode::Square }
 }
 
-/// The insets of a shape's text (`txBody/bodyPr@lIns/tIns/rIns/bIns`, §21.1.2.1.1); one
+/// The insets of a shape's text (`bodyPr@lIns/tIns/rIns/bIns`, §21.1.2.1.1); one
 /// that is absent or no number is its default.
-pub(crate) fn text_insets(body: Option<&CTTextBodyProperties>) -> Insets {
+pub(crate) fn text_insets(body: &CTTextBodyProperties) -> Insets {
     let default = Insets::text_default();
-    let Some(body) = body else { return default };
-    let px = |own: &Option<String>, default| own.as_deref().and_then(|own| own.trim().parse().ok()).map_or(default, emu_to_px);
+    let px = |own: &Option<String>, default| own.as_deref().and_then(coordinate_px).unwrap_or(default);
     Insets {
         left: px(&body.l_ins, default.left),
         top: px(&body.t_ins, default.top),
         right: px(&body.r_ins, default.right),
         bottom: px(&body.b_ins, default.bottom),
+    }
+}
+
+/// By how much a text turns in its box, in 60,000ths of a degree, and which inset of the box is
+/// on each side of it then.
+pub(crate) type Quarter = (i64, fn(Insets) -> Insets);
+
+/// How a text that does not run across its box stands in it (`bodyPr@vert`, §20.1.10.83).
+/// `None` for one that runs across.
+///
+/// Declared: East Asian, Mongolian and stacked vertical text, whose letters stand upright, is
+/// as `vert`.
+pub(crate) fn text_quarter(body: &CTTextBodyProperties) -> Option<Quarter> {
+    match body.vert? {
+        STTextVerticalType::Horz => None,
+        STTextVerticalType::Vert270 => Some((16_200_000, |i| Insets { left: i.bottom, top: i.left, right: i.top, bottom: i.right })),
+        _ => Some((5_400_000, |i| Insets { left: i.top, top: i.right, right: i.bottom, bottom: i.left })),
     }
 }
 
@@ -325,46 +355,109 @@ pub(crate) enum ParaAlign {
     Justify,
 }
 
-/// One paragraph — a sequence of styled runs, wrapped to the
-/// text box per the shape's `bodyPr@wrap` ([`WrapMode`]; auto-fit is not
-/// applied). It carries horizontal alignment
-/// (`pPr@algn`), an optional bullet, and the first-line / continuation
-/// indents.
+/// A height that a paragraph has for its lines or beside them (`a:CT_TextSpacing`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Height {
+    /// A share of how high the line is.
+    Share(f64),
+    Px(f64),
+}
+
+impl Height {
+    /// It in px, `line` being how high the line is.
+    pub(crate) fn of(self, line: f64) -> f64 {
+        match self {
+            Height::Share(share) => share * line,
+            Height::Px(px) => px,
+        }
+    }
+
+    /// `None` for one without a number. A share is of a line that is not changed itself, which
+    /// is guessed for the spaces: the standard has "the size of the largest text on each line"
+    /// (§21.1.2.2.11).
+    fn read(own: &CTTextSpacing) -> Option<Height> {
+        let points = own.spc_pts.as_ref().map(|points| Height::Px(pt_to_px(f64::from(points.value.clamp(0, 158_400)) / 100.0)));
+        points.or_else(|| Some(Height::Share(parse_dml_pct(&own.spc_pct.as_ref()?.value)?.clamp(0.0, 132.0))))
+    }
+}
+
+/// One paragraph: its runs, and how its lines are set.
 #[derive(Debug, Clone)]
 pub(crate) struct BodyParagraph {
     pub runs: Vec<BodyRun>,
-    /// Horizontal alignment within the shape box (§21.1.2.2.1). Defaults to
-    /// `Left` when `pPr@algn` is absent.
     pub align: ParaAlign,
-    /// Bullet text to draw at the first line's start: a `buChar` glyph
-    /// (§21.1.2.4.3) or a FORMATTED `buAutoNum` ordinal (§21.1.2.4.1, e.g.
-    /// "1." / "a)"), resolved through the pPr → lstStyle → txStyles chain
-    /// (inheritance chain). `None` = no bullet.
-    pub bullet: Option<String>,
-    /// First-line left offset in px from the text-box edge — `marL + indent`
-    /// (§21.1.2.2.7 pPr@marL/@indent, the hanging-bullet line), floored at 0.
-    /// 0.0 when the chain provides no indent.
+    pub bullet: Option<Box<Bullet>>,
+    /// How far from the left of the box its first line begins (`pPr@marL` and `@indent`
+    /// together, §21.1.2.2.7), and the others (`@marL`), px. A bullet stands at the nearer of
+    /// the two, and the first letter after it at the further one.
     pub indent_first_px: f64,
-    /// Wrapped-continuation-line left offset in px — `marL` (the text edge).
     pub indent_rest_px: f64,
+    /// How high its lines are (`a:lnSpc`, §21.1.2.2.5).
+    pub line: Height,
+    /// What is above and below it (`a:spcBef` and `a:spcAft`, §21.1.2.2.10 and .9).
+    pub before: Height,
+    pub after: Height,
+    /// Its tab stops, px from the left of the box, and how far apart those after them are.
+    pub tabs: Vec<f64>,
+    pub tab_every: f64,
 }
 
-/// One styled text run.
+impl BodyParagraph {
+    /// Its letters as they were typed: a place in it is a byte of this text. Its bullet is no
+    /// part of it.
+    pub(crate) fn text(&self) -> String {
+        self.runs.iter().map(|run| run.text.as_str()).collect()
+    }
+}
+
+/// The bullet or the number of a paragraph (§21.1.2.4).
 #[derive(Debug, Clone)]
+pub(crate) struct Bullet {
+    /// It as a text, in a face, a size and a colour of its own.
+    pub run: BodyRun,
+    /// The level of its list, from 0.
+    pub level: usize,
+    /// Which one it is in a numbered list, and how that counts, by the names of
+    /// `ST_NumberFormat` (§17.18.59).
+    pub number: Option<(i32, &'static str)>,
+}
+
+/// Which letters of a run show as capitals (`rPr@cap`, §21.1.2.3.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Capitals {
+    #[default]
+    None,
+    All,
+    /// All, the small letters as small capitals.
+    Small,
+}
+
+/// How large a small capital is by the size of its run, and a raised or lowered letter. Both
+/// guessed: the standard has no number for them.
+const SMALL_CAPITAL: f64 = 0.8;
+const RAISED: f64 = 2.0 / 3.0;
+
+/// Letters that look the same.
+#[derive(Debug, Clone, Default)]
 pub(crate) struct BodyRun {
+    /// They as they were typed.
     pub text: String,
+    /// The size of its letters, points, and the one that counts for the height of its line,
+    /// which a raised letter does not lower.
     pub font_pt: f64,
+    pub line_pt: f64,
     pub bold: bool,
     pub italic: bool,
-    /// Resolved (substitute-aware) font family for canvas + shaping (the
-    /// latin/ascii slot, §21.1.2.3.24 / §17.3.2.26).
+    /// Its faces for Latin, East Asian and complex scripts, or those that stand in for them.
     pub family: String,
-    /// Resolved East Asian font-slot family (`rPr/ea` → theme `+m?-ea` →
-    /// theme-delegated latin → engine CJK default, §17.3.2.26). CJK
-    /// segments measure AND paint with this face so measured == painted.
     pub family_east_asia: String,
-    /// Resolved Complex Script font-slot family (`rPr/cs` chain, §17.3.2.26).
     pub family_complex: String,
+    pub signs: Signs,
+    pub capitals: Capitals,
+    /// How much is between its letters (`rPr@spc`), px.
+    pub spacing: f64,
+    /// How far they stand above the line (`rPr@baseline`), px.
+    pub rise: f64,
     pub color: String,
     /// How many lines are under it and through it (`rPr@u`, `@strike`), up to two each.
     pub lines_under: u8,
@@ -373,8 +466,54 @@ pub(crate) struct BodyRun {
     pub link: Option<Rc<str>>,
 }
 
-/// The text of a line break (`a:br`, §21.1.2.2.1). It is a letter that XML cannot have.
-const BREAK: &str = "\u{b}";
+impl BodyRun {
+    /// The face and the size, points, in which `c` is drawn.
+    pub(crate) fn look(&self, c: char) -> (&str, f64) {
+        if let Some((_, face)) = self.signs.map(c) {
+            return (face.family().unwrap_or(&self.family), self.font_pt);
+        }
+        let is_small = self.capitals == Capitals::Small && c.is_lowercase();
+        (self.family_of(slot_of(c)), if is_small { self.font_pt * SMALL_CAPITAL } else { self.font_pt })
+    }
+
+    pub(crate) fn family_of(&self, slot: FontSlot) -> &str {
+        match slot {
+            FontSlot::EastAsia => &self.family_east_asia,
+            FontSlot::ComplexScript => &self.family_complex,
+            FontSlot::Ascii | FontSlot::HighAnsi => &self.family,
+        }
+    }
+
+    /// Add to `shown` what is drawn for `c`.
+    pub(crate) fn show(&self, c: char, shown: &mut String) {
+        match self.signs.map(c) {
+            Some((sign, _)) => shown.push(sign),
+            None if c.is_control() => shown.push(' '),
+            None if self.capitals != Capitals::None => shown.extend(c.to_uppercase()),
+            None => shown.push(c),
+        }
+    }
+
+    /// All of it as it is drawn.
+    pub(crate) fn shown(&self) -> String {
+        let mut shown = String::new();
+        self.text.chars().for_each(|c| self.show(c, &mut shown));
+        shown
+    }
+}
+
+/// Which of the faces of a run has `c`. A run of a drawing does not say that it is one of a
+/// complex script, so its letters do.
+pub(crate) fn slot_of(c: char) -> FontSlot {
+    match font_slot_class(c) {
+        FontSlot::HighAnsi => FontSlot::Ascii,
+        slot => slot,
+    }
+}
+
+/// What a line break (`a:br`, §21.1.2.2.1) has for a letter. It is one that XML cannot have.
+pub(crate) const BREAK: char = '\u{b}';
+const BREAK_TEXT: &str = "\u{b}";
 
 /// The properties of a run (`a:rPr`, §21.1.2.3.9), `None` if it has none.
 type RunProps<'a> = Option<&'a TextCharacterProperties>;
@@ -386,29 +525,35 @@ pub(crate) struct BodyRules<'a> {
     pub default_pt: f64,
     /// What a cell gets from the style of its table.
     pub cell: Option<&'a CellTextDefaults>,
-    /// Whether blank paragraphs have their height, and line breaks, fields (`a:fld`) and
-    /// lines under and through the text are there. Declared: slides and their tables
-    /// lose them.
-    pub whole: bool,
-    /// Whether links have the colour that the theme has for them.
+    /// Whether links have the colour that the theme has for them, and a line under them.
     pub shows_links: bool,
+    /// How much smaller its letters are than the file has them, to fit in their box
+    /// (`a:normAutofit@fontScale`, §21.1.2.1.3), and what that takes off the share of each line
+    /// (`@lnSpcReduction`).
+    pub scale: Option<f64>,
+    pub tighter: f64,
+    /// What a field with the number of the slide shows.
+    pub number: Option<&'a str>,
 }
 
 impl BodyRules<'_> {
-    /// The runs of `p` that have letters. In a `whole` text a line break is one, as
-    /// [`BREAK`], a field is one with the text that it had when the file was saved, and
-    /// the line that nothing stands on has an empty one, for its height.
-    pub(crate) fn runs<'p>(&self, p: &'p TextParagraph) -> Vec<(RunProps<'p>, &'p str)> {
+    /// The runs of `p` that have letters. A line break is one, as [`BREAK`], a field is one
+    /// with the text that it had when the file was saved, and the line that nothing stands on
+    /// has an empty one, for its height (`a:endParaRPr`, §21.1.2.2.3).
+    ///
+    /// Of the fields (`a:fld`, §21.1.2.2.4) the number of the slide is counted anew. Declared:
+    /// a date is that of when the file was saved, and not of today.
+    pub(crate) fn runs<'p>(&'p self, p: &'p TextParagraph) -> Vec<(RunProps<'p>, &'p str)> {
+        let field = |kind: Option<&str>, saved: Option<&'p str>| if kind == Some("slidenum") { self.number.or(saved) } else { saved };
         let mut runs: Vec<_> = (p.text_run.iter())
             .filter_map(|run| match run {
                 EGTextRun::R(run) => Some((run.r_pr.as_deref(), run.t.as_str())),
-                EGTextRun::Br(br) if self.whole => Some((br.r_pr.as_deref(), BREAK)),
-                EGTextRun::Fld(field) if self.whole => Some((field.r_pr.as_deref(), field.t.as_deref()?)),
-                _ => None,
+                EGTextRun::Br(br) => Some((br.r_pr.as_deref(), BREAK_TEXT)),
+                EGTextRun::Fld(own) => Some((own.r_pr.as_deref(), field(own.r#type.as_deref(), own.t.as_deref())?)),
             })
             .filter(|(_, text)| !text.is_empty())
             .collect();
-        if self.whole && runs.last().is_none_or(|&(_, text)| text == BREAK) {
+        if runs.last().is_none_or(|&(_, text)| text == BREAK_TEXT) {
             let before = runs.last().and_then(|&(props, _)| props);
             runs.push((p.end_para_r_pr.as_deref().or(before), ""));
         }
@@ -434,21 +579,30 @@ fn lines_of<'a>(styles: &Styles<'a>, props: RunProps<'a>) -> (u8, u8) {
     (under, through)
 }
 
-/// The faces that the letters of a text ask for, by the names that the file has: those
-/// that [`build_paragraphs_from_inner`] sets it in. The ones for East Asian and complex
-/// scripts are among them only where it has such letters.
+/// The faces that the letters of a text ask for, by the names that the file has: those that
+/// [`read_paragraphs`] sets it in. The ones for East Asian and complex scripts are among them
+/// only where it has such letters, and in the place of a symbol font the faces that have its
+/// signs.
 pub(crate) fn faces_of(paragraphs: &[TextParagraph], rules: &BodyRules, chain: &TextStyleChain, theme: &BodyTheme, mut add: impl FnMut(String)) {
+    let mut add_all = |Faces { names: [latin, ea, cs], signs }: Faces, text: &str| {
+        text.chars().filter_map(|c| signs.map(c)?.1.family()).for_each(|face| add(face.to_string()));
+        if signs.all.is_none() {
+            add(latin);
+        }
+        if fonts::text_has_east_asia(text) {
+            add(ea);
+        }
+        if fonts::text_has_complex(text) {
+            add(cs);
+        }
+    };
     for p in paragraphs {
         let styles = Styles::of(p, chain);
         for (props, text) in rules.runs(p) {
-            let [latin, ea, cs] = styles.faces(props, theme);
-            add(latin);
-            if fonts::text_has_east_asia(text) {
-                add(ea);
-            }
-            if fonts::text_has_complex(text) {
-                add(cs);
-            }
+            add_all(styles.faces(props, text, theme), text);
+        }
+        if let (Some(faces), Some(EGTextBullet::BuChar(bullet))) = (styles.bullet_faces(theme), styles.p(|p| p.text_bullet.as_deref())) {
+            add_all(faces, &decode_char_refs(&bullet.char));
         }
     }
 }
@@ -495,65 +649,108 @@ fn takes_link_color(click: &CTHyperlink) -> bool {
     !click.ext_lst.iter().flat_map(|list| &list.extents).any(|own| own.uri.eq_ignore_ascii_case(KEEPS_COLOR))
 }
 
+/// The most tab stops that a paragraph has. Declared: those after them are left out.
+/// PowerPoint has room for as many.
+const MAX_TABS: usize = 32;
+
+/// How far apart the tab stops are where nothing says it, px: an inch, as PowerPoint writes it
+/// in each file. The standard names none.
+const TAB_EVERY: f64 = 96.0;
+
+/// A number of points (`ST_TextPoint`, §20.1.10.74), px: hundredths of one, or a length with its
+/// unit.
+fn points_px(own: &str) -> Option<f64> {
+    match own.trim().parse::<f64>() {
+        Ok(hundredths) => Some(pt_to_px(hundredths / 100.0)).filter(|px| px.is_finite()),
+        Err(_) => length_px(own),
+    }
+}
+
+/// A coordinate (`ST_Coordinate32`, §20.1.10.17), px: EMU, or a length with its unit.
+fn coordinate_px(own: &str) -> Option<f64> {
+    own.trim().parse().map(emu_to_px).ok().or_else(|| length_px(own))
+}
+
 /// Reads the paragraphs of a text, by the `rules` of its host and the list styles in `chain`.
-pub(crate) fn build_paragraphs_from_inner(
-    paragraphs: &[TextParagraph],
-    rules: &BodyRules,
-    chain: &TextStyleChain,
-    theme: &BodyTheme,
-    font_cache: &FontCache,
-) -> Vec<BodyParagraph> {
-    // The numbers of the lists by their level (§21.1.2.4.1): they begin anew in each text.
-    let mut numbers: HashMap<usize, i32> = HashMap::new();
+/// There are none in one without a letter.
+pub(crate) fn read_paragraphs(paragraphs: &[TextParagraph], rules: &BodyRules, chain: &TextStyleChain, theme: &BodyTheme, fonts: &FontCache) -> Vec<BodyParagraph> {
+    let mut numbers = Numbers::default();
+    let mut is_blank = true;
     let read = |p: &TextParagraph| {
         let styles = Styles::of(p, chain);
-        let runs: Vec<BodyRun> = rules.runs(p).into_iter().map(|(props, text)| read_run(&styles, props, text, rules, theme, font_cache)).collect();
-        if runs.is_empty() {
-            return None;
-        }
-        let level = outline_level(p);
-        // A list that is left begins anew when one comes back to it.
-        numbers.retain(|&other, _| other <= level);
+        let own = rules.runs(p);
+        let runs: Vec<BodyRun> = own.iter().map(|&(props, text)| read_run(&styles, props, text, rules, theme, fonts)).collect();
         // A blank paragraph has no bullet, and a number does not count it.
-        let is_blank = runs.iter().all(|run| run.text.is_empty());
-        let bullet = if is_blank { None } else { bullet_of(&styles, level, &mut numbers) };
+        let has_letters = runs.iter().any(|run| !run.text.is_empty() && run.text != BREAK_TEXT);
+        is_blank &= !has_letters;
+        let bullet = has_letters.then(|| read_bullet(&styles, outline_level(p), own[0].0, &mut numbers, rules, theme, fonts)).flatten();
         // `marL` is where the text stands, and `marL` and `indent` together where its first
-        // line begins, with the bullet (§21.1.2.2.7).
+        // line begins (§21.1.2.2.7).
         let margin = i64::from(styles.p(|p| p.mar_l).unwrap_or(0));
         let indent = i64::from(styles.p(|p| p.indent).unwrap_or(0));
-        Some(BodyParagraph {
-            runs,
+        let line = styles.p(|p| Height::read(p.ln_spc.as_deref()?)).unwrap_or(Height::Share(1.0));
+        let stops = styles.p(|p| p.tab_lst.as_deref()).into_iter().flat_map(|list| &list.tab);
+        BodyParagraph {
             align: paragraph_align(styles.p(|p| p.algn)),
-            bullet,
+            bullet: bullet.map(Box::new),
             indent_first_px: emu_to_px(margin + indent).max(0.0),
             indent_rest_px: emu_to_px(margin).max(0.0),
-        })
+            line: match line {
+                Height::Share(share) => Height::Share((share - rules.tighter).max(0.0)),
+                exact => exact,
+            },
+            before: styles.p(|p| Height::read(p.spc_bef.as_deref()?)).unwrap_or(Height::Px(0.0)),
+            after: styles.p(|p| Height::read(p.spc_aft.as_deref()?)).unwrap_or(Height::Px(0.0)),
+            tabs: stops.take(MAX_TABS).filter_map(|tab| coordinate_px(tab.pos.as_deref()?)).collect(),
+            tab_every: styles.p(|p| coordinate_px(p.def_tab_sz.as_deref()?)).filter(|every| *every >= 1.0).unwrap_or(TAB_EVERY),
+            runs,
+        }
     };
-    paragraphs.iter().filter_map(read).collect()
+    let read = paragraphs.iter().map(read).collect();
+    if is_blank { Vec::new() } else { read }
+}
+
+/// The size of letters that have `own` points in the file. As measured in PowerPoint, a shrunk
+/// one has whole points.
+fn scaled(own: f64, rules: &BodyRules) -> f64 {
+    rules.scale.map_or(own, |scale| (own * scale).round().max(1.0))
 }
 
 /// `text` of a run with the properties `props` as it looks. What the style of a table says of
 /// a cell goes over the list styles, and what the run says itself over both.
 fn read_run<'a>(styles: &Styles<'a>, props: RunProps<'a>, text: &str, rules: &BodyRules, theme: &BodyTheme, fonts: &FontCache) -> BodyRun {
-    let [family, family_east_asia, family_complex] = styles.faces(props, theme).map(|name| fonts::resolve_font_with_fallbacks(&name, fonts));
+    let Faces { names, signs } = styles.faces(props, text, theme);
+    let [family, family_east_asia, family_complex] = names.map(|name| fonts::resolve_font_with_fallbacks(&name, fonts));
     let click = props.and_then(|props| props.hlink_click.as_deref());
+    let link_look = click.filter(|_| rules.shows_links);
     let named = |name| resolve_scheme_color(&name, theme);
-    let color = (click.filter(|click| rules.shows_links && takes_link_color(click)).and_then(|_| named(STSchemeColorVal::Hlink)))
+    let color = (link_look.filter(|click| takes_link_color(click)).and_then(|_| named(STSchemeColorVal::Hlink)))
         .or_else(|| solid_fill_hex(props?.fill_properties.as_deref(), theme))
         .or_else(|| rules.cell?.color.clone())
         .or_else(|| styles.r(None, |r| solid_fill_hex(r.fill_properties.as_deref(), theme)))
         .or_else(|| named(STSchemeColorVal::Tx1));
-    let (lines_under, lines_through) = if rules.whole { lines_of(styles, props) } else { (0, 0) };
+    let (lines_under, lines_through) = lines_of(styles, props);
+    let line_pt = scaled(styles.r(props, |r| r.sz).map_or(rules.default_pt, |sz| f64::from(sz) / 100.0), rules);
+    let raised = styles.r(props, |r| parse_dml_pct(r.baseline.as_deref()?)).unwrap_or(0.0).clamp(-10.0, 10.0);
     BodyRun {
         text: text.to_string(),
-        font_pt: styles.r(props, |r| r.sz).map_or(rules.default_pt, |sz| f64::from(sz) / 100.0),
+        font_pt: if raised == 0.0 { line_pt } else { line_pt * RAISED },
+        line_pt,
         bold: (props.and_then(|r| r.b)).or_else(|| Some(rules.cell?.bold)).or_else(|| styles.r(None, |r| r.b)).unwrap_or(false),
         italic: styles.r(props, |r| r.i).unwrap_or(false),
         family,
         family_east_asia,
         family_complex,
+        signs,
+        capitals: match styles.r(props, |r| r.cap) {
+            Some(STTextCapsType::All) => Capitals::All,
+            Some(STTextCapsType::Small) => Capitals::Small,
+            Some(STTextCapsType::None) | None => Capitals::None,
+        },
+        spacing: styles.r(props, |r| points_px(r.spc.as_deref()?)).unwrap_or(0.0).clamp(-5_333.0, 5_333.0),
+        rise: raised * pt_to_px(line_pt),
         color: color.unwrap_or_else(|| "#000000".to_string()),
-        lines_under,
+        lines_under: if link_look.is_some() { lines_under.max(1) } else { lines_under },
         lines_through,
         link: click.and_then(|click| Some(click.id.as_deref()?.into())),
     }
@@ -570,791 +767,131 @@ fn paragraph_align(own: Option<STTextAlignType>) -> ParaAlign {
     }
 }
 
+impl<'a> Styles<'a> {
+    /// The faces that a bullet has of its own (`a:buFont`, §21.1.2.4.6), `None` if it has those
+    /// of the text.
+    fn bullet_faces(&self, theme: &BodyTheme) -> Option<Faces> {
+        let EGTextBulletTypeface::BuFont(font) = self.p(|p| p.text_bullet_typeface.as_deref())? else { return None };
+        let name = theme.fonts.resolve_ref(&font.typeface)?;
+        let signs = SymbolFont::from_family(&name);
+        Some(Faces { names: [name.clone(), name.clone(), name], signs: Signs { all: signs, private: signs } })
+    }
+}
+
+/// Counts the numbers of the lists of a text: for each level how its list counts (its kind and
+/// `@startAt`) and the last number of it.
+#[derive(Default)]
+struct Numbers(Vec<Option<((String, i32), i32)>>);
+
+impl Numbers {
+    /// The number of the next paragraph, which has `level`, or `None` for one in no numbered
+    /// list.
+    ///
+    /// Guessed: a list goes on as long as the paragraphs of its level count in the same way.
+    /// Another one of its level ends it, and so does any above it, but none of those under it.
+    fn next(&mut self, level: usize, list: Option<(String, i32)>) -> Option<i32> {
+        self.0.resize(level + 1, None);
+        let own = &mut self.0[level];
+        *own = list.map(|list| match own.take() {
+            Some((before, last)) if before == list => (before, last.saturating_add(1)),
+            _ => (list.clone(), list.1),
+        });
+        own.as_ref().map(|own| own.1)
+    }
+}
+
 /// The bullet or the number of a paragraph of `level` (§21.1.2.4), `None` where nothing names
-/// one. `numbers` has the next number of the list of each level. Declared: a picture
+/// one. It looks like the run after it, whose properties `first` are, but for what it has of its
+/// own: a face, a colour (`a:buClr`, §21.1.2.4.4) and a size (`a:buSzPct` and `a:buSzPts`,
+/// §21.1.2.4.9 and .10). Guessed: it does not take the colour of a link. Declared: a picture
 /// (`a:buBlip`, §21.1.2.4.2) is a round bullet.
-fn bullet_of(styles: &Styles, level: usize, numbers: &mut HashMap<usize, i32>) -> Option<String> {
-    match styles.p(|p| p.text_bullet.as_deref())? {
-        EGTextBullet::BuNone(_) => None,
+fn read_bullet<'a>(styles: &Styles<'a>, level: usize, first: RunProps<'a>, numbers: &mut Numbers, rules: &BodyRules, theme: &BodyTheme, fonts: &FontCache) -> Option<Bullet> {
+    let own = styles.p(|p| p.text_bullet.as_deref());
+    let list = match own {
+        Some(EGTextBullet::BuAutoNum(list)) => Some((list.r#type.to_string(), list.start_at.unwrap_or(1))),
+        _ => None,
+    };
+    let number = numbers.next(level, list.clone());
+    let (text, number) = match own? {
+        EGTextBullet::BuNone(_) => return None,
         // The parser keeps the character references of an attribute.
-        EGTextBullet::BuChar(bullet) => Some(super::raw_xml::decode_char_refs(&bullet.char)),
-        EGTextBullet::BuAutoNum(list) => {
-            let number = numbers.entry(level).or_insert(list.start_at.unwrap_or(1));
-            let shown = format_autonum(&list.r#type.to_string(), *number);
-            *number = number.saturating_add(1);
-            Some(shown)
+        EGTextBullet::BuChar(bullet) => (decode_char_refs(&bullet.char), None),
+        EGTextBullet::BuAutoNum(_) => {
+            let number = number?;
+            let (text, counts) = format_autonum(&list?.0, number);
+            (text, Some((number, counts)))
         }
-        EGTextBullet::BuBlip(_) => Some("\u{2022}".to_string()),
-    }
-}
-
-/// Format an auto-numbered bullet (§21.1.2.4.1) for 1-based ordinal `n` under
-/// `scheme`. The BASIC schemes render faithfully (arabic/alpha/roman ×
-/// period/parenR/parenBoth/plain); every exotic scheme (CJK/thai/hindi/
-/// hebrew/circle…) falls back to `arabicPeriod` — a documented floor.
-fn format_autonum(scheme: &str, n: i32) -> String {
-    // The BASIC §21.1.2.4.1 set: arabic/alpha/roman × Period/ParenR/ParenBoth
-    // (+ arabicPlain). Everything else (CJK/thai/hindi/hebrew/circle…) falls
-    // back to `arabicPeriod` — a documented floor.
-    let known = matches!(
-        scheme,
-        "arabicPeriod"
-            | "arabicParenR"
-            | "arabicParenBoth"
-            | "arabicPlain"
-            | "alphaLcPeriod"
-            | "alphaUcPeriod"
-            | "alphaLcParenR"
-            | "alphaUcParenR"
-            | "alphaLcParenBoth"
-            | "alphaUcParenBoth"
-            | "romanLcPeriod"
-            | "romanUcPeriod"
-            | "romanLcParenR"
-            | "romanUcParenR"
-            | "romanLcParenBoth"
-            | "romanUcParenBoth"
-    );
-    let scheme = if known { scheme } else { "arabicPeriod" };
-    let n = n.max(1);
-    let body = match scheme {
-        // Letters repeat past 26 (§21.1.2.4.1: 27 is aa, 28 bb).
-        s if s.starts_with("alphaLc") => counter::format(n.into(), counter::CounterStyle::LowerLetter),
-        s if s.starts_with("alphaUc") => counter::format(n.into(), counter::CounterStyle::UpperLetter),
-        s if s.starts_with("romanLc") => counter::format(n.into(), counter::CounterStyle::LowerRoman),
-        s if s.starts_with("romanUc") => counter::format(n.into(), counter::CounterStyle::UpperRoman),
-        _ => n.to_string(),
+        EGTextBullet::BuBlip(_) => ("\u{2022}".to_string(), None),
     };
-    // Suffix family: Period → "n.", ParenR → "n)", ParenBoth → "(n)",
-    // Plain → bare.
-    if scheme.ends_with("ParenBoth") {
-        format!("({body})")
-    } else if scheme.ends_with("ParenR") {
-        format!("{body})")
-    } else if scheme.ends_with("Plain") {
-        body
-    } else {
-        format!("{body}.")
+    if text.is_empty() {
+        return None;
     }
+    let like = read_run(styles, first, &text, &BodyRules { shows_links: false, ..*rules }, theme, fonts);
+    let mut run = BodyRun { font_pt: like.line_pt, capitals: Capitals::None, spacing: 0.0, rise: 0.0, lines_under: 0, lines_through: 0, link: None, ..like };
+    if let Some(Faces { names, signs }) = styles.bullet_faces(theme) {
+        [run.family, run.family_east_asia, run.family_complex] = names.map(|name| fonts::resolve_font_with_fallbacks(&name, fonts));
+        run.signs = signs;
+    }
+    match styles.p(|p| p.text_bullet_size.as_deref()) {
+        Some(EGTextBulletSize::BuSzPct(size)) => run.font_pt *= parse_dml_pct(&size.value).unwrap_or(1.0).clamp(0.25, 4.0),
+        // Guessed: it shrinks as the text does.
+        Some(EGTextBulletSize::BuSzPts(size)) => run.font_pt = scaled(f64::from(size.value.clamp(100, 400_000)) / 100.0, rules),
+        Some(EGTextBulletSize::BuSzTx(_)) | None => {}
+    }
+    if let Some(EGTextBulletColor::BuClr(color)) = styles.p(|p| p.text_bullet_color.as_deref()) {
+        run.color = color_choice_css(color.color_choice.as_deref(), theme).unwrap_or(run.color);
+    }
+    Some(Bullet { run, level, number })
 }
 
-/// Vertical metrics (ascent/line-height px) for a run, used to stack paragraph
-/// baselines. A run containing East Asian text takes the taller of the latin /
-/// EA faces (the CJK face paints those glyphs, so it drives the line box).
-/// Falls back to a font-pt-proportional estimate when no font is loaded (so
-/// layout is sane before the JS font plan arrives).
-pub(crate) fn run_line_metrics(run: &BodyRun, font_cache: &FontCache) -> (f64, f64) {
-    let weight = if run.bold { 700 } else { 400 };
-    let metrics_for = |family: &str| {
-        font_cache
-            .resolve(family, weight, run.italic)
-            .or_else(|| font_cache.resolve(DEFAULT_FONT_FAMILY, 400, false))
-            .map(|f| font_metrics(f, run.font_pt))
+/// The number `n` of a list of the kind `scheme` (§20.1.10.61), and how that kind counts, by the
+/// names of `ST_NumberFormat`. Declared: the East Asian, Arabic, Hebrew, Hindi and Thai kinds and
+/// those in circles are `arabicPeriod`.
+fn format_autonum(scheme: &str, n: i32) -> (String, &'static str) {
+    const KINDS: [(&str, &str, CounterStyle); 5] = [
+        ("arabic", "decimal", CounterStyle::Decimal),
+        // Letters repeat past 26: 27 is aa, 28 bb.
+        ("alphaLc", "lowerLetter", CounterStyle::LowerLetter),
+        ("alphaUc", "upperLetter", CounterStyle::UpperLetter),
+        ("romanLc", "lowerRoman", CounterStyle::LowerRoman),
+        ("romanUc", "upperRoman", CounterStyle::UpperRoman),
+    ];
+    let known = KINDS.iter().find_map(|kind| Some((kind, scheme.strip_prefix(kind.0)?)));
+    let known = known.filter(|(_, ends)| matches!(*ends, "Period" | "ParenR" | "ParenBoth" | "Plain"));
+    let ((_, counts, style), ends) = known.unwrap_or((&KINDS[0], "Period"));
+    let number = counter::format(n.max(1).into(), *style);
+    let text = match ends {
+        "ParenBoth" => format!("({number})"),
+        "ParenR" => format!("{number})"),
+        "Plain" => number,
+        _ => format!("{number}."),
     };
-    let mut m = metrics_for(&run.family);
-    if run.family_east_asia != run.family && fonts::text_has_east_asia(&run.text) {
-        if let Some(ea) = metrics_for(&run.family_east_asia) {
-            m = Some(match m {
-                Some(l) => fonts::FontMetrics {
-                    ascent: l.ascent.max(ea.ascent),
-                    descent: l.descent.max(ea.descent),
-                    line_gap: l.line_gap.max(ea.line_gap),
-                },
-                None => ea,
-            });
-        }
-    }
-    match m {
-        Some(m) => (m.ascent, m.ascent + m.descent),
-        None => {
-            let px = pt_to_px(run.font_pt);
-            (px * 0.8, px * 1.2)
-        }
-    }
-}
-
-// ─── Lines ─────────────────────────────────────────────────────────────────────
-
-/// Split a run's text into maximal contiguous segments sharing one §17.3.2.26
-/// font slot, pairing each with the run's family for that slot (the twin
-/// of `wml/linebreak.rs`'s per-segment slot resolution, of which it has only
-/// the segmentation, not the line breaker). DrawingML runs carry no `<w:cs/>`/
-/// `<w:rtl/>` equivalent, so step 2 resolves with `run_is_complex = false`
-/// (EastAsia stays EastAsia; a step-1 ComplexScript char folds into the
-/// ascii/default slot per the spec table).
-pub(crate) fn run_slot_segments(run: &BodyRun) -> Vec<(String, String)> {
-    use crate::engine::fonts::{font_slot_class, resolve_font_slot, FontSlot};
-    let mut segs: Vec<(String, FontSlot)> = Vec::new();
-    for c in run.text.chars() {
-        let slot = match resolve_font_slot(font_slot_class(c), false) {
-            FontSlot::EastAsia => FontSlot::EastAsia,
-            FontSlot::ComplexScript => FontSlot::ComplexScript,
-            // Ascii + HighAnsi both use the run's default/latin family.
-            _ => FontSlot::Ascii,
-        };
-        match segs.last_mut() {
-            Some((text, s)) if *s == slot => text.push(c),
-            _ => segs.push((c.to_string(), slot)),
-        }
-    }
-    segs.into_iter()
-        .map(|(text, slot)| {
-            let family = match slot {
-                FontSlot::EastAsia => run.family_east_asia.clone(),
-                FontSlot::ComplexScript => run.family_complex.clone(),
-                _ => run.family.clone(),
-            };
-            (text, family)
-        })
-        .collect()
-}
-
-/// Paint one run as its font-slot segments: each segment sets ITS slot
-/// family on the canvas and advances the pen by the SAME advance the measure
-/// path computes — measured == painted, so a latin run never starts inside the
-/// preceding CJK run's painted glyphs. Returns the advanced pen x.
-fn paint_run_segments<'f>(
-    p: &dyn Painter,
-    run: &BodyRun,
-    mut pen_x: f64,
-    baseline_y: f64,
-    font_cache: &'f FontCache,
-    faces: &FaceCache<'f>,
-) -> Result<f64, JsValue> {
-    for (text, family) in run_slot_segments(run) {
-        let mut seg = run.clone();
-        seg.text = text;
-        seg.family = family;
-        p.set_font(&css_font(seg.italic, seg.bold, seg.font_pt, &seg.family));
-        p.set_fill_style_str(&seg.color);
-        p.fill_text(&seg.text, pen_x, baseline_y)?;
-        pen_x += measure_segment_advance(&seg.text, &seg.family, run, font_cache, faces);
-    }
-    Ok(pen_x)
-}
-
-/// Measure a run's painted advance: the sum of its font-slot segments, each
-/// shaped with its own slot face.
-pub(crate) fn measure_run_advance<'f>(run: &BodyRun, font_cache: &'f FontCache, faces: &FaceCache<'f>) -> f64 {
-    run_slot_segments(run)
-        .iter()
-        .map(|(text, family)| measure_segment_advance(text, family, run, font_cache, faces))
-        .sum()
-}
-
-/// Width (px) from a run's left edge to byte offset `byte` within its text
-/// — re-measures a clone truncated to `byte` (the runs aren't pre-shaped here).
-/// Lets the search highlight slice to the matched chars, not the whole word.
-/// `byte` must be a char boundary (search match offsets always are).
-pub(crate) fn run_width_to_byte<'f>(run: &BodyRun, byte: usize, font_cache: &'f FontCache, faces: &FaceCache<'f>) -> f64 {
-    if byte == 0 {
-        return 0.0;
-    }
-    if byte >= run.text.len() {
-        return measure_run_advance(run, font_cache, faces);
-    }
-    let mut prefix = run.clone();
-    prefix.text = run.text[..byte].to_string();
-    measure_run_advance(&prefix, font_cache, faces)
-}
-
-/// Measure one slot-homogeneous segment: shape with the loaded slot face when
-/// available (accurate), else estimate — ~1.0 em/char for East Asian segments
-/// (CJK glyphs are full-width, and the canvas system-font fallback paints them
-/// at ~1 em, so the pen stays aligned with what's on screen even before the
-/// CJK face loads) and ~0.5 em/char otherwise (the WML estimate).
-pub(crate) fn measure_segment_advance<'f>(
-    text: &str,
-    family: &str,
-    run: &BodyRun,
-    font_cache: &'f FontCache,
-    faces: &FaceCache<'f>,
-) -> f64 {
-    use crate::engine::fonts::{font_slot_class, FontSlot};
-    let weight = if run.bold { 700 } else { 400 };
-    if let Some(f) = font_cache
-        .resolve(family, weight, run.italic)
-        .or_else(|| font_cache.resolve(fonts::DEFAULT_FONT_FAMILY, 400, false))
-    {
-        if let Some(shaped) = faces.shape(text, f, run.font_pt) {
-            return shaped.total_advance;
-        }
-    }
-    let em = pt_to_px(run.font_pt);
-    let per_char = if text
-        .chars()
-        .next()
-        .map(|c| matches!(font_slot_class(c), FontSlot::EastAsia))
-        .unwrap_or(false)
-    {
-        1.0
-    } else {
-        0.5
-    };
-    text.chars().count() as f64 * em * per_char
-}
-
-/// One laid-out visual line: the styled sub-runs painted on a single baseline,
-/// plus that line's vertical metrics (tallest run's ascent / natural height)
-/// and its left indent (`marL + indent` for the first/bullet line,
-/// `marL` for wrapped continuations; 0.0 for un-indented paragraphs, the
-/// pre-indent layout). A wrapped paragraph yields several of these; an unwrapped
-/// one yields exactly one (the whole paragraph's runs).
-pub(crate) struct LineLayout {
-    pub(crate) runs: Vec<BodyRun>,
-    pub(crate) ascent: f64,
-    pub(crate) height: f64,
-    /// Left offset in px from the text-box edge (§21.1.2.2.7 marL/indent).
-    indent: f64,
-}
-
-impl LineLayout {
-    /// Total horizontal advance of this line's sub-runs (for alignment).
-    fn advance<'f>(&self, font_cache: &'f FontCache, faces: &FaceCache<'f>) -> f64 {
-        self.runs.iter().map(|r| measure_run_advance(r, font_cache, faces)).sum()
-    }
-}
-
-/// A break unit: a maximal chunk of a run that the greedy line filler treats as
-/// atomic. `breakable_before` marks whether a line break may be inserted BEFORE
-/// this unit (a CJK ideograph, or a Latin word that follows whitespace). The
-/// first unit of a paragraph is never breakable-before.
-struct BreakUnit {
-    text: String,
-    breakable_before: bool,
-}
-
-/// Tokenize a string into greedy break units per a tier-1 UAX#14 + CJK model:
-///   - each East-Asian ideograph is its own unit, breakable before it (CJK text
-///     breaks between any two characters);
-///   - a run of Latin/other text up to and including its trailing spaces is one
-///     unit; a break may occur before a unit that STARTS a new word after
-///     whitespace (don't break mid-word). Leading whitespace attaches to the
-///     following word so trailing spaces never start a line.
-///     `first_overall` suppresses breakable-before on the very first unit so a
-///     paragraph never begins with an empty leading line.
-fn break_units(text: &str, first_overall: bool) -> Vec<BreakUnit> {
-    use crate::engine::fonts::{font_slot_class, FontSlot};
-    let mut units: Vec<BreakUnit> = Vec::new();
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if matches!(font_slot_class(c), FontSlot::EastAsia) {
-            // One ideograph per unit; break allowed before it (unless first).
-            let breakable = !(units.is_empty() && first_overall);
-            units.push(BreakUnit { text: c.to_string(), breakable_before: breakable });
-            i += 1;
-            continue;
-        }
-        // Latin/other word: optional leading whitespace + the word body up to the
-        // next whitespace or CJK boundary, then any trailing whitespace (so the
-        // word and its following spaces stay together — a trailing space never
-        // starts a line). A break may precede this unit whenever it follows a
-        // preceding unit (a real word boundary; the previous unit ended at a
-        // space or a CJK glyph) and it is not the paragraph's first unit.
-        let word_start = i;
-        while i < chars.len() && chars[i].is_whitespace() {
-            i += 1;
-        }
-        while i < chars.len()
-            && !chars[i].is_whitespace()
-            && !matches!(font_slot_class(chars[i]), FontSlot::EastAsia)
-        {
-            i += 1;
-        }
-        while i < chars.len() && chars[i].is_whitespace() {
-            i += 1;
-        }
-        let unit_text: String = chars[word_start..i].iter().collect();
-        let breakable = !(units.is_empty() && first_overall);
-        units.push(BreakUnit { text: unit_text, breakable_before: breakable });
-    }
-    units
-}
-
-/// Lay out one paragraph into visual lines. `wrap = Square` greedily fills break
-/// units until the next would exceed the line's available width, then breaks at
-/// the last valid opportunity (a run may split across lines, each sub-run
-/// keeping its parent's style). `wrap = None` (or non-positive `avail_w`) emits
-/// a single line of all runs. A [`BREAK`] ends its line in both. The bullet prefix
-/// (if any) is prepended to the first line and counts toward its width.
-///
-/// Indent: the first (bullet) line is inset by `para.indent_first_px`
-/// (`marL + indent` — the hanging-bullet position) and wrapped continuation
-/// lines by `para.indent_rest_px` (`marL` — the text edge), each reducing that
-/// line's available width. Un-indented paragraphs (both 0.0) lay out exactly as
-/// before.
-pub(crate) fn layout_paragraph_lines<'f>(
-    para: &BodyParagraph,
-    avail_w: f64,
-    wrap: WrapMode,
-    font_cache: &'f FontCache,
-    faces: &FaceCache<'f>,
-) -> Vec<LineLayout> {
-    layout_first_lines(para, usize::MAX, avail_w, wrap, font_cache, faces)
-}
-
-/// The first lines of [`layout_paragraph_lines`], at most `most` and at least one.
-fn layout_first_lines<'f>(
-    para: &BodyParagraph,
-    most: usize,
-    avail_w: f64,
-    wrap: WrapMode,
-    font_cache: &'f FontCache,
-    faces: &FaceCache<'f>,
-) -> Vec<LineLayout> {
-    // The bullet (char glyph or formatted autoNum ordinal) is drawn as a prefix
-    // run cloned from the first run's style.
-    let bullet_prefix = para
-        .bullet
-        .as_ref()
-        .zip(para.runs.first())
-        .map(|(glyph, r0)| {
-            let mut p = r0.clone();
-            p.text = format!("{glyph} ");
-            p
-        });
-
-    // Clamp the indents so an over-wide authored marL never produces a negative
-    // line box (the line then starts at the box edge and overflows honestly).
-    let ind_first = para.indent_first_px.clamp(0.0, avail_w.max(0.0));
-    let ind_rest = para.indent_rest_px.clamp(0.0, avail_w.max(0.0));
-
-    // No-wrap (or no usable width): a run is not taken apart.
-    let unwrapped = wrap == WrapMode::None || avail_w <= 0.0;
-
-    // Greedy fill across all runs. The pen tracks the current line's used width;
-    // each run is tokenized into break units that carry their parent style. The
-    // first line fills `avail_w - ind_first`; continuations `avail_w - ind_rest`.
-    let mut lines: Vec<Vec<BodyRun>> = Vec::new();
-    let mut cur: Vec<BodyRun> = Vec::new();
-    let mut cur_w = 0.0_f64;
-    let mut cur_avail = avail_w - ind_first;
-    let mut first_unit = true;
-
-    // Push a unit's text onto the current line as a sub-run of `style`, merging
-    // with the trailing sub-run when it shares the same style source.
-    let emit = |cur: &mut Vec<BodyRun>, style: &BodyRun, text: &str| {
-        cur.push({
-            let mut r = style.clone();
-            r.text = text.to_string();
-            r
-        });
-    };
-
-    // Seed the line with the bullet prefix (atomic, never broken).
-    if let Some(b) = &bullet_prefix {
-        cur.push(b.clone());
-        cur_w += measure_run_advance(b, font_cache, faces);
-        first_unit = false;
-    }
-
-    'runs: for run in &para.runs {
-        if lines.len() >= most {
-            break;
-        }
-        if run.text == BREAK || run.text.is_empty() {
-            // It gives a line its height that has nothing else.
-            if cur.is_empty() {
-                emit(&mut cur, run, "");
-            }
-            if run.text == BREAK {
-                lines.push(std::mem::take(&mut cur));
-                (cur_w, cur_avail, first_unit) = (0.0, avail_w - ind_rest, true);
-            }
-            continue;
-        }
-        if unwrapped {
-            cur.push(run.clone());
-            continue;
-        }
-        for unit in break_units(&run.text, first_unit) {
-            first_unit = false;
-            let mut probe = run.clone();
-            probe.text = unit.text.clone();
-            let uw = measure_run_advance(&probe, font_cache, faces);
-            // Break before this unit when it would overflow AND a break is
-            // permitted here AND the line already has content (never emit an
-            // empty line — an over-long single unit stays put and overflows).
-            if unit.breakable_before && !cur.is_empty() && cur_w + uw > cur_avail {
-                lines.push(std::mem::take(&mut cur));
-                if lines.len() >= most {
-                    break 'runs;
-                }
-                cur_w = 0.0;
-                cur_avail = avail_w - ind_rest;
-                // A word's leading space is dropped at a line start.
-                let trimmed = unit.text.trim_start();
-                if !trimmed.is_empty() {
-                    let mut p = run.clone();
-                    p.text = trimmed.to_string();
-                    let tw = measure_run_advance(&p, font_cache, faces);
-                    emit(&mut cur, run, trimmed);
-                    cur_w += tw;
-                }
-                continue;
-            }
-            emit(&mut cur, run, &unit.text);
-            cur_w += uw;
-        }
-    }
-    if !cur.is_empty() || lines.is_empty() {
-        lines.push(cur);
-    }
-
-    lines
-        .into_iter()
-        .enumerate()
-        .map(|(i, runs)| {
-            let (ascent, height) = line_metrics(&runs, para, font_cache);
-            let indent = if i == 0 { ind_first } else { ind_rest };
-            LineLayout { runs, ascent, height, indent }
-        })
-        .collect()
-}
-
-/// A line's vertical metrics: the tallest sub-run's ascent and natural height.
-/// An empty line (e.g. a blank paragraph) falls back to the paragraph's first
-/// run, else a zero box — so a blank paragraph still advances by one line.
-fn line_metrics(
-    runs: &[BodyRun],
-    para: &BodyParagraph,
-    font_cache: &FontCache,
-) -> (f64, f64) {
-    let from = |rs: &[BodyRun]| {
-        rs.iter()
-            .map(|r| run_line_metrics(r, font_cache))
-            .fold((0.0_f64, 0.0_f64), |(a, h), (ra, rh)| (a.max(ra), h.max(rh)))
-    };
-    if !runs.is_empty() {
-        from(runs)
-    } else {
-        from(&para.runs)
-    }
-}
-
-/// Total stacked height (px) of a paragraph list once wrapped to `box_w` (the
-/// sum of every visual line's natural height), used to vertically anchor the
-/// text block (shape `bodyPr@anchor` / cell anchor). `wrap = None` collapses to
-/// one line per paragraph (no wrapping).
-pub(crate) fn stack_height(
-    paragraphs: &[BodyParagraph],
-    box_w: f64,
-    wrap: WrapMode,
-    font_cache: &FontCache,
-) -> f64 {
-    // One shaping scope for the whole measurement.
-    let faces = FaceCache::new();
-    paragraphs
-        .iter()
-        .flat_map(|para| layout_paragraph_lines(para, box_w, wrap, font_cache, &faces))
-        .map(|line| line.height)
-        .sum()
-}
-
-/// One painted sub-run's geometry + style within a shape/cell text stack — the
-/// shared unit of [`walk_paragraph_stack`]. `byte_start`/`byte_end` index the
-/// paragraph's PAINTED logical text (the run-concatenation the search path and
-/// the selection reads agree on). `x0`/`x1` are the sub-run's left/right edges,
-/// `baseline` its glyph baseline, `top`/`height` its highlight band.
-pub(crate) struct WalkRun {
-    pub(crate) byte_start: usize,
-    pub(crate) byte_end: usize,
-    pub(crate) x0: f64,
-    pub(crate) x1: f64,
-    pub(crate) baseline: f64,
-    pub(crate) top: f64,
-    pub(crate) height: f64,
-    pub(crate) run: BodyRun,
-}
-
-/// One paragraph's walked geometry: its PAINTED logical text (post-wrap,
-/// bullet-prefixed) plus the per-sub-run boxes in paint (line, then run) order.
-pub(crate) struct WalkPara {
-    pub(crate) logical: String,
-    pub(crate) runs: Vec<WalkRun>,
-}
-
-/// Walk a paragraph stack into per-sub-run geometry WITHOUT painting — the
-/// geometry half of `paint_paragraph_stack`, extracted so paint and the
-/// text-selection reads share one line-layout. The x-advance is
-/// `measure_run_advance`, which is EXACTLY what `paint_run_segments` advances the
-/// pen by, so the boxes tile the glyphs pixel-for-pixel. Baseline stacking
-/// mirrors the paint loop verbatim (`+= ascent`, then `+= height − ascent`).
-pub(crate) fn walk_paragraph_stack(
-    paragraphs: &[BodyParagraph],
-    box_x: f64,
-    box_y: f64,
-    box_w: f64,
-    wrap: WrapMode,
-    font_cache: &FontCache,
-) -> Vec<WalkPara> {
-    walk_down_to(f64::INFINITY, paragraphs, (box_x, box_y, box_w), wrap, font_cache)
-}
-
-/// [`walk_paragraph_stack`] for a box that cuts off what is below `foot`: the lines that begin
-/// there, which can be most of a long text, are not laid out.
-pub(crate) fn walk_down_to(
-    foot: f64,
-    paragraphs: &[BodyParagraph],
-    (box_x, box_y, box_w): (f64, f64, f64),
-    wrap: WrapMode,
-    font_cache: &FontCache,
-) -> Vec<WalkPara> {
-    // One built face per (font, walked stack) instead of one per
-    // greedy-fill probe: a whole break unit is measured per candidate word.
-    let faces = FaceCache::new();
-    let mut out = Vec::with_capacity(paragraphs.len());
-    let mut baseline_y = box_y;
-    for para in paragraphs {
-        // As many as there is room for if each is as low as the lowest of its runs.
-        let least = para.runs.iter().map(|run| run_line_metrics(run, font_cache).1).fold(f64::INFINITY, f64::min);
-        let most = ((foot - baseline_y) / least).ceil() as usize;
-        let lines = layout_first_lines(para, most, box_w, wrap, font_cache, &faces);
-        let mut logical = String::new();
-        let mut runs: Vec<WalkRun> = Vec::new();
-        for line in &lines {
-            baseline_y += line.ascent;
-            let line_top = baseline_y - line.ascent;
-            let line_w = line.advance(font_cache, &faces);
-            // Indent: the line box starts at `box_x + line.indent` and is
-            // `box_w - line.indent` wide; alignment places the line within it.
-            // Un-indented lines (indent 0.0) keep the pre-indent geometry.
-            let (line_x, line_avail) = (box_x + line.indent, box_w - line.indent);
-            let mut pen_x = match para.align {
-                ParaAlign::Center => line_x + (line_avail - line_w) / 2.0,
-                ParaAlign::Right => line_x + (line_avail - line_w),
-                ParaAlign::Left | ParaAlign::Justify => line_x,
-            };
-            for run in &line.runs {
-                let run_x0 = pen_x;
-                let run_x1 = pen_x + measure_run_advance(run, font_cache, &faces);
-                pen_x = run_x1;
-                let bs = logical.len();
-                logical.push_str(&run.text);
-                runs.push(WalkRun {
-                    byte_start: bs,
-                    byte_end: logical.len(),
-                    x0: run_x0,
-                    x1: run_x1,
-                    baseline: baseline_y,
-                    top: line_top,
-                    height: line.height,
-                    run: run.clone(),
-                });
-            }
-            baseline_y += line.height - line.ascent;
-        }
-        out.push(WalkPara { logical, runs });
-    }
-    out
-}
-
-// ─── Painting ──────────────────────────────────────────────────────────────────
-
-/// Search-highlight descriptor for [`paint_paragraph_stack`] (full-text search)
-/// — the twin of `sml::render::SearchHighlight`. Paints a
-/// translucent `fill` rect (at `alpha`) over every painted RUN whose text
-/// matches `needle`/`opts`; the single ACTIVE match (the one next/prev focuses)
-/// gets the hotter `crate::SEARCH_ACTIVE_*` emphasis, mirroring WML.
-///
-/// `active` is the SLIDE-GLOBAL match index of the focused match (`None` when the
-/// active match is on another slide). It is global because `search_pml_slide`
-/// numbers a slide's matches in ONE flat list across all shapes then all table
-/// cells; the paint walk visits shapes/cells one at a time, so it threads a
-/// running counter (the `match_base` arg to `paint_paragraph_stack`) in that same
-/// shapes-then-cells order to recover the global index per match.
-pub(crate) struct BodyHighlight<'a> {
-    pub needle: &'a str,
-    pub opts: crate::SearchOpts,
-    pub fill: &'a str,
-    pub alpha: f64,
-    pub active: Option<usize>,
-}
-
-// Paragraph stacks (shared by slide shapes and table cells — a cell's text is
-// the same DML `TextBody`) stack on baselines from the top of a `box_w`-wide
-// text box, each visual line placed horizontally per its `align`. `wrap =
-// Square` breaks each paragraph's runs into lines that fit `box_w`; `wrap =
-// None` keeps one line per paragraph.
-/// Count the search matches a paragraph list contributes to the slide-global
-/// tally — the SAME per-paragraph `find_matches` over the runs-concatenated
-/// logical text that `search_pml_slide` and `paint_paragraph_stack` use. Needed
-/// so a window-CULLED shape/cell (whose `paint_paragraph_stack` never runs) still
-/// advances the running global match index, keeping it in lockstep with the
-/// (cull-blind) `search_pml_slide` numbering. Returns 0 when no search is active.
-pub(crate) fn count_paragraph_matches(
-    paragraphs: &[BodyParagraph],
-    search: Option<&BodyHighlight>,
-) -> usize {
-    let Some(sh) = search else { return 0 };
-    if sh.needle.is_empty() {
-        return 0;
-    }
-    paragraphs
-        .iter()
-        .map(|para| {
-            let logical: String = para.runs.iter().map(|r| r.text.as_str()).collect();
-            crate::find_matches(&logical, sh.needle, sh.opts).len()
-        })
-        .sum()
-}
-
-/// Paint a paragraph stack and, when `search` is set, the search highlights over
-/// it. `match_base` is the number of slide-global search matches consumed by
-/// EARLIER shapes/cells (in `search_pml_slide`'s shapes-then-cells order), so the
-/// running per-paragraph match ordinal recovers the slide-global index used by
-/// the active-match emphasis. Returns the number of matches this call processed,
-/// so the caller can advance its accumulator for the next shape/cell. (Returns 0
-/// when `search` is `None`.)
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn paint_paragraph_stack(
-    p: &dyn Painter,
-    paragraphs: &[BodyParagraph],
-    box_x: f64,
-    box_y: f64,
-    box_w: f64,
-    wrap: WrapMode,
-    font_cache: &FontCache,
-    search: Option<&BodyHighlight>,
-    match_base: usize,
-) -> Result<usize, JsValue> {
-    // This stack's shaping scope (search-highlight x measurement).
-    let faces = FaceCache::new();
-    // Slide-global running match index: `match_base` + matches seen so far in THIS
-    // call. Incremented once per logical match (per `(ms,me)`), NOT per covered
-    // sub-run — a multi-run match is ONE match in `search_pml_slide`, and all its
-    // rects take the active styling together (the WML invariant).
-    let mut global_mi = match_base;
-    // The line geometry is the SHARED `walk_paragraph_stack`
-    // (the same walk the text-selection reads consume). Paint iterates its
-    // per-sub-run boxes in the identical line/run order, and its x-advance is
-    // `measure_run_advance` — exactly what `paint_run_segments` advances the pen
-    // by — so the glyph draw sequence is byte-identical to a dedicated paint loop.
-    let geoms = walk_paragraph_stack(paragraphs, box_x, box_y, box_w, wrap, font_cache);
-    for (geom, para) in geoms.iter().zip(paragraphs) {
-        // Paint each sub-run's glyphs at its walked left edge + baseline.
-        for wr in &geom.runs {
-            paint_run_segments(p, &wr.run, wr.x0, wr.baseline, font_cache, &faces)?;
-        }
-        // ── Search highlight (full-text search) ──────────────────────────────
-        // Painted AFTER the glyphs as a marker. The focused (active) match paints
-        // hotter — ALL its boxes together. `global_mi` is the slide-global index
-        // this match was assigned by `search_pml_slide`.
-        if let Some(sh) = search {
-            for boxes in found_boxes(para, geom, sh.needle, sh.opts, font_cache, &faces) {
-                let (fill, alpha) = if sh.active == Some(global_mi) {
-                    (crate::SEARCH_ACTIVE_COLOR, crate::SEARCH_ACTIVE_ALPHA)
-                } else {
-                    (sh.fill, sh.alpha)
-                };
-                boxes.into_iter().for_each(|found| paint_found(p, found, fill, alpha));
-                global_mi += 1;
-            }
-        }
-    }
-    Ok(global_mi - match_base)
-}
-
-/// The most letters that [`found_boxes`] measures in a paragraph. A place is measured
-/// from the start of its run, and a run that does not wrap can be all of a text.
-/// Declared: the places after them have no box.
-const MOST_MEASURED: usize = 256 * 1024;
-
-/// Every place in `para` that has `needle`, with the boxes that it covers: one in each
-/// piece of a line that it goes through, as wide as the letters that are found.
-/// `walked` is `para` walked.
-///
-/// It is looked for in the text of the runs, as `search_pml_slide` and
-/// [`count_paragraph_matches`] do, so that the places have the same numbers. A bullet or
-/// the number of a list is no part of it, as in Word and PowerPoint.
-pub(crate) fn found_boxes<'f>(
-    para: &BodyParagraph,
-    walked: &WalkPara,
-    needle: &str,
-    opts: crate::SearchOpts,
-    font_cache: &'f FontCache,
-    faces: &FaceCache<'f>,
-) -> Vec<Vec<Xywh>> {
-    let text: String = para.runs.iter().map(|run| run.text.as_str()).collect();
-    let places = crate::find_matches(&text, needle, opts);
-    if places.is_empty() {
-        return Vec::new();
-    }
-    // Where each piece begins in the text. The space that a line would begin with is not
-    // laid out.
-    let mut pieces: Vec<(usize, &WalkRun)> = Vec::with_capacity(walked.runs.len());
-    let mut at = 0;
-    for piece in walked.runs.iter().skip(usize::from(para.bullet.is_some())) {
-        let Some(skipped) = text[at..].find(&piece.run.text) else { break };
-        pieces.push((at + skipped, piece));
-        at += skipped + piece.run.text.len();
-    }
-    let mut left = MOST_MEASURED;
-    let boxes = |(from, to): (usize, usize)| {
-        let first = pieces.partition_point(|(at, piece)| at + piece.run.text.len() <= from);
-        let covered = pieces[first..].iter().take_while(|(at, _)| *at < to);
-        covered
-            .filter_map(|&(at, piece)| {
-                let (from, to) = (from.saturating_sub(at), (to - at).min(piece.run.text.len()));
-                left = left.checked_sub(to)?;
-                let x0 = piece.x0 + run_width_to_byte(&piece.run, from, font_cache, faces);
-                let x1 = piece.x0 + run_width_to_byte(&piece.run, to, font_cache, faces);
-                (x1 > x0).then_some((x0, piece.top, x1 - x0, piece.height))
-            })
-            .collect()
-    };
-    places.into_iter().map(boxes).collect()
-}
-
-/// Lay the colour of a found place over the box `found`.
-pub(crate) fn paint_found(p: &dyn Painter, (x, y, w, h): Xywh, fill: &str, alpha: f64) {
-    p.save();
-    p.set_global_alpha(alpha);
-    p.set_fill_style_str(fill);
-    p.fill_rect(x, y, w, h);
-    p.restore();
+    (text, counts)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Pins the bullet-char decode posture (the shared engine decoder):
-    /// named + numeric refs decode; malformed refs emit `&` + rescan.
     #[test]
-    fn decode_char_refs_handles_numeric_and_named() {
-        use crate::engine::raw_xml::decode_char_refs;
-        assert_eq!(decode_char_refs("&#8226;"), "\u{2022}");
-        assert_eq!(decode_char_refs("&#x2022;"), "\u{2022}");
-        assert_eq!(decode_char_refs("&amp;"), "&");
-        assert_eq!(decode_char_refs("\u{2022}"), "\u{2022}"); // already literal
-        assert_eq!(decode_char_refs("a&unknown;b"), "a&unknown;b");
-        assert_eq!(decode_char_refs("x&y"), "x&y"); // bare amp passthrough
-    }
-
-    #[test]
-    fn format_autonum_basic_schemes() {
-        // §21.1.2.4.1: the basic arabic/alpha/roman × period/paren formats.
-        assert_eq!(format_autonum("arabicPeriod", 1), "1.");
-        assert_eq!(format_autonum("arabicParenR", 2), "2)");
-        assert_eq!(format_autonum("arabicParenBoth", 3), "(3)");
-        assert_eq!(format_autonum("arabicPlain", 4), "4");
-        assert_eq!(format_autonum("alphaLcPeriod", 1), "a.");
-        assert_eq!(format_autonum("alphaLcPeriod", 27), "aa.");
-        assert_eq!(format_autonum("alphaUcParenR", 2), "B)");
-        assert_eq!(format_autonum("romanLcPeriod", 4), "iv.");
-        assert_eq!(format_autonum("romanLcPeriod", 9), "ix.");
-        assert_eq!(format_autonum("romanUcParenBoth", 14), "(XIV)");
-    }
-
-    #[test]
-    fn format_autonum_exotic_falls_back_to_arabic_period() {
-        // Exotic schemes (CJK/circle/thai/…) fall back to arabicPeriod whole —
-        // suffix included (NOT a hybrid of the exotic suffix on an arabic body).
-        assert_eq!(format_autonum("circleNumDbPlain", 3), "3.");
-        assert_eq!(format_autonum("ea1ChsPeriod", 2), "2.");
-        assert_eq!(format_autonum("thaiAlphaParenR", 1), "1.");
+    fn a_number_of_a_list_reads_as_its_kind_says() {
+        let kinds = [
+            ("arabicPeriod", 1, "1."),
+            ("arabicParenR", 2, "2)"),
+            ("arabicParenBoth", 3, "(3)"),
+            ("arabicPlain", 4, "4"),
+            ("alphaLcPeriod", 27, "aa."),
+            ("alphaUcParenR", 2, "B)"),
+            ("romanLcPeriod", 9, "ix."),
+            ("romanUcParenBoth", 14, "(XIV)"),
+            // Kinds that are not known are `arabicPeriod` as a whole.
+            ("circleNumDbPlain", 3, "3."),
+            ("arabicDbPeriod", 2, "2."),
+            ("thaiAlphaParenR", 1, "1."),
+        ];
+        for (scheme, n, shown) in kinds {
+            assert_eq!(format_autonum(scheme, n).0, shown, "{scheme}");
+        }
+        assert_eq!(format_autonum("alphaLcPeriod", 1).1, "lowerLetter");
     }
 }

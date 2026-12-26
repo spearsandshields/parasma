@@ -1143,19 +1143,42 @@ impl<'f> FaceCache<'f> {
     /// begins, and 0 at all other bytes. A character that the font has no glyph
     /// for has the advance that `missing` gives it.
     pub(crate) fn advances(&self, text: &str, font: &'f LoadedFont, font_pt: f64, missing: impl Fn(char) -> f64) -> Vec<f64> {
-        let mut buffer = rustybuzz::UnicodeBuffer::new();
-        buffer.push_str(text);
-        let shaped = self.with_face(font, |built| rustybuzz::shape(&built.face, &[], buffer));
-        let scale = pt_to_px(font_pt) / f64::from(font.units_per_em);
         let mut advances = vec![0.0; text.len()];
-        for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
-            let at = info.cluster as usize;
-            advances[at] += match text[at..].chars().next() {
-                Some(c) if info.glyph_id == 0 => missing(c),
-                _ => f64::from(pos.x_advance) * scale,
-            };
+        for (at, advance) in self.clusters(text, font, font_pt, crate::engine::paint::GlyphFeatures::HOST_DEFAULT, missing) {
+            advances[at] = advance;
         }
         advances
+    }
+
+    /// The same as a list: each cluster by the byte where it begins, in their order in
+    /// `text`, with its advance.
+    pub(crate) fn clusters(
+        &self,
+        text: &str,
+        font: &'f LoadedFont,
+        font_pt: f64,
+        features: crate::engine::paint::GlyphFeatures,
+        missing: impl Fn(char) -> f64,
+    ) -> Vec<(usize, f64)> {
+        let shaped = self.with_face(font, |built| shaped_with(&built.face, text, features));
+        let scale = pt_to_px(font_pt) / f64::from(font.units_per_em);
+        let glyphs = shaped.glyph_infos().iter().zip(shaped.glyph_positions()).map(|(info, pos)| {
+            let at = info.cluster as usize;
+            match text[at..].chars().next() {
+                Some(c) if info.glyph_id == 0 => (at, missing(c)),
+                _ => (at, f64::from(pos.x_advance) * scale),
+            }
+        });
+        let mut clusters: Vec<(usize, f64)> = Vec::with_capacity(text.len());
+        for (at, advance) in glyphs {
+            match clusters.last_mut() {
+                Some(last) if last.0 == at => last.1 += advance,
+                _ => clusters.push((at, advance)),
+            }
+        }
+        // Those of a text from right to left come from its end.
+        clusters.sort_by_key(|cluster| cluster.0);
+        clusters
     }
 
     /// Like [`Self::advances`], but of each character by itself, without kerning
@@ -1233,12 +1256,8 @@ fn stored_rtl(glyphs: &[ShapedGlyph]) -> bool {
             .is_some_and(|f| f.cluster > glyphs.last().unwrap().cluster)
 }
 
-fn shape_with_face(
-    face: &rustybuzz::Face<'_>,
-    text: &str,
-    font_pt: f64,
-    features: crate::engine::paint::GlyphFeatures,
-) -> Option<ShapedRun> {
+/// `text` in `face`, shaped.
+fn shaped_with(face: &rustybuzz::Face<'_>, text: &str, features: crate::engine::paint::GlyphFeatures) -> rustybuzz::GlyphBuffer {
     let mut buffer = rustybuzz::UnicodeBuffer::new();
     buffer.push_str(text);
 
@@ -1261,7 +1280,16 @@ fn shape_with_face(
     if !features.ligatures {
         overrides.extend([off(b"liga"), off(b"clig"), off(b"calt")]);
     }
-    let glyph_buffer = rustybuzz::shape(face, &overrides, buffer);
+    rustybuzz::shape(face, &overrides, buffer)
+}
+
+fn shape_with_face(
+    face: &rustybuzz::Face<'_>,
+    text: &str,
+    font_pt: f64,
+    features: crate::engine::paint::GlyphFeatures,
+) -> Option<ShapedRun> {
+    let glyph_buffer = shaped_with(face, text, features);
     let infos = glyph_buffer.glyph_infos();
     let positions = glyph_buffer.glyph_positions();
 

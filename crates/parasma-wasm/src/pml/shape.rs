@@ -16,24 +16,25 @@
 
 use std::rc::Rc;
 
-use ooxml_dml::types::{BlipFillProperties, CTShapeProperties, CTTextBodyProperties};
+use ooxml_dml::types::{BlipFillProperties, CTShapeProperties, CTTextBodyProperties, STTextVerticalType};
 
 use crate::engine::effect::OuterShadow;
 use crate::engine::fonts::FontCache;
-use crate::engine::geom::{connector_path, open_path_ends, Insets, PathCmd};
+use crate::engine::geom::{connector_path, open_path_ends, PathCmd};
 use crate::engine::images::PictureStyle;
 use crate::engine::shape::{
     blip_alpha_mod_fix, blip_fill_crop, preset_geometry, shape_line, shape_shadow, LineEnds,
     ShapeFill, ShapeOutline, ShapePaint,
 };
 use crate::engine::text_body::{
-    build_paragraphs_from_inner, faces_of, resolve_scheme_color, text_anchor, text_insets, text_wrap, BodyParagraph, BodyTheme, VAnchor, WrapMode,
+    faces_of, read_paragraphs, resolve_scheme_color, text_anchor, text_insets, text_quarter, text_wrap, BodyParagraph, BodyTheme,
 };
+use crate::engine::text_lines::{lay, Room};
 use crate::engine::transform::{EmuBox, GroupTransform, Mat, Transform, Xywh};
 use crate::engine::units::emu_to_px;
 
 use super::deck::Slide;
-use super::inherit::{of_cell, rules, Under};
+use super::inherit::{of_cell, rules, Under, EM_LINE};
 use super::table::{build_slide_table, SlideTable, TableStyles};
 use super::tree::{Pic, Sp, What};
 
@@ -152,25 +153,14 @@ pub(crate) struct SlideShape {
     pub paint: ShapePaint,
     /// Text paragraphs, each a list of styled runs. Empty for fill-only shapes.
     pub paragraphs: Vec<BodyParagraph>,
-    /// Vertical anchoring of the text block within the box (`bodyPr@anchor`).
-    /// Most slide shapes carry `anchor="ctr"`; the painter offsets the text
-    /// stack accordingly (an always-top-anchored stack misplaces captions).
-    pub anchor: VAnchor,
-    /// Text wrapping (`bodyPr@wrap`, §21.1.2.1.1). `Square` (default) wraps each
-    /// paragraph's runs to the inset text-box width; `None` keeps the unwrapped
-    /// single-line-per-paragraph layout.
-    pub wrap: WrapMode,
-    /// How far in from the sides of the box its text stands: its insets
-    /// (`bodyPr@lIns/tIns/rIns/bIns`) inside the text rectangle of the outline
-    /// ([`ShapePaint::text`]). The wrap width is
-    /// `w - insets.left - insets.right`; the text origin is offset by
-    /// `(insets.left, insets.top)`.
-    pub insets: Insets,
+    /// Where its text is laid, upright, and what the lines of that cover.
+    pub room: Room,
+    pub covers: Xywh,
     /// Where the shape, its geometry, fill and outline, lands once it and the
     /// groups holding it turn: drawn upright in its frame, then placed.
     pub transform: Mat,
-    /// Where its text, drawn upright in the same frame, lands: with the
-    /// shape, never mirrored ([`Transform::text`]).
+    /// Where its text, drawn upright, lands: with the shape, never mirrored
+    /// ([`Transform::text`]), and on its end where the text says so.
     pub text_transform: Mat,
     /// Where a click on it goes ([`super::links`]), but for the words in it that have a
     /// link of their own.
@@ -343,12 +333,12 @@ pub(super) fn faces(slide: &Slide, add: &mut dyn FnMut(String)) {
         match &item.what {
             What::Shape(sp) => {
                 if let Some(body) = &sp.body {
-                    faces_of(&body.p, &rules(), &Under::of(sp.ph.as_ref(), &slide.layout).text(sp, slide), &slide.theme, &mut *add);
+                    faces_of(&body.p, &rules(None, slide), &Under::of(sp.ph.as_ref(), &slide.layout).text(sp, slide), &slide.theme, &mut *add);
                 }
             }
             What::Table(table, _) => {
                 for text in table.tr.iter().flat_map(|row| &row.tc).filter_map(|cell| cell.tx_body.as_deref()) {
-                    faces_of(&text.p, &rules(), &of_cell(text, slide), &slide.theme, &mut *add);
+                    faces_of(&text.p, &rules(None, slide), &of_cell(text, slide), &slide.theme, &mut *add);
                 }
             }
             _ => {}
@@ -376,7 +366,7 @@ fn build_shape(sp: &Sp, group: GroupTransform, slide: &Slide, size: (i64, i64), 
         (None, None) => default_ph_box(sp.ph.as_ref().is_some_and(|ph| matches!(ph.kind(), "title" | "ctrTitle")), size),
     };
     let paragraphs = match &sp.body {
-        Some(text) => build_paragraphs_from_inner(&text.p, &rules(), &under.text(sp, slide), &slide.theme, font_cache),
+        Some(text) => read_paragraphs(&text.p, &rules(Some(&body), slide), &under.text(sp, slide), &slide.theme, font_cache),
         None => Vec::new(),
     };
     let frame = px_box(bx);
@@ -394,17 +384,38 @@ fn build_shape(sp: &Sp, group: GroupTransform, slide: &Slide, size: (i64, i64), 
         return None;
     }
     let (transform, text_transform) = shape_turn(own_turn, &body, group.turn, frame);
-    let room = paint.text.for_text(&transform, &text_transform, false);
+    // Declared: East Asian and stacked vertical text runs across its box, where its letters are
+    // upright as they should be, but in lines and not in columns.
+    let on_end = text_quarter(&body).filter(|_| matches!(body.vert, Some(STTextVerticalType::Vert | STTextVerticalType::Vert270)));
+    let (quarter, stood) = on_end.unwrap_or((0, |insets| insets));
+    let (tx, ty, tw, th) = if quarter == 0 { frame } else { (x + (w - h) / 2.0, y + (h - w) / 2.0, h, w) };
+    let insets = stood(text_insets(&body)).inside(stood(paint.text.for_text(&transform, &text_transform, false)), tw);
+    let text_transform = text_transform.compose(&Transform::of(Some(quarter), false, false).matrix(frame));
+    // Insets that are together higher than the box leave the middle between them, and the text
+    // is held there. A text that is too high for its room runs over both of its ends if it is
+    // held in the middle, and over the top if it is held at the foot. Pictures that PowerPoint
+    // made of boxes and ovals show both. Guessed: in other outlines as well.
+    let high = th - insets.top - insets.bottom;
+    let top = ty + insets.top + high.min(0.0) / 2.0;
+    let room = Room {
+        frame: (tx + insets.left, top, (tw - insets.left - insets.right).max(0.0), high.max(0.0)),
+        anchor: text_anchor(body.anchor),
+        is_centred: body.anchor_ctr.unwrap_or(false),
+        wrap: text_wrap(&body),
+        em_line: Some(EM_LINE),
+        keeps_outer: body.spc_first_last_para.unwrap_or(false),
+        keeps_top: false,
+        foot: f64::INFINITY,
+    };
     Some(SlideShape {
         x,
         y,
         w,
         h,
         paint,
+        covers: lay(&paragraphs, &room, font_cache).covered,
         paragraphs,
-        anchor: text_anchor(Some(&body)),
-        wrap: text_wrap(Some(&body)),
-        insets: text_insets(Some(&body)).inside(room, w),
+        room,
         transform,
         text_transform,
         link: sp.link.clone(),

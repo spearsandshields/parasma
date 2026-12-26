@@ -51,16 +51,17 @@
 
 use crate::engine::fonts::FontCache;
 use crate::engine::shape::{line_dash, line_width_px, ShapeOutline};
-use crate::engine::text_body::{
-    build_paragraphs_from_inner, color_choice_css, solid_fill_hex, BodyParagraph, BodyRules, BodyTheme, CellTextDefaults,
-};
+use crate::engine::geom::Insets;
+use crate::engine::text_body::{color_choice_css, read_paragraphs, solid_fill_hex, text_anchor, BodyParagraph, BodyRules, BodyTheme, CellTextDefaults, WrapMode};
+use crate::engine::text_lines::{lay, Room};
+use crate::engine::transform::Xywh;
 use crate::engine::typed_xml::{read_element, xml_reader};
 use crate::engine::units::emu_to_px;
 
 use ooxml_dml::types::{CTTable, CTTableStyleList};
 
 use super::deck::Slide;
-use super::inherit::{of_cell, rules};
+use super::inherit::{of_cell, rules, EM_LINE};
 use super::shape::line_fill_hex;
 
 /// Default cell text inset (EMU) when `tcPr` omits a `marL/R/T/B` (§21.1.3.17 —
@@ -336,23 +337,10 @@ pub(crate) struct TableCell {
     pub border_r: Option<ShapeOutline>,
     pub border_t: Option<ShapeOutline>,
     pub border_b: Option<ShapeOutline>,
-    /// Inset text box top-left (px) — the cell box inset by the `tcPr` margins.
-    pub text_x: f64,
-    pub text_y: f64,
-    /// Inset text box width (px) — the cell width minus L+R margins, floored at 0.
-    pub text_w: f64,
-    /// Vertical anchoring of the text block within the cell (`tcPr@anchor`).
-    pub anchor: CellAnchor,
+    /// Where its text is laid, and what the lines of that cover.
+    pub room: Room,
+    pub covers: Xywh,
     pub paragraphs: Vec<BodyParagraph>,
-}
-
-/// Vertical anchoring of a cell's text block (`tcPr@anchor`, §21.1.3.17).
-/// Resolves top/centre/bottom; `just`/`dist` collapse to top (honest).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CellAnchor {
-    Top,
-    Center,
-    Bottom,
 }
 
 /// Build the [`SlideTable`] draw list from the table `t` in a frame whose corner is `at`, EMU.
@@ -439,12 +427,6 @@ pub(super) fn build_slide_table(
             let w = emu_to_px(x1) - x;
             let h = emu_to_px(y1) - y;
 
-            // Margins (EMU → px) — tcPr marL/R/T/B, else the PowerPoint defaults.
-            let (mar_l, mar_r, mar_t, _mar_b) = cell_margins(tc);
-            let text_x = x + emu_to_px(mar_l);
-            let text_y = y + emu_to_px(mar_t);
-            let text_w = (w - emu_to_px(mar_l) - emu_to_px(mar_r)).max(0.0);
-
             // Table styles: resolve the layered style for THIS cell position
             // (col_start = the gridSpan's first column drives band/first/last-col
             // parity), then apply the EXPLICIT `tcPr` over it (explicit fill / ln /
@@ -462,16 +444,28 @@ pub(super) fn build_slide_table(
             let border_r = e_r.or_else(|| rs.and_then(|s| s.border_r.clone()));
             let border_t = e_t.or_else(|| rs.and_then(|s| s.border_t.clone()));
             let border_b = e_b.or_else(|| rs.and_then(|s| s.border_b.clone()));
-            let anchor = cell_anchor(tc);
             // Text: thread the style's resolved colour + bold as the run DEFAULTS
             // (an explicit `rPr` colour/bold still wins inside the builder).
-            let rules = BodyRules { cell: rs.map(|s| &s.text), ..rules() };
+            let rules = BodyRules { cell: rs.map(|s| &s.text), ..rules(None, slide) };
             let paragraphs = tc
                 .tx_body
                 .as_deref()
-                .map(|text| build_paragraphs_from_inner(&text.p, &rules, &of_cell(text, slide), theme, font_cache))
+                .map(|text| read_paragraphs(&text.p, &rules, &of_cell(text, slide), theme, font_cache))
                 .unwrap_or_default();
 
+            // Its text always wraps. Declared: one that is too high begins at the top, as its
+            // row does not grow with it, which it does in PowerPoint.
+            let Insets { left, top, right, bottom } = cell_margins(tc);
+            let room = Room {
+                frame: (x + left, y + top, (w - left - right).max(0.0), (h - top - bottom).max(0.0)),
+                anchor: text_anchor(tc.tc_pr.as_deref().and_then(|pr| pr.anchor)),
+                is_centred: tc.tc_pr.as_deref().and_then(|pr| pr.anchor_ctr).unwrap_or(false),
+                wrap: WrapMode::Square,
+                em_line: Some(EM_LINE),
+                keeps_outer: false,
+                keeps_top: true,
+                foot: f64::INFINITY,
+            };
             cells.push(TableCell {
                 x,
                 y,
@@ -482,11 +476,9 @@ pub(super) fn build_slide_table(
                 border_r,
                 border_t,
                 border_b,
-                text_x,
-                text_y,
-                text_w,
-                anchor,
+                covers: lay(&paragraphs, &room, font_cache).covered,
                 paragraphs,
+                room,
             });
         }
     }
@@ -549,49 +541,16 @@ fn line_to_outline(
     Some(ShapeOutline { color, width_px, dash, ..Default::default() })
 }
 
-/// Cell margins (`tcPr/@marL,@marR,@marT,@marB`, EMU) with PowerPoint defaults
-/// when absent. The margins are `STCoordinate32` (String EMU); non-numeric →
-/// the default.
-fn cell_margins(tc: &ooxml_dml::types::CTTableCell) -> (i64, i64, i64, i64) {
-    let Some(pr) = tc.tc_pr.as_deref() else {
-        return (
-            DEFAULT_MAR_LR_EMU,
-            DEFAULT_MAR_LR_EMU,
-            DEFAULT_MAR_TB_EMU,
-            DEFAULT_MAR_TB_EMU,
-        );
-    };
-    let l = pr
-        .mar_l
-        .as_deref()
-        .and_then(|s| s.trim().parse::<i64>().ok())
-        .unwrap_or(DEFAULT_MAR_LR_EMU);
-    let r = pr
-        .mar_r
-        .as_deref()
-        .and_then(|s| s.trim().parse::<i64>().ok())
-        .unwrap_or(DEFAULT_MAR_LR_EMU);
-    let t = pr
-        .mar_t
-        .as_deref()
-        .and_then(|s| s.trim().parse::<i64>().ok())
-        .unwrap_or(DEFAULT_MAR_TB_EMU);
-    let b = pr
-        .mar_b
-        .as_deref()
-        .and_then(|s| s.trim().parse::<i64>().ok())
-        .unwrap_or(DEFAULT_MAR_TB_EMU);
-    (l, r, t, b)
-}
-
-/// A cell's vertical text anchoring (`tcPr@anchor`). Absent → top (the
-/// PowerPoint default for table cells). `just`/`dist` collapse to top.
-fn cell_anchor(tc: &ooxml_dml::types::CTTableCell) -> CellAnchor {
-    use ooxml_dml::types::STTextAnchoringType;
-    match tc.tc_pr.as_deref().and_then(|pr| pr.anchor) {
-        Some(STTextAnchoringType::Ctr) => CellAnchor::Center,
-        Some(STTextAnchoringType::B) => CellAnchor::Bottom,
-        _ => CellAnchor::Top,
+/// The margins of a cell (`tcPr@marL/@marR/@marT/@marB`, §21.1.3.17); one that is absent or no
+/// number is its default.
+fn cell_margins(tc: &ooxml_dml::types::CTTableCell) -> Insets {
+    let pr = tc.tc_pr.as_deref();
+    let px = |own: Option<&String>, default| emu_to_px(own.and_then(|own| own.trim().parse().ok()).unwrap_or(default));
+    Insets {
+        left: px(pr.and_then(|pr| pr.mar_l.as_ref()), DEFAULT_MAR_LR_EMU),
+        top: px(pr.and_then(|pr| pr.mar_t.as_ref()), DEFAULT_MAR_TB_EMU),
+        right: px(pr.and_then(|pr| pr.mar_r.as_ref()), DEFAULT_MAR_LR_EMU),
+        bottom: px(pr.and_then(|pr| pr.mar_b.as_ref()), DEFAULT_MAR_TB_EMU),
     }
 }
 
@@ -631,10 +590,10 @@ mod tests {
         let table = build_test_table(&[1_000_000], &[(500_000, 1)]);
         let st = build_slide_table(&table, (0, 0), &TableStyles::default(), &Slide::default(), &FontCache::new());
         let c = &st.cells[0];
-        assert_eq!(c.text_x, c.x + emu_to_px(DEFAULT_MAR_LR_EMU));
-        assert_eq!(c.text_y, c.y + emu_to_px(DEFAULT_MAR_TB_EMU));
+        assert_eq!(c.room.frame.0, c.x + emu_to_px(DEFAULT_MAR_LR_EMU));
+        assert_eq!(c.room.frame.1, c.y + emu_to_px(DEFAULT_MAR_TB_EMU));
         assert_eq!(
-            c.text_w,
+            c.room.frame.2,
             c.w - emu_to_px(DEFAULT_MAR_LR_EMU) - emu_to_px(DEFAULT_MAR_LR_EMU)
         );
     }

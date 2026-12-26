@@ -50,7 +50,7 @@ are held stable regardless.
   that the definition of the shape has for it, which follows the adjust values. It
   was laid out in the whole box around the shape, so its lines could begin and end
   outside of the outline. A shape in a document that fits its text grows until that
-  rectangle holds it. In a rectangle, the text is where it was.
+  rectangle holds it.
 - Presentations: an elbow or a curved connector bends where its adjust values say.
 - Documents and presentations: a freeform shape whose points are worked out by
   formulas has its outline. The formulas were not read, so those points stood in
@@ -367,9 +367,9 @@ are held stable regardless.
   the fonts, sizes and colours of its file or theme, with its line breaks, bullets,
   fields and the lines under and through it. It turns with its shape or stands upright,
   and one that is too large for its shape runs over it or is cut at it, as the file
-  says. A text has at most 32,767 letters, and a view of the sheet shows those of the
-  topmost 65,536. Not yet: the space between lines and between letters that a file asks
-  for.
+  says. Lines, paragraphs and letters stand as far apart as the file says, with its tabs,
+  capitals and raised letters. A text has at most 32,767 letters, and a view of the sheet
+  shows those of the topmost 65,536.
 - Spreadsheets: a search finds the text in shapes and text boxes too, marks the words and
   goes to them. A shape is one match, as a cell is, and comes before the cell that it is
   found in. What the author hid is not found, nor is the text in charts.
@@ -413,6 +413,21 @@ are held stable regardless.
   the presentation has for them, and a shape the text colour of its style, such as white on
   a blue box. Links have the colour that the theme gives them. A text has a bullet only
   where something gives it one.
+- Presentations: the lines of a text stand where PowerPoint has them. They have the height
+  that it gives them, the share of it that the file asks for and the space between
+  paragraphs, and a text that PowerPoint shrank to its box is that small here too. Line
+  breaks and blank paragraphs show; the first were left out, and the second took no room.
+  So do lines under and through letters, capitals, raised and lowered letters, letters that
+  stand further apart or closer together, tabs, and the number of the slide. Text that runs
+  up or down its box does so. One that is too high runs over its box where PowerPoint lets
+  it. Not yet: justified lines, columns, tabs that align to the right or the middle, and
+  words that are wider than their box, which run over it.
+- Presentations: bullets have their own sign, size and colour, and stand at their distance
+  from the text. Signs of Wingdings and Symbol show as those signs, in the text too. The
+  numbers of a list go on after a blank paragraph and begin again where a new list does.
+- Presentations: a copy has the line breaks, the list with its numbers, the links and the
+  lines under and through the letters. A part of a turned or shrunk text is selected where
+  it is shown.
 - Presentations: links on shapes, pictures and words work, those to a web or mail address
   and those to another slide. Links that run a program or a macro do nothing.
 - A drag that ends on a link no longer follows it, nor does the second click of a double

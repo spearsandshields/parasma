@@ -444,11 +444,11 @@ fn placeholder(element: &RawXmlElement) -> Option<Ph> {
 }
 
 /// Hands `each` the elements in the root of `xml` one after the other, whole, and in the
-/// place of one that `open` names those in it. `None` if the root is none of `roots`, or the
-/// markup is broken.
-pub(super) fn each_element(xml: &[u8], roots: &[&str], open: &[&str], each: &mut dyn FnMut(RawXmlElement)) -> Option<()> {
+/// place of one that `open` names those in it. Gives the root with its attributes, and nothing
+/// in it, or `None` if it is none of `roots`, or the markup is broken.
+pub(super) fn each_element(xml: &[u8], roots: &[&str], open: &[&str], each: &mut dyn FnMut(RawXmlElement)) -> Option<RawXmlElement> {
     let (mut reader, mut buf) = (xml_reader(xml), Vec::new());
-    let mut depth = 0;
+    let (mut depth, mut root) = (0, None);
     loop {
         match reader.read_event_into(&mut buf).ok()? {
             Event::Start(e) => {
@@ -456,6 +456,9 @@ pub(super) fn each_element(xml: &[u8], roots: &[&str], open: &[&str], each: &mut
                 let name = std::str::from_utf8(name.as_ref()).ok()?;
                 if depth == 0 && !roots.contains(&name) {
                     return None;
+                }
+                if depth == 0 {
+                    root = Some(RawXmlElement::from_empty(&e));
                 }
                 if depth == 0 || open.contains(&name) {
                     depth += 1;
@@ -467,7 +470,7 @@ pub(super) fn each_element(xml: &[u8], roots: &[&str], open: &[&str], each: &mut
             Event::End(_) => {
                 depth -= 1;
                 if depth == 0 {
-                    return Some(());
+                    return root;
                 }
             }
             Event::Eof => return None,

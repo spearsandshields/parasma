@@ -125,6 +125,10 @@ describe("runToHtml — direct formatting", () => {
     expect(runToHtml(run("x", { link: null }))).not.toContain("<a");
   });
 
+  it("a line break inside a run → <br>, next to escaped text", () => {
+    expect(runToHtml(run("a<b\nc"))).toContain(">a&lt;b<br>c</span>");
+  });
+
   it("footnoteMark → [N] literal text", () => {
     expect(runToHtml(run("", { footnoteMark: "1" }))).toContain("[1]");
   });

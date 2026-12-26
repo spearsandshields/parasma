@@ -7,33 +7,31 @@
 //! instead (the plugin probes objects first). Multi-shape text is a deferred
 //! follow-on.
 //!
-//! All geometry flows through the SHARED `super::walk_paragraph_stack` (the same
-//! line walk the paint consumes), so hit-test / rects / extract can never drift
-//! from what is painted. A turned shape's text is walked upright and turned
+//! All geometry is that of [`lay`], the lines that the paint draws, so hit-test and rects can
+//! never drift from what is painted. A turned shape's text is laid upright and turned
 //! like its paint: a point is turned back before it is resolved, and a
 //! highlight is drawn under the text's turn. These are all NEW READS + an
 //! ADDITIVE paint pass that fires ONLY when a selection is set, so a
 //! no-selection slide render stays byte-identical (the PML render pins hold).
 //!
 //! The text position is `PmlPos { slide, target, para, byte }` — `byte` indexes
-//! the target-paragraph's PAINTED logical text (the run-concatenation the walk
-//! and the search path agree on). Extraction reuses the shared flavor-neutral
+//! the typed text of the target's paragraph ([`BodyParagraph::text`]), as the search does.
+//! Extraction reuses the shared flavor-neutral
 //! `DocFragment` (`engine::fragment` — a PML shape/cell is paragraphs+runs; NO
 //! PML-specific text serializer), so the TS text/plain +
 //! text/html flavors are shared.
 
+use std::ops::Range;
 use std::rc::Rc;
 
 use crate::engine::paint::Painter;
-use crate::engine::text_body::{
-    measure_run_advance, run_width_to_byte, walk_paragraph_stack, BodyParagraph, BodyRun, ParaAlign, WalkPara, WrapMode,
-};
+use crate::engine::text_body::{BodyParagraph, BodyRun, ParaAlign, BREAK};
+use crate::engine::text_lines::{lay, Laid};
 use crate::engine::transform::Mat;
 
 use super::shape::SlidePage;
-use super::{cell_text_box, shape_text_box};
-use crate::engine::fonts::{FaceCache, FontCache};
-use crate::engine::fragment::{Block, DocFragment, FragPara, FragRun, SelRect};
+use crate::engine::fonts::FontCache;
+use crate::engine::fragment::{Block, DocFragment, FragList, FragPara, FragRun, SelRect};
 
 /// The one target a PML text selection is clamped to (one shape or cell). A `Shape`
 /// indexes `SlidePage.shapes`; a `TableCell` indexes `SlidePage.tables[table]`
@@ -68,7 +66,7 @@ impl PmlTarget {
 /// A logical PML text position — the currency the unified `docHitTest` PML arm
 /// produces and `docSelectionRects` / `docSetSelection` / `docExtractRange`
 /// consume (via the wire `PmlSelection`). `byte`
-/// indexes the target paragraph's PAINTED logical text, snapped to a char
+/// indexes the typed text of the target's paragraph, snapped to a char
 /// boundary at consumption.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PmlPos {
@@ -96,45 +94,45 @@ impl PmlSelection {
     fn is_collapsed(&self) -> bool {
         self.start_para == self.end_para && self.start_byte == self.end_byte
     }
+
+    /// Which bytes of `text`, the paragraph `n`, it covers, `None` if it has nothing to do with
+    /// that paragraph. A stored position can be inside a letter when a slide was loaded anew:
+    /// it takes in the whole of it.
+    fn bytes_of(&self, n: usize, text: &str) -> Option<Range<usize>> {
+        if !(self.start_para..=self.end_para).contains(&n) {
+            return None;
+        }
+        let mut from = if n == self.start_para { self.start_byte.min(text.len()) } else { 0 };
+        let mut to = if n == self.end_para { self.end_byte.min(text.len()) } else { text.len() };
+        while !text.is_char_boundary(from) {
+            from -= 1;
+        }
+        while !text.is_char_boundary(to) {
+            to += 1;
+        }
+        Some(from..to.max(from))
+    }
 }
 
 // ─── Text-box geometry for a target ─────────────────────────────────────────
 
-/// Walk the paragraph geometry for one target on a page (the SAME walk the paint
-/// runs), plus the paragraphs slice. `None` when the target index is out of
-/// range or carries no text.
-fn target_walk<'a>(
-    page: &'a SlidePage,
-    target: PmlTarget,
-    font_cache: &FontCache,
-) -> Option<(Vec<WalkPara>, &'a [BodyParagraph], ParaAlign)> {
-    match target {
-        PmlTarget::Shape(si) => {
-            let sh = page.shapes.get(si)?;
-            if sh.paragraphs.is_empty() {
-                return None;
-            }
-            let (tx, ty, tw) = shape_text_box(sh, font_cache);
-            let walks = walk_paragraph_stack(&sh.paragraphs, tx, ty, tw, sh.wrap, font_cache);
-            Some((walks, &sh.paragraphs, sh.paragraphs[0].align))
-        }
-        PmlTarget::TableCell { table, cell } => {
-            let cell = page.tables.get(table)?.cells.get(cell)?;
-            if cell.paragraphs.is_empty() {
-                return None;
-            }
-            let (tx, ty, tw) = cell_text_box(cell, font_cache);
-            let walks = walk_paragraph_stack(
-                &cell.paragraphs,
-                tx,
-                ty,
-                tw,
-                WrapMode::Square,
-                font_cache,
-            );
-            Some((walks, &cell.paragraphs, cell.paragraphs[0].align))
-        }
-    }
+/// The paragraphs of `target`, `None` if there is no such target or it has no text.
+fn target_text(page: &SlidePage, target: PmlTarget) -> Option<&[BodyParagraph]> {
+    let paragraphs = match target {
+        PmlTarget::Shape(si) => &page.shapes.get(si)?.paragraphs,
+        PmlTarget::TableCell { table, cell } => &page.tables.get(table)?.cells.get(cell)?.paragraphs,
+    };
+    (!paragraphs.is_empty()).then_some(paragraphs)
+}
+
+/// The same in the lines that the paint draws.
+fn laid_text<'a>(page: &'a SlidePage, target: PmlTarget, fonts: &FontCache) -> Option<Laid<'a>> {
+    let paragraphs = target_text(page, target)?;
+    let room = match target {
+        PmlTarget::Shape(si) => &page.shapes[si].room,
+        PmlTarget::TableCell { table, cell } => &page.tables[table].cells[cell].room,
+    };
+    Some(lay(paragraphs, room, fonts))
 }
 
 /// True when `(x, y)` lies inside a box.
@@ -151,88 +149,14 @@ fn text_turn(page: &SlidePage, target: PmlTarget) -> Mat {
     }
 }
 
-// ─── Byte ↔ x within a run ──────────────────────────────────────────────────
-
-/// Map a local x (from a sub-run's left edge) to a byte offset within the run's
-/// text, snapped to the nearest char boundary (snapping happens at consumption).
-/// The runs aren't pre-shaped, so this measures the prefix width to each char
-/// boundary and picks the nearest — O(n²) in run length, but slide runs are
-/// short.
-fn run_x_to_byte(run: &BodyRun, x_local: f64, font_cache: &FontCache) -> usize {
-    if x_local <= 0.0 || run.text.is_empty() {
-        return 0;
-    }
-    // One built face for this run's O(n) prefix sweep.
-    let faces = FaceCache::new();
-    let full = measure_run_advance(run, font_cache, &faces);
-    if x_local >= full {
-        return run.text.len();
-    }
-    let mut best_b = 0usize;
-    let mut best_d = x_local.abs(); // distance to byte 0 (x = 0)
-    for (b, ch) in run.text.char_indices() {
-        let end = b + ch.len_utf8();
-        let w = run_width_to_byte(run, end, font_cache, &faces);
-        let d = (x_local - w).abs();
-        if d < best_d {
-            best_d = d;
-            best_b = end;
-        }
-    }
-    best_b
-}
-
 /// The link of the words at a point of the slide, in the text of `target`.
 pub(crate) fn link_at(page: &SlidePage, target: PmlTarget, (x, y): (f64, f64), font_cache: &FontCache) -> Option<Rc<str>> {
-    let (walks, ..) = target_walk(page, target, font_cache)?;
     let (x, y) = text_turn(page, target).inverse().apply(x, y);
-    let mut runs = walks.iter().flat_map(|p| &p.runs);
-    runs.find(|run| in_box((run.x0, run.top, run.x1 - run.x0, run.height), x, y))?.run.link.clone()
+    let links = laid_text(page, target, font_cache)?.links();
+    links.into_iter().find(|(words, _)| in_box(*words, x, y)).map(|(_, link)| link)
 }
 
 // ─── Hit-test (text) ────────────────────────────────────────────────────────
-
-/// Resolve `(para, byte)` for `(x, y)` within one target's walked geometry.
-/// Finds the sub-run whose band contains `y` and whose x-span contains `x`;
-/// otherwise clamps to the geometrically nearest sub-run edge (a drag
-/// past the target snaps to its nearest text, never escapes the target). An
-/// empty target resolves to `(0, 0)`.
-fn resolve_in_target(walks: &[WalkPara], x: f64, y: f64, font_cache: &FontCache) -> (usize, usize) {
-    let mut best: Option<(f64, usize, usize)> = None; // (distance², para, byte)
-    let mut consider = |dist: f64, para: usize, byte: usize| {
-        if best.is_none_or(|(d, _, _)| dist < d) {
-            best = Some((dist, para, byte));
-        }
-    };
-    for (pi, wp) in walks.iter().enumerate() {
-        for wr in &wp.runs {
-            let in_band = y >= wr.top && y < wr.top + wr.height;
-            let in_x = x >= wr.x0 && x < wr.x1;
-            if in_band && in_x {
-                let byte = wr.byte_start + run_x_to_byte(&wr.run, x - wr.x0, font_cache);
-                return (pi, byte);
-            }
-            // Nearest-edge candidates (both ends of the box), with a squared
-            // distance in x and y so a point below the last line lands at the
-            // last line's nearest end, not a far earlier line.
-            let dy = if y < wr.top {
-                wr.top - y
-            } else if y >= wr.top + wr.height {
-                y - (wr.top + wr.height)
-            } else {
-                0.0
-            };
-            let dl = ((x - wr.x0).powi(2) + dy.powi(2)).sqrt();
-            let dr = ((x - wr.x1).powi(2) + dy.powi(2)).sqrt();
-            consider(dl, pi, wr.byte_start);
-            consider(dr, pi, wr.byte_end);
-        }
-    }
-    match best {
-        Some((_, para, byte)) => (para, byte),
-        None => (0, 0),
-    }
-}
 
 /// PML text hit-test. When `clamp` is `Some(target)` the point is
 /// resolved WITHIN that target regardless of where it lands (the drag-clamp — a
@@ -252,18 +176,17 @@ pub(crate) fn hit_test(
         Some(t) => t,
         None => topmost_text_target(page, x, y)?,
     };
-    let (walks, _, _) = target_walk(page, target, font_cache)?;
-    // The text is walked upright: resolve the point where it lies on the
+    // The text is laid upright: resolve the point where it lies on the
     // upright text.
-    let (x, y) = text_turn(page, target).inverse().apply(x, y);
-    let (para, byte) = resolve_in_target(&walks, x, y, font_cache);
+    let point = text_turn(page, target).inverse().apply(x, y);
+    let (para, byte) = laid_text(page, target, font_cache)?.byte_at(point, font_cache);
     Some(PmlPos { slide, target, para, byte })
 }
 
 /// The topmost text target under `(x, y)` in paint z-order (tables above shapes;
 /// each format reverse-scanned so a later-drawn overlapping item wins). A target
 /// qualifies only when its box, turned as it is drawn, contains the point AND
-/// it carries text.
+/// it carries text. The text of a shape can be larger than its box, and is there, too.
 fn topmost_text_target(page: &SlidePage, x: f64, y: f64) -> Option<PmlTarget> {
     for (ti, tbl) in page.tables.iter().enumerate().rev() {
         for (ci, cell) in tbl.cells.iter().enumerate() {
@@ -275,7 +198,11 @@ fn topmost_text_target(page: &SlidePage, x: f64, y: f64) -> Option<PmlTarget> {
         }
     }
     for (si, sh) in page.shapes.iter().enumerate().rev() {
-        if !sh.paragraphs.is_empty() && sh.transform.contains(sh.frame(), x, y) {
+        let has_point = || {
+            let (x_in, y_in) = sh.text_transform.inverse().apply(x, y);
+            sh.transform.contains(sh.frame(), x, y) || in_box(sh.covers, x_in, y_in)
+        };
+        if !sh.paragraphs.is_empty() && has_point() {
             return Some(PmlTarget::Shape(si));
         }
     }
@@ -302,83 +229,17 @@ pub(crate) fn selection_rects(
         .collect()
 }
 
-/// Per-line-merged highlight rects for a stored selection over its target,
-/// on its text as walked upright (page-absolute px before the text turns).
-/// The covered byte window per paragraph is intersected with
-/// each sub-run's `[byte_start, byte_end)`; partial coverage slices via
-/// `run_width_to_byte`; rects sharing a visual line (same `top`) are merged so
-/// translucent fills never double-darken at seams. A collapsed selection yields
-/// no rects (byte-identical no-op).
-fn upright_selection_rects(
-    page: &SlidePage,
-    sel: &PmlSelection,
-    font_cache: &FontCache,
-) -> Vec<SelRect> {
+/// The highlight rects of a stored selection, one for each line that it covers something of,
+/// on the text as it is laid upright (page-absolute px before the text turns). A collapsed
+/// selection yields no rects (byte-identical no-op).
+fn upright_selection_rects(page: &SlidePage, sel: &PmlSelection, font_cache: &FontCache) -> Vec<SelRect> {
     if sel.is_collapsed() {
         return Vec::new();
     }
-    let Some((walks, _, _)) = target_walk(page, sel.target, font_cache) else {
-        return Vec::new();
-    };
-    // One shaping scope for this selection's partial-coverage slices.
-    let faces = FaceCache::new();
-    let mut rects: Vec<SelRect> = Vec::new();
-    for (pi, wp) in walks.iter().enumerate() {
-        if pi < sel.start_para || pi > sel.end_para {
-            continue;
-        }
-        let lo = if pi == sel.start_para { sel.start_byte } else { 0 };
-        let hi = if pi == sel.end_para { sel.end_byte } else { usize::MAX };
-        // (top, height, x0, x1) intervals, grouped and merged per visual line.
-        let mut intervals: Vec<(f64, f64, f64, f64)> = Vec::new();
-        for wr in &wp.runs {
-            let cov_lo = wr.byte_start.max(lo);
-            let cov_hi = wr.byte_end.min(hi);
-            if cov_lo >= cov_hi {
-                continue;
-            }
-            let (x0, x1) = if cov_lo == wr.byte_start && cov_hi == wr.byte_end {
-                (wr.x0, wr.x1) // fully covered → whole box
-            } else {
-                let a = wr.x0 + run_width_to_byte(&wr.run, cov_lo - wr.byte_start, font_cache, &faces);
-                let b = wr.x0 + run_width_to_byte(&wr.run, cov_hi - wr.byte_start, font_cache, &faces);
-                (a.min(b), a.max(b))
-            };
-            intervals.push((wr.top, wr.height, x0, x1));
-        }
-        merge_line_intervals(&mut intervals, &mut rects);
-    }
-    rects
-}
-
-/// Merge covered x-intervals that share a visual line (same `top`), pushing the
-/// merged rects into `out`. Intervals are grouped by `top`, sorted by left, then
-/// coalesced when they touch/overlap (the WML `linkRects` idiom).
-fn merge_line_intervals(intervals: &mut [(f64, f64, f64, f64)], out: &mut Vec<SelRect>) {
-    // Sort by (top, x0) so same-line intervals are contiguous and left-ordered.
-    intervals.sort_by(|a, b| {
-        a.0.partial_cmp(&b.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
-    });
-    let mut i = 0;
-    while i < intervals.len() {
-        let (top, h, mut cx0, mut cx1) = intervals[i];
-        let mut j = i + 1;
-        while j < intervals.len() && (intervals[j].0 - top).abs() < 0.5 {
-            let (_, _, x0, x1) = intervals[j];
-            if x0 <= cx1 + 0.5 {
-                cx1 = cx1.max(x1);
-            } else {
-                out.push(SelRect { x: cx0, y: top, w: cx1 - cx0, h });
-                cx0 = x0;
-                cx1 = x1;
-            }
-            j += 1;
-        }
-        out.push(SelRect { x: cx0, y: top, w: cx1 - cx0, h });
-        i = j;
-    }
+    let Some(laid) = laid_text(page, sel.target, font_cache) else { return Vec::new() };
+    let covered = laid.paragraphs.iter().enumerate().filter_map(|(n, p)| Some((n, sel.bytes_of(n, &p.of.text())?)));
+    let boxes = covered.flat_map(|(n, bytes)| laid.boxes(n, &bytes, font_cache));
+    boxes.map(|(x, y, w, h)| SelRect { x, y, w, h }).collect()
 }
 
 // ─── Extraction (reuses the shared engine::fragment::DocFragment) ───────────
@@ -395,92 +256,58 @@ fn align_str(a: ParaAlign) -> String {
     .to_string()
 }
 
-/// Build a `FragRun` from a PML sub-run + its text slice. PML runs carry no
-/// underline/strike/highlight/link/vertAlign in v1, so those default off — the
-/// shared serializers already handle the neutral values.
-fn frag_run(run: &BodyRun, text: String) -> FragRun {
+/// `text` of `run` as it is copied: as it was typed, a line break as `\n`.
+fn frag_run(run: &BodyRun, text: &str) -> FragRun {
     FragRun {
-        text,
+        text: text.replace(BREAK, "\n"),
         bold: run.bold,
         italic: run.italic,
-        underline: "none",
-        strike: false,
-        double_strike: false,
+        underline: ["none", "single", "double"][usize::from(run.lines_under.min(2))],
+        strike: run.lines_through == 1,
+        double_strike: run.lines_through > 1,
         font_family: run.family.clone(),
-        font_size_pt: run.font_pt,
+        font_size_pt: run.line_pt,
         color: run.color.clone(),
-        highlight: None,
-        run_shading: None,
-        vert_align: "baseline",
-        link: None,
-        image: None,
-        footnote_mark: None,
+        vert_align: match run.rise {
+            rise if rise > 0.0 => "superscript",
+            rise if rise < 0.0 => "subscript",
+            _ => "baseline",
+        },
+        link: run.link.clone(),
+        ..FragRun::neutral()
     }
+}
+
+/// The bullet or the number of `p`, as it is copied with its first letter.
+fn frag_list(p: &BodyParagraph) -> Option<FragList> {
+    let bullet = p.bullet.as_deref()?;
+    let ordered = bullet.number.is_some();
+    let (value, fmt) = bullet.number.unwrap_or((0, "bullet"));
+    let level = bullet.level as i64;
+    // The lists of a slide have no ids: one of bullets and one of numbers are two.
+    Some(FragList { ordered, num_id: ordered.into(), level, value: value.into(), fmt: fmt.to_string(), marker: bullet.run.shown() })
 }
 
 /// Extract the LOGICAL-order `DocFragment` for a stored selection over its
 /// target (one shape/cell). Each covered paragraph becomes a
-/// `Block::Para`; runs are sliced from the walked sub-runs (which are already in
-/// logical/line order — PML has no bidi reorder in this path). An empty covered
+/// `Block::Para` with the runs that are covered of it. A blank covered
 /// paragraph emits a runs-empty `FragPara`. Reuses the shared `DocFragment`
 /// (NO PML-specific text serializer), so text/plain + text/html are shared.
-pub(crate) fn extract_range(
-    page: &SlidePage,
-    sel: &PmlSelection,
-    font_cache: &FontCache,
-) -> DocFragment {
-    let Some((walks, paras, _)) = target_walk(page, sel.target, font_cache) else {
-        return DocFragment { blocks: Vec::new() };
-    };
-    let mut blocks: Vec<Block> = Vec::new();
-    for (pi, wp) in walks.iter().enumerate() {
-        if pi < sel.start_para || pi > sel.end_para {
-            continue;
-        }
-        let lo = if pi == sel.start_para { sel.start_byte } else { 0 };
-        let hi = if pi == sel.end_para { sel.end_byte } else { usize::MAX };
-        let mut runs: Vec<FragRun> = Vec::new();
-        for wr in &wp.runs {
-            let cov_lo = wr.byte_start.max(lo);
-            let cov_hi = wr.byte_end.min(hi);
-            if cov_lo >= cov_hi {
-                continue;
-            }
-            // Slice the painted logical text (char-boundary safe: the walk's byte
-            // ranges are pushed whole run texts, and lo/hi originate from
-            // char-boundary hit-tests).
-            let slice = safe_slice(&wp.logical, cov_lo, cov_hi);
-            if !slice.is_empty() {
-                runs.push(frag_run(&wr.run, slice));
-            }
-        }
-        let align = paras.get(pi).map(|p| p.align).unwrap_or(ParaAlign::Left);
-        blocks.push(Block::Para(FragPara {
-            runs,
-            alignment: align_str(align),
-            dir: "ltr",
-            list: None,
-        }));
-    }
-    DocFragment { blocks }
-}
-
-/// Slice `s[lo..hi]` snapped inward to char boundaries (defensive — the callers
-/// pass char-boundary offsets, but a stored position under fallback metrics can
-/// arrive mid-cluster after a font-arrival reshape).
-fn safe_slice(s: &str, lo: usize, hi: usize) -> String {
-    let mut a = lo.min(s.len());
-    while a > 0 && !s.is_char_boundary(a) {
-        a -= 1;
-    }
-    let mut b = hi.min(s.len());
-    while b < s.len() && !s.is_char_boundary(b) {
-        b += 1;
-    }
-    if a >= b {
-        return String::new();
-    }
-    s[a..b].to_string()
+pub(crate) fn extract_range(page: &SlidePage, sel: &PmlSelection) -> DocFragment {
+    let paragraphs = target_text(page, sel.target).unwrap_or_default();
+    let copied = paragraphs.iter().enumerate().filter_map(|(n, p)| {
+        let covered = sel.bytes_of(n, &p.text())?;
+        let mut at = 0;
+        let runs = p.runs.iter().filter_map(|run| {
+            let (from, to) = (covered.start.max(at) - at, covered.end.min(at + run.text.len()).saturating_sub(at));
+            at += run.text.len();
+            (from < to).then(|| frag_run(run, &run.text[from..to]))
+        });
+        let runs: Vec<FragRun> = runs.collect();
+        let list = frag_list(p).filter(|_| covered.start == 0 && !runs.is_empty());
+        Some(Block::Para(FragPara { runs, alignment: align_str(p.align), dir: "ltr", list }))
+    });
+    DocFragment { blocks: copied.collect() }
 }
 
 // ─── Object (picture) hit-test + outline ────────────────────────────────────
@@ -633,8 +460,7 @@ mod tests {
         let (page, fc) = minimal_page();
         let (si, sh) = shape_with_text(&page, "Hello Title");
         // Select the whole first paragraph of the title: byte 0 .. logical end.
-        let (walks, _, _) = target_walk(&page, PmlTarget::Shape(si), &fc).unwrap();
-        let end_byte = walks[0].logical.len();
+        let end_byte = sh.paragraphs[0].text().len();
         assert!(end_byte > 0);
         let sel = PmlSelection {
             slide: 0,
@@ -648,8 +474,8 @@ mod tests {
         assert!(!rects.is_empty(), "a covered paragraph paints ≥1 rect");
         // The rect band sits inside the shape box.
         assert!(rects[0].y >= sh.y - 1.0);
-        // Extraction yields the painted logical text of the paragraph.
-        let frag = extract_range(&page, &sel, &fc);
+        // Extraction yields the text of the paragraph.
+        let frag = extract_range(&page, &sel);
         let text: String = frag
             .blocks
             .iter()
@@ -678,7 +504,7 @@ mod tests {
 
     #[test]
     fn partial_range_extracts_only_covered_bytes() {
-        let (page, fc) = minimal_page();
+        let (page, _) = minimal_page();
         let (si, _) = shape_with_text(&page, "Hello Title");
         // "Hello Title" — bytes 0..5 = "Hello".
         let sel = PmlSelection {
@@ -689,7 +515,7 @@ mod tests {
             end_para: 0,
             end_byte: 5,
         };
-        let frag = extract_range(&page, &sel, &fc);
+        let frag = extract_range(&page, &sel);
         let text: String = frag
             .blocks
             .iter()

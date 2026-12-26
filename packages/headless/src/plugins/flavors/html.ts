@@ -72,7 +72,7 @@ export function runToHtml(r: FragRun, images?: ImageResolver): string {
   if (r.image) return imgToHtml(r.image, images); // inline-image data-URL
   const content = r.footnoteMark != null ? `[${r.footnoteMark}]` : r.text;
   if (content === "") return "";
-  let h = escapeText(content);
+  let h = escapeText(content).replace(/\n/g, "<br>"); // a line break inside a paragraph
 
   const style: string[] = [];
   const ff = sanitizeFontFamily(r.fontFamily);

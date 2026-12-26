@@ -722,143 +722,13 @@ fn fills_colors_body_bullets_and_alignment() {
     assert_eq!(body.paragraphs.len(), 2, "two bulleted body lines");
 
     let p0 = &body.paragraphs[0];
-    assert_eq!(p0.bullet.as_deref(), Some("\u{2022}"), "char bullet •");
+    assert_eq!(bullet(p0), Some("\u{2022}"), "char bullet •");
     assert_eq!(p0.align, ParaAlign::Left, "first line left-aligned (no algn)");
 
     let p1 = &body.paragraphs[1];
-    assert_eq!(p1.bullet.as_deref(), Some("\u{2022}"));
+    assert_eq!(bullet(p1), Some("\u{2022}"));
     assert_eq!(p1.align, ParaAlign::Right, "second line right-aligned");
     assert_eq!(p1.runs[0].color, "#b91c1c", "right line red run colour");
-}
-
-// ─── bodyPr@wrap text wrapping (§21.1.2.1.1) ────────────────────────────────
-
-/// Build a single-run paragraph for the wrap-breaker tests. No font is loaded in
-/// these tests, so measurement uses the deterministic per-char estimate in
-/// `measure_segment_advance`: ~1.0 em/char for East-Asian glyphs, ~0.5 em/char
-/// for Latin. With `font_pt = 10`, one em (`pt_to_px(10)`) ≈ 13.333 px.
-fn wrap_run(text: &str, font_pt: f64) -> text_body::BodyRun {
-    text_body::BodyRun {
-        text: text.to_string(),
-        font_pt,
-        bold: false,
-        italic: false,
-        family: "Test".into(),
-        family_east_asia: "Test".into(),
-        family_complex: "Test".into(),
-        color: "#000000".into(),
-        lines_under: 0,
-        lines_through: 0,
-        link: None,
-    }
-}
-
-fn wrap_para(text: &str, font_pt: f64) -> text_body::BodyParagraph {
-    text_body::BodyParagraph {
-        runs: vec![wrap_run(text, font_pt)],
-        align: text_body::ParaAlign::Left,
-        bullet: None,
-        indent_first_px: 0.0,
-        indent_rest_px: 0.0,
-    }
-}
-
-#[test]
-fn wrap_cjk_run_breaks_into_multiple_lines() {
-    // A long CJK run in a narrow box wraps (CJK breaks between any two glyphs).
-    // 6 ideographs at ~1 em each (~13.33 px) in a 30 px box → 2 px/line: 3 lines.
-    use crate::engine::fonts::FontCache;
-    let fc = FontCache::new();
-    let para = wrap_para("文字内容测试", 10.0);
-    let avail = 30.0_f64;
-    let lines = text_body::layout_paragraph_lines(&para, avail, text_body::WrapMode::Square, &fc, &crate::engine::fonts::FaceCache::new());
-    assert!(lines.len() > 1, "narrow CJK caption must wrap to >1 line, got {}", lines.len());
-    // Every glyph is preserved across the wrapped lines, in order.
-    let joined: String =
-        lines.iter().flat_map(|l| l.runs.iter()).map(|r| r.text.clone()).collect();
-    assert_eq!(joined, "文字内容测试", "no glyphs lost/reordered by wrapping");
-    // The wrap-aware block height is ~ n_lines * the single line height.
-    let line_h = text_body::run_line_metrics(&wrap_run("文", 10.0), &fc).1;
-    let block_h = text_body::stack_height(&[para], avail, text_body::WrapMode::Square, &fc);
-    let expected = lines.len() as f64 * line_h;
-    assert!((block_h - expected).abs() < 1e-6, "block_h {block_h} ≈ n_lines*line_h {expected}");
-}
-
-#[test]
-fn wrapped_paragraph_preserves_text_for_search_match_count() {
-    // The PML active-match index numbers occurrences from the RAW paragraph runs
-    // (search_pml_slide / count_paragraph_matches), while the paint pass matches
-    // the LAID-OUT sub-runs after Square wrap. If wrapping changed the text (e.g.
-    // dropped a soft-break space) the two match counts would diverge and the
-    // active emphasis would light the wrong occurrence. Pin that the laid-out
-    // sub-runs concatenate back to the EXACT original text — so the count is
-    // identical for ANY needle, including multi-word ones straddling a wrap.
-    use crate::engine::fonts::FontCache;
-    let fc = FontCache::new();
-    let text = "foo bar foo baz foo qux foo";
-    let para = wrap_para(text, 10.0);
-    let lines = text_body::layout_paragraph_lines(&para, 60.0, text_body::WrapMode::Square, &fc, &crate::engine::fonts::FaceCache::new());
-    assert!(lines.len() >= 2, "must wrap to >1 line, got {}", lines.len());
-    let painted: String =
-        lines.iter().flat_map(|l| l.runs.iter()).map(|r| r.text.as_str()).collect();
-    assert_eq!(painted, text, "Square-wrap must preserve the exact text (active-index invariant)");
-}
-
-#[test]
-fn wrap_none_keeps_single_line() {
-    // wrap=None lays the whole CJK run on ONE line regardless of box width.
-    use crate::engine::fonts::FontCache;
-    let fc = FontCache::new();
-    let para = wrap_para("文字内容测试", 10.0);
-    let lines = text_body::layout_paragraph_lines(&para, 30.0, text_body::WrapMode::None, &fc, &crate::engine::fonts::FaceCache::new());
-    assert_eq!(lines.len(), 1, "wrap=none → exactly one line");
-    assert_eq!(lines[0].runs.iter().map(|r| r.text.clone()).collect::<String>(), "文字内容测试");
-}
-
-#[test]
-fn wrap_latin_breaks_at_space_not_mid_word() {
-    // A multi-word Latin run wraps at a SPACE, never mid-word. "alpha beta gamma"
-    // at ~0.5 em/char (~6.67 px) — "alpha " is ~6 chars ≈ 40 px. A 60 px box fits
-    // "alpha " but not "alpha beta", so the break lands before "beta".
-    use crate::engine::fonts::FontCache;
-    let fc = FontCache::new();
-    let para = wrap_para("alpha beta gamma", 10.0);
-    let lines = text_body::layout_paragraph_lines(&para, 60.0, text_body::WrapMode::Square, &fc, &crate::engine::fonts::FaceCache::new());
-    assert!(lines.len() > 1, "multi-word Latin must wrap, got {}", lines.len());
-    // No line's text splits a word: each whitespace-trimmed line is whole words.
-    for line in &lines {
-        let txt: String = line.runs.iter().map(|r| r.text.clone()).collect();
-        let t = txt.trim();
-        assert!(
-            t.is_empty() || t.split_whitespace().all(|p| ["alpha", "beta", "gamma"].contains(&p)),
-            "line '{t}' must be whole words, never a mid-word split"
-        );
-    }
-    // First line starts the document; it must contain "alpha" (the first word).
-    let first: String = lines[0].runs.iter().map(|r| r.text.clone()).collect();
-    assert!(first.contains("alpha"), "first wrapped line starts with 'alpha'");
-    assert!(!first.contains("gamma"), "'gamma' must NOT fit on the first 60px line");
-}
-
-#[test]
-fn wrap_block_is_vertically_centered_for_ctr_anchor() {
-    // For anchor=ctr the wrapped block centres in the box: the first baseline sits
-    // below the box top by ~ (h - block_h)/2 + ascent. Mirror the painter's math.
-    use crate::engine::fonts::FontCache;
-    let fc = FontCache::new();
-    let para = wrap_para("文字内容测试", 10.0);
-    let avail = 30.0_f64;
-    let box_h = 200.0_f64;
-    let block_h = text_body::stack_height(&[para.clone()], avail, text_body::WrapMode::Square, &fc);
-    let lines = text_body::layout_paragraph_lines(&para, avail, text_body::WrapMode::Square, &fc, &crate::engine::fonts::FaceCache::new());
-    let ascent = lines[0].ascent;
-    // The painter offsets text_y by (box_h - block_h)/2 then adds the first
-    // line's ascent to reach the baseline.
-    let text_y = ((box_h - block_h) / 2.0).max(0.0);
-    let first_baseline = text_y + ascent;
-    let expected = (box_h - block_h) / 2.0 + ascent;
-    assert!(block_h < box_h, "multi-line block fits within the tall box");
-    assert!((first_baseline - expected).abs() < 1e-6, "first baseline centred");
 }
 
 // ─── Slide pictures ─────────────────────────────────────────────────────────
@@ -942,6 +812,11 @@ fn styled_picture_slide(src_rect: &str, ln: &str) -> String {
 type PictureOps = (Vec<crate::engine::displaylist::DrawCmd>, Vec<(String, f64, (f64, f64, f64, f64))>);
 
 /// Everything the first slide of `deck` records.
+/// The bullet or the number of a paragraph as a text.
+fn bullet(p: &text_body::BodyParagraph) -> Option<&str> {
+    p.bullet.as_ref().map(|bullet| bullet.run.text.as_str())
+}
+
 fn slide_cmds(deck: Vec<u8>) -> Vec<crate::engine::displaylist::DrawCmd> {
     use crate::engine::displaylist::RecordingPainter;
     use crate::engine::fonts::FontCache;
@@ -1502,11 +1377,10 @@ fn a_text_stands_in_the_rectangle_of_its_outline() {
     moves(&custom(""), "", "", (0.0, 0.0));
 }
 
-/// Text that is too tall for the rectangle in its outline is still held by its
-/// middle or its foot, over the rectangle and as far up as a plain box holds
-/// it, so no line leaves the shape that a plain box would show in it.
+/// A text that is too high for the rectangle in its outline is still held there, by its middle
+/// or by its foot, and runs over the rest of the shape.
 #[test]
-fn a_text_too_tall_for_its_outline_keeps_its_middle() {
+fn a_text_too_tall_for_its_outline_is_held_where_a_short_one_is() {
     let baselines = |geometry: &str, count: usize, anchor: &str| {
         let paragraph = r#"<a:p><a:r><a:rPr lang="en-US" sz="1200"/><a:t>Turned</a:t></a:r></a:p>"#;
         let slide = shape_slide(geometry, "", &format!(r#"anchor="{anchor}""#)).replace(paragraph, &paragraph.repeat(count));
@@ -1515,11 +1389,16 @@ fn a_text_too_tall_for_its_outline_keeps_its_middle() {
         drawn.iter().map(|(_, _, at)| at.1).collect::<Vec<_>>()
     };
     // One line has room, two have room in the box alone, and four nowhere.
-    for (count, anchor) in [(1, "ctr"), (2, "ctr"), (2, "b"), (4, "ctr"), (4, "b")] {
+    let moved = |count, anchor| {
         let (oval, plain) = (baselines("ellipse", count, anchor), baselines("rect", count, anchor));
-        let up = if (count, anchor) == (2, "b") { plain[0] - oval[0] } else { 0.0 };
-        assert!((0.0..3.0).contains(&up), "{count} {anchor}: {up}");
+        let up = plain[0] - oval[0];
         assert!(oval.iter().zip(&plain).all(|(o, p)| (p - o - up).abs() < 1e-6), "{count} {anchor}: {oval:?} {plain:?}");
+        up
+    };
+    let foot = moved(1, "b");
+    assert!(foot > 1.0, "{foot}");
+    for count in [1, 2, 4] {
+        assert!(moved(count, "ctr").abs() < 1e-6 && (moved(count, "b") - foot).abs() < 1e-6, "{count}");
     }
 }
 
@@ -1831,32 +1710,6 @@ fn tree_deck(content: &str) -> Vec<u8> {
   <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{content}</p:spTree></p:cSld>
 </p:sld>"#
     ))
-}
-
-/// Slides lay their text out with the rules that sheets use, but do not read all of it
-/// yet: a break, a field, a blank paragraph and lines under and through the letters change
-/// nothing on them.
-#[test]
-fn a_slide_leaves_out_what_only_sheets_read() {
-    let deck = |paragraphs: &str| {
-        let shape = sp_xml("rect", "", GROUP, "TEXT");
-        let (before, rest) = shape.split_once("<a:p>").expect("a paragraph");
-        let (_, after) = rest.split_once("</a:p>").expect("its end");
-        slide_cmds(tree_deck(&format!("{before}{paragraphs}{after}")))
-    };
-    let run = |props: &str, text: &str| format!("<a:r><a:rPr sz=\"1200\" {props}/><a:t>{text}</a:t></a:r>");
-    let plain = deck(&format!("<a:p>{}{}</a:p><a:p>{}</a:p>", run("", "one"), run("", "two"), run("", "three")));
-    let full = deck(
-        &format!(
-            r#"<a:p>{}<a:br/>{}<a:fld id="{{0}}" type="slidenum"><a:t>9</a:t></a:fld></a:p><a:p><a:endParaRPr sz="4000"/></a:p><a:p>{}</a:p>"#,
-            run(r#"u="sng""#, "one"),
-            run(r#"strike="sngStrike""#, "two"),
-            run("", "three")
-        ),
-    );
-    let texts = plain.iter().filter(|cmd| matches!(cmd, crate::engine::displaylist::DrawCmd::FillText { .. })).count();
-    assert_eq!(texts, 3);
-    assert_eq!(full, plain);
 }
 
 /// [`GROUP`] with `attrs`, its child space its own box (as PowerPoint writes
@@ -2797,7 +2650,7 @@ fn a_paragraph_has_the_bullet_that_something_names() {
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let body = &pages[0].shapes[0];
     assert_eq!(body.paragraphs.len(), 3);
-    let bullets: Vec<_> = body.paragraphs.iter().map(|p| p.bullet.as_deref()).collect();
+    let bullets: Vec<_> = body.paragraphs.iter().map(bullet).collect();
     assert_eq!(bullets, [None, Some("\u{25BA}"), None]);
 }
 
@@ -2981,10 +2834,10 @@ fn txstyles_sizes_bold_and_bullets_inherit_by_level() {
         .expect("body shape");
     let p0 = &body.paragraphs[0];
     assert_eq!(p0.runs[0].font_pt, 28.0, "bodyStyle lvl1pPr defRPr sz=2800");
-    assert_eq!(p0.bullet.as_deref(), Some("\u{2022}"), "lvl1pPr buChar '•'");
+    assert_eq!(bullet(p0), Some("\u{2022}"), "lvl1pPr buChar '•'");
     let p1 = &body.paragraphs[1];
     assert_eq!(p1.runs[0].font_pt, 24.0, "bodyStyle lvl2pPr defRPr sz=2400");
-    assert_eq!(p1.bullet.as_deref(), Some("\u{2013}"), "lvl2pPr buChar '–'");
+    assert_eq!(bullet(p1), Some("\u{2013}"), "lvl2pPr buChar '–'");
     let p2 = &body.paragraphs[2];
     assert_eq!(p2.runs[0].font_pt, 12.0, "explicit rPr sz=1200 beats the chain");
     assert!(!p2.runs[0].bold, "explicit rPr b=0 beats the chain");
@@ -3078,10 +2931,10 @@ fn autonum_bullets_number_restart_and_start_at() {
         .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text == "One"))
         .expect("body shape");
     let bullets: Vec<&str> =
-        body.paragraphs.iter().map(|p| p.bullet.as_deref().unwrap_or("")).collect();
-    // Lvl-0 counter: 1, 2, (lvl-1 counter: a), 3, then the exotic scheme takes
-    // 4 from the SAME lvl-0 counter but formats via the arabicPeriod fallback.
-    assert_eq!(bullets, vec!["1.", "2.", "a)", "3.", "4."]);
+        body.paragraphs.iter().map(|p| bullet(p).unwrap_or("")).collect();
+    // Lvl-0 counter: 1, 2, (lvl-1 counter: a), 3, then the exotic scheme begins a list
+    // of its own, which reads as arabicPeriod does.
+    assert_eq!(bullets, vec!["1.", "2.", "a)", "3.", "1."]);
 
     let boxed = pages[0]
         .shapes
@@ -3089,7 +2942,7 @@ fn autonum_bullets_number_restart_and_start_at() {
         .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text == "Five"))
         .expect("second text box");
     let bullets2: Vec<&str> =
-        boxed.paragraphs.iter().map(|p| p.bullet.as_deref().unwrap_or("")).collect();
+        boxed.paragraphs.iter().map(|p| bullet(p).unwrap_or("")).collect();
     // A NEW text body restarts numbering; startAt=5 seeds the lvl-0 counter;
     // the lvl-1 romanLcPeriod starts its own counter at 1 → "i.".
     assert_eq!(bullets2, vec!["5.", "i."]);
@@ -4045,65 +3898,6 @@ fn cjk_font_families_export_theme_and_ea_names() {
     );
 }
 
-#[test]
-fn run_slot_segments_split_cjk_from_latin() {
-    // The per-slot pen loop's segmentation (the wml/linebreak.rs pattern): a
-    // mixed run splits at every CJK↔latin boundary, CJK segments carrying the
-    // EA family, latin segments the default family.
-    let run = text_body::BodyRun {
-        text: "支持npm下载".to_string(),
-        font_pt: 14.0,
-        bold: false,
-        italic: false,
-        family: "carlito".to_string(),
-        family_east_asia: "noto sans cjk".to_string(),
-        family_complex: "carlito".to_string(),
-        color: "#000000".to_string(),
-        lines_under: 0,
-        lines_through: 0,
-        link: None,
-    };
-    let segs = text_body::run_slot_segments(&run);
-    assert_eq!(
-        segs,
-        vec![
-            ("支持".to_string(), "noto sans cjk".to_string()),
-            ("npm".to_string(), "carlito".to_string()),
-            ("下载".to_string(), "noto sans cjk".to_string()),
-        ]
-    );
-}
-
-#[test]
-fn cjk_estimate_is_full_width_per_char() {
-    // With NO face loaded (shaping unavailable), the measured advance must
-    // budget ~1.0 em per CJK char (the canvas system-font fallback paints CJK
-    // full-width) and ~0.5 em per latin char — a uniform 0.5 em
-    // estimate would start the next run INSIDE the painted CJK glyphs.
-    use crate::engine::fonts::FontCache;
-    use crate::engine::units::pt_to_px;
-    let run = text_body::BodyRun {
-        text: "支持npm下载".to_string(),
-        font_pt: 18.0,
-        bold: false,
-        italic: false,
-        family: "carlito".to_string(),
-        family_east_asia: "noto sans cjk".to_string(),
-        family_complex: "carlito".to_string(),
-        color: "#000000".to_string(),
-        lines_under: 0,
-        lines_through: 0,
-        link: None,
-    };
-    let adv = text_body::measure_run_advance(&run, &FontCache::new(), &crate::engine::fonts::FaceCache::new());
-    let em = pt_to_px(18.0);
-    let expected = 4.0 * em * 1.0 + 3.0 * em * 0.5; // 4 CJK chars + "npm"
-    assert!(
-        (adv - expected).abs() < 0.01,
-        "estimate budgets 1 em/CJK char: got {adv}, want {expected}"
-    );
-}
-
 // ─── custGeom freeform ──────────────────────────────────────────────
 
 // A slide whose only content shape carries an `<a:custGeom>` freeform path
@@ -4453,9 +4247,9 @@ fn shape_text_honors_bodypr_vertical_anchor() {
             .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text == t))
             .unwrap_or_else(|| panic!("shape with run {t}"))
     };
-    assert_eq!(find("CenteredCap").anchor, VAnchor::Center, "bodyPr anchor=ctr → Center");
-    assert_eq!(find("BottomCap").anchor, VAnchor::Bottom, "bodyPr anchor=b → Bottom");
-    assert_eq!(find("TopCap").anchor, VAnchor::Top, "absent bodyPr anchor → Top default");
+    assert_eq!(find("CenteredCap").room.anchor, VAnchor::Center, "bodyPr anchor=ctr → Center");
+    assert_eq!(find("BottomCap").room.anchor, VAnchor::Bottom, "bodyPr anchor=b → Bottom");
+    assert_eq!(find("TopCap").room.anchor, VAnchor::Top, "absent bodyPr anchor → Top default");
 }
 
 // ─── Full-text search (PML arm of `Viewer::search_page`) ────────────────────
@@ -4598,7 +4392,7 @@ fn search_does_not_mutate_the_page_model() {
 /// The ACTIVE-match ordering guarantee. `search_pml_slide` numbers a slide's
 /// matches as ONE flat list (all shapes' paragraphs, THEN all table cells'); the
 /// paint walk visits shapes/cells one at a time and threads a running counter
-/// (`count_paragraph_matches` for each shape/cell, in that exact order) to
+/// (`count_places` for each shape/cell, in that exact order) to
 /// recover each match's slide-global index. This test pins that the paint-order
 /// accumulation lands the focused match at the SAME index the flat search list
 /// assigns — i.e. paint match order == search match order. If they diverged, the
@@ -4606,6 +4400,7 @@ fn search_does_not_mutate_the_page_model() {
 #[test]
 fn pml_active_index_paint_order_matches_search_order() {
     use crate::engine::fonts::FontCache;
+    use crate::engine::text_lines::{count_places, BodyHighlight};
     // "bullet" occurs twice (First bullet, Second bullet) — two distinct global
     // indices. The minimal deck lays them out as separate paragraphs in one shape.
     let renderer = PmlRenderer::from_pptx(minimal_pptx()).expect("minimal pptx must load");
@@ -4616,10 +4411,10 @@ fn pml_active_index_paint_order_matches_search_order() {
     let total = pml_slide_match_count(page, needle, opts);
     assert_eq!(total, 2, "fixture has two 'bullet' matches");
 
-    // Rebuild the paint-walk's slide-global numbering from `count_paragraph_matches`
+    // Rebuild the paint-walk's slide-global numbering from `count_places`
     // in the SAME shapes-then-cells order the paint walk uses, and record, for each
     // global index, the (container, paragraph, in-paragraph ordinal) it maps to.
-    let sh = text_body::BodyHighlight {
+    let sh = BodyHighlight {
         needle,
         opts,
         fill: "#FFE066",
@@ -4628,12 +4423,12 @@ fn pml_active_index_paint_order_matches_search_order() {
     };
     // Per-shape match counts via the paint-walk counter.
     let shape_counts: Vec<usize> =
-        page.shapes.iter().map(|s| text_body::count_paragraph_matches(&s.paragraphs, Some(&sh))).collect();
+        page.shapes.iter().map(|s| count_places(&s.paragraphs, Some(&sh))).collect();
     let cell_counts: Vec<usize> = page
         .tables
         .iter()
         .flat_map(|t| t.cells.iter())
-        .map(|c| text_body::count_paragraph_matches(&c.paragraphs, Some(&sh)))
+        .map(|c| count_places(&c.paragraphs, Some(&sh)))
         .collect();
 
     // The paint-walk accumulation must sum to the same total as the flat search.
@@ -4659,44 +4454,6 @@ fn pml_active_index_paint_order_matches_search_order() {
     // The two matches occupy global indices 0 and 1 (both in the body shape's two
     // bullet paragraphs) — exactly the indices `search_pml_slide` emits.
     assert_eq!(walk_total, 2, "global indices 0 and 1 are both reachable");
-}
-
-/// Bullet lockstep guard: the walked logical is BULLET-PREFIXED ("1. …"), but
-/// `search_pml_slide`/`count_paragraph_matches` number matches over the RAW
-/// runs. The paint pass strips the prefix before matching (offset-shifted) —
-/// pin that the stripped walked logical is byte-identical to the raw text, so
-/// a numeric needle ("1") cannot match the "1." ordinal and desync the
-/// slide-global active index.
-#[test]
-fn paint_search_text_excludes_the_bullet_prefix() {
-    use crate::engine::fonts::FontCache;
-    let fc = FontCache::new();
-    let para = text_body::BodyParagraph {
-        runs: vec![wrap_run("1 apple and 1 pear", 10.0)],
-        align: text_body::ParaAlign::Left,
-        bullet: Some("1.".to_string()),
-        indent_first_px: 0.0,
-        indent_rest_px: 0.0,
-    };
-    let walks =
-        text_body::walk_paragraph_stack(&[para.clone()], 0.0, 0.0, 10_000.0, text_body::WrapMode::Square, &fc);
-    assert_eq!(walks[0].logical, "1. 1 apple and 1 pear", "walk logical is bullet-prefixed");
-
-    // The paint pass's searchable slice (prefix "{bullet} " stripped).
-    let prefix_len = para.bullet.as_ref().unwrap().len() + 1;
-    let searchable = &walks[0].logical[prefix_len..];
-    assert_eq!(searchable, "1 apple and 1 pear", "stripped slice == the raw runs");
-
-    // Match parity with the search/count side (raw runs): the "1." ordinal must
-    // not add a third "1" match.
-    let opts = crate::SearchOpts::default();
-    let raw: String = para.runs.iter().map(|r| r.text.as_str()).collect();
-    assert_eq!(
-        crate::find_matches(searchable, "1", opts).len(),
-        crate::find_matches(&raw, "1", opts).len(),
-        "paint-side and search-side match counts agree for a numeric needle"
-    );
-    assert_eq!(crate::find_matches(searchable, "1", opts).len(), 2);
 }
 
 /// The lines of a slide (`p:cxnSp`, §19.3.1.19) stay on it: those of the three slides are

@@ -54,9 +54,8 @@ use crate::engine::geom::trace_path;
 use crate::engine::images::{ImageBytes, PartBytes};
 use crate::engine::paint::Painter;
 use crate::engine::shape::{set_shape_fill_style, stroke_dashed, ShapeFill, ShapePaint, AT_SHAPE};
-use crate::engine::text_body::{
-    self, count_paragraph_matches, paint_paragraph_stack, stack_height, BodyHighlight, VAnchor, WrapMode,
-};
+use crate::engine::text_body;
+use crate::engine::text_lines::{count_places, lay, paint_text, BodyHighlight};
 use crate::engine::units::emu_to_px;
 
 use shape::SlidePage;
@@ -275,19 +274,19 @@ impl PmlRenderer {
         // Running slide-global search-match counter, advanced in `search_pml_slide`
         // order (all shapes' paragraphs, then all table cells') so the active-match
         // emphasis can recover each match's global index. Advanced even for CULLED
-        // shapes/cells (via `count_paragraph_matches`) so the index never drifts.
+        // shapes/cells (via `count_places`) so the index never drifts.
         let mut matched_so_far: usize = 0;
         for sh in &page.shapes {
-            // Windowed cull: skip a shape whose box (and its text, which is inset
-            // INSIDE the box) misses the window, each as it lies once turned. The
-            // culled shape's matches still advance the global counter (cull-blind
-            // numbering in search_pml_slide).
-            let meets_window = [sh.transform, sh.text_transform].iter().any(|turn| {
-                let (x, y, w, h) = turn.bounds(sh.frame());
+            // Windowed cull: skip a shape whose box and whose text, which can be larger,
+            // miss the window, each as it lies once turned. The culled shape's matches
+            // still advance the global counter (cull-blind numbering in
+            // search_pml_slide).
+            let meets_window = [(sh.transform, sh.frame()), (sh.text_transform, sh.covers)].iter().any(|(turn, covers)| {
+                let (x, y, w, h) = turn.bounds(*covers);
                 crate::cull::keep(clip, x, y, x + w, y + h)
             });
             if !meets_window {
-                matched_so_far += count_paragraph_matches(&sh.paragraphs, search);
+                matched_so_far += count_places(&sh.paragraphs, search);
                 continue;
             }
             // The geometry, its fill and its outline turn with the shape
@@ -299,20 +298,13 @@ impl PmlRenderer {
                 Ok(())
             })?;
 
-            // The inset text box (bodyPr@lIns/tIns/rIns/bIns): wrapping fills
-            // `text_w`, the text origin sits inside the insets, and the vertical
-            // anchor offsets the WRAP-AWARE block (bodyPr@anchor). The
-            // formula is the shared `shape_text_box` so paint + the text
-            // selection reads use identical geometry. It is laid out upright
-            // in the frame and drawn under the text's own turn.
+            // The text is laid upright in the frame and drawn under its own turn.
             //
             // Deviation, declared: text turned by `bodyPr@rot`, or held upright
             // in a turned shape, is laid out across the unturned frame, not
             // re-wrapped to the box it then stands in; not measured.
-            let (text_x, text_y, text_w) = shape_text_box(sh, font_cache);
-            matched_so_far += sh.text_transform.paint(p, || {
-                paint_paragraph_stack(p, &sh.paragraphs, text_x, text_y, text_w, sh.wrap, font_cache, search, matched_so_far)
-            })?;
+            let laid = lay(&sh.paragraphs, &sh.room, font_cache);
+            matched_so_far += sh.text_transform.paint(p, || paint_text(p, &laid, font_cache, search, matched_so_far))?;
         }
 
         // Connectors (§19.3.1.19 `p:cxnSp`) paint after the shapes: stroke
@@ -353,11 +345,12 @@ impl PmlRenderer {
         // solid fill → 4 solid borders → inset text (DML/Excel paint order).
         for tbl in &page.tables {
             for cell in &tbl.cells {
-                // Windowed cull per cell (a table is a grid of independently-boxed
-                // cells; the text is inset inside the cell box). A culled cell's
+                // Windowed cull per cell: a table is a grid of independently-boxed
+                // cells, each with a text that can be larger. A culled cell's
                 // matches still advance the global counter (cull-blind numbering).
-                if !crate::cull::keep(clip, cell.x, cell.y, cell.x + cell.w, cell.y + cell.h) {
-                    matched_so_far += count_paragraph_matches(&cell.paragraphs, search);
+                let covers = [(cell.x, cell.y, cell.w, cell.h), cell.covers];
+                if !covers.iter().any(|&(x, y, w, h)| crate::cull::keep(clip, x, y, x + w, y + h)) {
+                    matched_so_far += count_places(&cell.paragraphs, search);
                     continue;
                 }
                 if let Some(fill) = &cell.fill_hex {
@@ -367,22 +360,8 @@ impl PmlRenderer {
                 // Four edge borders, each a solid stroke along the cell edge.
                 paint_cell_edges(p, cell);
 
-                // Cell text: PowerPoint always wraps cell text to the inset
-                // text-box width (`text_w`), anchored vertically within the cell
-                // (top/centre/bottom). The formula is the shared
-                // `cell_text_box` so paint + the selection reads agree.
-                let (cell_x, top, cell_w) = cell_text_box(cell, font_cache);
-                matched_so_far += paint_paragraph_stack(
-                    p,
-                    &cell.paragraphs,
-                    cell_x,
-                    top,
-                    cell_w,
-                    WrapMode::Square,
-                    font_cache,
-                    search,
-                    matched_so_far,
-                )?;
+                let laid = lay(&cell.paragraphs, &cell.room, font_cache);
+                matched_so_far += paint_text(p, &laid, font_cache, search, matched_so_far)?;
             }
         }
 
@@ -418,57 +397,6 @@ impl PmlRenderer {
         select::paint_object_outline_pass(p, page, idx, selected_object);
         Ok(())
     }
-}
-
-// ─── Shared text-box geometry ────────────────────────────────────────────────
-//
-// The inset text-box origin/width for a shape or table cell. BOTH the paint
-// (`render_page_clipped`) AND the selection reads (`pml::select`) call these, and
-// walk the lines in them with `engine::text_body::walk_paragraph_stack`, so their
-// geometry can never drift.
-
-/// The inset text box `(text_x, text_y, text_w)` for a shape's paragraph stack:
-/// the insets inside the text rectangle of its outline (§20.1.9.22), plus the
-/// vertical anchor offset (§21.1.2.1.1). Paint and selection share it.
-///
-/// Text that is held by its middle or its foot and is too tall for the
-/// rectangle runs over the top of it. Deviation, declared: only as far up as
-/// the inset from the top of the frame, where Excel was seen to let the text of
-/// a rectangle run on.
-pub(crate) fn shape_text_box(sh: &shape::SlideShape, font_cache: &FontCache) -> (f64, f64, f64) {
-    let text_x = sh.x + sh.insets.left;
-    let text_w = (sh.w - sh.insets.left - sh.insets.right).max(0.0);
-    let avail_h = sh.h - sh.insets.top - sh.insets.bottom;
-    let highest = -sh.paint.text.for_text(&sh.transform, &sh.text_transform, false).top;
-    let band_top = sh.y + sh.insets.top;
-    let text_y = match sh.anchor {
-        VAnchor::Top => band_top,
-        VAnchor::Center => {
-            let block_h = stack_height(&sh.paragraphs, text_w, sh.wrap, font_cache);
-            band_top + ((avail_h - block_h) / 2.0).max(highest)
-        }
-        VAnchor::Bottom => {
-            let block_h = stack_height(&sh.paragraphs, text_w, sh.wrap, font_cache);
-            band_top + (avail_h - block_h).max(highest)
-        }
-    };
-    (text_x, text_y, text_w)
-}
-
-/// The inset text box `(text_x, text_y, text_w)` for a table cell's paragraph
-/// stack — the cell inset origin plus the vertical anchor offset (§21.1.3.17).
-/// Extracted verbatim from `render_page_clipped`'s per-cell block. Cell text
-/// always wraps (`WrapMode::Square`).
-pub(crate) fn cell_text_box(cell: &table::TableCell, font_cache: &FontCache) -> (f64, f64, f64) {
-    let block_h =
-        stack_height(&cell.paragraphs, cell.text_w, WrapMode::Square, font_cache);
-    let avail = (cell.h - (cell.text_y - cell.y) - (cell.text_y - cell.y)).max(0.0);
-    let top = match cell.anchor {
-        table::CellAnchor::Top => cell.text_y,
-        table::CellAnchor::Center => cell.text_y + ((avail - block_h) / 2.0).max(0.0),
-        table::CellAnchor::Bottom => cell.text_y + (avail - block_h).max(0.0),
-    };
-    (cell.text_x, top, cell.text_w)
 }
 
 /// Stroke a table cell's four edge borders (each an optional line). A border

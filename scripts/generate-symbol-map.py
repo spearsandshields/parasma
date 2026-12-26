@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Generate the symbol-font re-encoding tables in
-crates/parasma-wasm/src/wml/symbol_font.rs.
+crates/parasma-wasm/src/engine/symbol_font.rs.
 
 Symbol, Wingdings, Wingdings 2, Wingdings 3 and Webdings are fonts whose
 character codes do not mean what Unicode says they mean: in Wingdings, "ü"
@@ -36,7 +36,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OUTPUT = ROOT / "crates/parasma-wasm/src/wml/symbol_font.rs"
+OUTPUT = ROOT / "crates/parasma-wasm/src/engine/symbol_font.rs"
 CORE_PKG = ROOT / "packages/parasma-core"
 
 SYMBOL_URL = "https://www.unicode.org/Public/MAPPINGS/VENDORS/ADOBE/symbol.txt"

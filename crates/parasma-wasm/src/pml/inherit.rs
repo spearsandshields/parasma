@@ -6,11 +6,12 @@
 
 use std::borrow::Cow;
 
-use ooxml_dml::types::{CTTextBodyProperties, ShapeStyle, TextBody};
+use ooxml_dml::types::{CTTextBodyProperties, EGTextAutofit, ShapeStyle, TextBody};
 
 use super::deck::{Layout, Slide};
 use super::tree::{Ph, Sp};
 use crate::engine::shape::ShapeProps;
+use crate::engine::color::parse_dml_pct;
 use crate::engine::text_body::{named_by, BodyRules, TextStyleChain};
 use crate::engine::transform::EmuBox;
 
@@ -149,7 +150,26 @@ pub(super) fn of_cell<'a>(text: &'a TextBody, slide: &'a Slide) -> TextStyleChai
     TextStyleChain { layers: [text.lst_style.as_deref(), slide.default_text.as_deref()].into_iter().flatten().map(Cow::Borrowed).collect() }
 }
 
-/// How the texts of a slide are read.
-pub(super) fn rules() -> BodyRules<'static> {
-    BodyRules { default_pt: DEFAULT_PT, shows_links: true, ..Default::default() }
+/// How high a line is by the size of its largest letters. As measured in PowerPoint for Arial,
+/// Calibri and Tahoma, whose own tables have other numbers. Guessed for all other faces.
+pub(super) const EM_LINE: f64 = 1.2;
+
+/// How the texts of a slide are read, one with the properties `body` if it stands in a shape.
+///
+/// How much smaller it is than its letters are in the file is as PowerPoint has stored it
+/// (`a:normAutofit`, §21.1.2.1.3). Declared: it is not worked out anew.
+pub(super) fn rules<'a>(body: Option<&CTTextBodyProperties>, slide: &'a Slide) -> BodyRules<'a> {
+    let fit = body.and_then(|body| match body.text_autofit.as_deref()? {
+        EGTextAutofit::NormAutofit(fit) => Some(fit),
+        _ => None,
+    });
+    let part = |of: Option<&String>| parse_dml_pct(of?);
+    BodyRules {
+        default_pt: DEFAULT_PT,
+        cell: None,
+        shows_links: true,
+        scale: part(fit.and_then(|fit| fit.font_scale.as_ref())).map(|scale| scale.clamp(0.01, 1.0)),
+        tighter: part(fit.and_then(|fit| fit.ln_spc_reduction.as_ref())).unwrap_or(0.0).clamp(0.0, 0.9),
+        number: Some(&slide.number),
+    }
 }

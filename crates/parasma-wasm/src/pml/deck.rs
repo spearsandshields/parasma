@@ -74,6 +74,9 @@ pub(super) struct Slide {
     pub(super) bg: Option<ShapeFill>,
     /// What the presentation says of its texts (`p:defaultTextStyle`, §19.2.1.8).
     pub(super) default_text: Option<Rc<CTTextListStyle>>,
+    /// What a field with the number of the slide shows (`a:fld` of the type `slidenum`,
+    /// §21.1.2.2.4).
+    pub(super) number: String,
 }
 
 impl Deck {
@@ -85,7 +88,7 @@ impl Deck {
         let mut size = (DEFAULT_SLD_CX_EMU, DEFAULT_SLD_CY_EMU);
         let mut ids = Vec::new();
         let mut made = Made::default();
-        each_element(&xml, &["presentation"], &["sldIdLst"], &mut |element| match xml_local_name(&element.name) {
+        let root = each_element(&xml, &["presentation"], &["sldIdLst"], &mut |element| match xml_local_name(&element.name) {
             "sldSz" => {
                 let emu = |name, or| raw_attr(&element, name).and_then(|v| v.trim().parse().ok()).filter(|&emu| emu > 0).unwrap_or(or);
                 size = (emu("cx", size.0), emu("cy", size.1));
@@ -95,6 +98,8 @@ impl Deck {
             "defaultTextStyle" => made.default_text = parse_as(&element).map(Rc::new),
             _ => {}
         })?;
+        // `p:presentation@firstSlideNum` (§19.2.1.26).
+        let first: i64 = raw_attr(&root, "firstSlideNum").and_then(|n| n.trim().parse::<i32>().ok()).unwrap_or(1).into();
 
         let slides = slide_parts(&mut files.pkg, &path, &ids);
         files.count = slides.len();
@@ -111,6 +116,7 @@ impl Deck {
                 Slide::default()
             })
         });
+        let slides = slides.zip(first..).map(|(slide, number)| Slide { number: number.to_string(), ..slide });
         let slides = slides.collect();
         Some(Deck { size, slides, images: files.images, charts: files.charts, table_styles, unread })
     }
@@ -161,7 +167,7 @@ impl Made {
             Some(Bg::Style(style)) => style_fill(style, layout.master.format.as_deref(), &scheme),
             None => None,
         };
-        Some(Slide { items: part.items, theme, bg, layout, default_text: self.default_text.clone() })
+        Some(Slide { items: part.items, theme, bg, layout, default_text: self.default_text.clone(), number: String::new() })
     }
 
     fn layout(&mut self, files: &mut Files, path: String) -> Rc<Layout> {

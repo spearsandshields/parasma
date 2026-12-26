@@ -604,7 +604,7 @@ impl Viewer {
             (LoadedDoc::Pml(_), DocSelectionArg::PmlText { sel }) => {
                 let pages = self.pml_pages.borrow();
                 let Some(pg) = pages.get(sel.slide) else { return JsValue::NULL };
-                crate::frag_to_jsvalue(&crate::pml::select::extract_range(pg, &sel, &self.font_cache))
+                crate::frag_to_jsvalue(&crate::pml::select::extract_range(pg, &sel))
             }
             _ => JsValue::NULL,
         }

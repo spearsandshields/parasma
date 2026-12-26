@@ -7191,7 +7191,7 @@ impl Viewer {
         &self,
         query: &'a str,
         idx: usize,
-    ) -> Option<engine::text_body::BodyHighlight<'a>> {
+    ) -> Option<engine::text_lines::BodyHighlight<'a>> {
         if query.is_empty() {
             return None;
         }
@@ -7199,7 +7199,7 @@ impl Viewer {
             Some((p, i)) if p == idx => Some(i),
             _ => None,
         };
-        Some(engine::text_body::BodyHighlight {
+        Some(engine::text_lines::BodyHighlight {
             needle: query,
             opts: self.search_opts.get(),
             fill: SEARCH_FILL_COLOR,
@@ -7239,30 +7239,23 @@ impl Viewer {
                 });
             }
         };
-        // Shapes: the text-box bbox is the shape box inset by its bodyPr insets
-        // (mirroring the paint-space `text_x`/`text_w` in `render_page_clipped`).
-        // The `y` is the `Top`-anchor text-box top (`sh.y + insets.top`); the
-        // exact anchored per-line y needs the paint layout search does not run.
+        // The bbox of a shape is the upright box that the box of its text covers once
+        // turned. The exact anchored per-line y needs the paint layout, which search does
+        // not run.
         // Match each PARAGRAPH's logical text (its runs concatenated), NOT each
         // run alone — so a phrase spanning runs/formatting is found, and the count
         // matches the paint pass (which highlights per-paragraph logical text too).
-        // A turned shape's bbox is the upright box its turned text box covers.
         for sh in &page.shapes {
-            let tx = sh.x + sh.insets.left;
-            let ty = sh.y + sh.insets.top;
-            let tw = (sh.w - sh.insets.left - sh.insets.right).max(0.0);
-            let (x, y, w, h) = sh.text_transform.bounds((tx, ty, tw, sh.h));
+            let (x, y, w, h) = sh.text_transform.bounds(sh.room.frame);
             for para in &sh.paragraphs {
-                let ptext: String = para.runs.iter().map(|r| r.text.as_str()).collect();
-                emit(x, y, w, h, &ptext);
+                emit(x, y, w, h, &para.text());
             }
         }
-        // Tables: each cell already stores its inset text-box origin/width.
         for tbl in &page.tables {
             for cell in &tbl.cells {
+                let (x, y, w, h) = cell.room.frame;
                 for para in &cell.paragraphs {
-                    let ptext: String = para.runs.iter().map(|r| r.text.as_str()).collect();
-                    emit(cell.text_x, cell.text_y, cell.text_w, cell.h, &ptext);
+                    emit(x, y, w, h, &para.text());
                 }
             }
         }

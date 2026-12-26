@@ -6,24 +6,25 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 use ooxml_dml::types::{
-    CTTextBodyProperties, EGTextRun, STTextHorzOverflowType, STTextVertOverflowType, STTextVerticalType, ShapeStyle, TextBody,
+    CTTextBodyProperties, EGTextRun, STTextHorzOverflowType, STTextVertOverflowType, ShapeStyle, TextBody,
 };
 use ooxml_sml::types::UnderlineStyle;
 use ooxml_xml::RawXmlElement;
 use quick_xml::escape::escape;
 use wasm_bindgen::JsValue;
 
-use crate::engine::fonts::{css_font, FaceCache, FontCache};
+use crate::engine::fonts::FontCache;
 use crate::engine::geom::Insets;
-use crate::engine::paint::{Painter, SECOND_LINE_PX, STRIKE_RISE, UNDERLINE_DROP};
+use crate::engine::paint::Painter;
 use crate::engine::numfmt::MAX_CELL_CHARS;
 use crate::engine::raw_xml::{child, first_chars};
 use crate::engine::text_body::{
-    self, build_paragraphs_from_inner, BodyParagraph, BodyRules, BodyTheme, TextStyleChain, ThemeFontScheme, VAnchor, WalkPara, WalkRun,
+    self, read_paragraphs, BodyParagraph, BodyRules, BodyTheme, TextStyleChain, ThemeFontScheme, VAnchor,
 };
+use crate::engine::text_lines::{lay, paint_found, Letters, Room};
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::typed_xml::{parse_as, read_first};
-use crate::engine::units::{pt_to_px, EMU_PER_PX};
+use crate::engine::units::EMU_PER_PX;
 use crate::SearchOpts;
 
 use super::format::CellFont;
@@ -33,7 +34,9 @@ use super::format::CellFont;
 pub(crate) const MAX_LETTERS: usize = MAX_CELL_CHARS;
 
 /// How a text on a sheet is read. One that names no size has 11 points, as seen in Excel.
-const RULES: BodyRules = BodyRules { default_pt: 11.0, cell: None, whole: true, shows_links: false };
+/// Declared: one that is to shrink to its box does not, and a field with the number of a slide
+/// shows what it had when the file was saved.
+const RULES: BodyRules = BodyRules { default_pt: 11.0, cell: None, shows_links: false, scale: None, tighter: 0.0, number: None };
 
 /// The theme part `xml` as the texts of a workbook use it. A workbook has no colour
 /// mapping of its own, so that the names of text and background are the first four slots.
@@ -194,55 +197,53 @@ impl ShapeText {
     /// The boxes of the words that hold `needle` when the text is laid as in
     /// [`Self::lay`], px from the corner of the frame, before the text turns.
     pub(crate) fn find(&self, style: Option<&ShapeStyle>, theme: &BodyTheme, shape: &Holder, fonts: &FontCache, (needle, opts): (&str, SearchOpts)) -> Vec<Xywh> {
-        let Walked { paragraphs, walked, by, .. } = self.walk(style, theme, shape, fonts, false);
-        let faces = FaceCache::new();
-        let found = paragraphs.iter().zip(&walked).flat_map(|(p, walked)| text_body::found_boxes(p, walked, needle, opts, fonts, &faces));
-        found.flatten().map(|(x, y, w, h)| (x + by.0, y + by.1, w, h)).collect()
+        let (paragraphs, at) = (self.paragraphs(style, theme, fonts), TextBox::of(&self.body.body_pr, shape));
+        let laid = lay(&paragraphs, &self.room(&at, false), fonts);
+        laid.paragraphs.iter().flat_map(|p| p.find(needle, opts, fonts)).flatten().collect()
     }
 
     /// Lay it in `shape`.
     pub(crate) fn lay(&self, style: Option<&ShapeStyle>, theme: &BodyTheme, shape: &Holder, fonts: &FontCache) -> LaidText {
-        let Walked { walked, at, by, covered, .. } = self.walk(style, theme, shape, fonts, true);
-        let line = walked.iter().flat_map(|p| &p.runs).next().map_or(0.0, |run| run.height);
-        let mut laid = LaidText { words: Vec::new(), lines: Vec::new(), links: Vec::new(), turn: at.turn, cut: at.cut(covered), reach: 0.0, covered, line };
+        let (paragraphs, at) = (self.paragraphs(style, theme, fonts), TextBox::of(&self.body.body_pr, shape));
+        let laid = lay(&paragraphs, &self.room(&at, true), fonts);
+        let covered = laid.covered;
         let frame = (0.0, 0.0, shape.size.0, shape.size.1);
-        laid.reach = past(at.turn.bounds_in(frame, covered), shape.turn.bounds(frame));
-        let faces = FaceCache::new();
-        for run in walked.iter().flat_map(|p| &p.runs) {
-            laid.add(run, by, fonts, &faces);
+        LaidText {
+            letters: Letters::of(&laid, fonts),
+            links: laid.links(),
+            turn: at.turn,
+            cut: at.cut(covered),
+            reach: past(at.turn.bounds_in(frame, covered), shape.turn.bounds(frame)),
+            covered,
+            line: laid.paragraphs.iter().flat_map(|p| &p.lines).next().map_or(0.0, |line| line.height),
         }
-        laid
     }
 
-    /// Break it into lines and find their place. If `ends`, lines that are cut off below are
-    /// left out where the rest does not stand elsewhere for them.
+    fn paragraphs(&self, style: Option<&ShapeStyle>, theme: &BodyTheme, fonts: &FontCache) -> Vec<BodyParagraph> {
+        read_paragraphs(&self.body.p, &RULES, &self.chain(style), theme, fonts)
+    }
+
+    /// Where its lines go in the box `at`. If `ends`, lines that are cut off below are left
+    /// out where the rest does not stand elsewhere for them.
     ///
-    /// As seen in Excel, a text that is higher than its box runs over its foot, over both
-    /// of its ends or over its top, by where it is held (`bodyPr@anchor`).
-    fn walk(&self, style: Option<&ShapeStyle>, theme: &BodyTheme, shape: &Holder, fonts: &FontCache, ends: bool) -> Walked {
-        let body = Some(&*self.body.body_pr);
-        let paragraphs = build_paragraphs_from_inner(&self.body.p, &RULES, &self.chain(style), theme, fonts);
-        let at = TextBox::of(&self.body.body_pr, shape);
-        let (x, y, w, h) = at.inner;
-        let anchor = text_body::text_anchor(body);
-        // The lines are centred together, and not each of them (`bodyPr@anchorCtr`).
-        let is_centred = self.body.body_pr.anchor_ctr.unwrap_or(false);
+    /// As seen in Excel, a line is as high as its face is, and a text that is higher than its
+    /// box runs over its foot, over both of its ends or over its top, by where it is held
+    /// (`bodyPr@anchor`).
+    fn room(&self, at: &TextBox, ends: bool) -> Room {
+        let body = &*self.body.body_pr;
+        let anchor = text_body::text_anchor(body.anchor);
+        let is_centred = body.anchor_ctr.unwrap_or(false);
         let ends = ends && at.cuts.1 && !is_centred && matches!(anchor, VAnchor::Top);
-        let end = if ends { at.outer.1 + at.outer.3 } else { f64::INFINITY };
-        let walked = text_body::walk_down_to(end, &paragraphs, (x, y, w), text_body::text_wrap(body), fonts);
-        let runs = || walked.iter().flat_map(|p| &p.runs);
-
-        let foot = runs().last().map_or(y, |run| run.top + run.height);
-        let down = match anchor {
-            VAnchor::Top => 0.0,
-            VAnchor::Center => (y + h - foot) / 2.0,
-            VAnchor::Bottom => y + h - foot,
-        };
-        let (near, far) = runs().map(|run| (run.x0, run.x1)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).unwrap_or((x, x));
-        let right = if is_centred { x + (w - near - far) / 2.0 } else { 0.0 };
-
-        let covered = (near + right, y + down, far - near, foot - y);
-        Walked { paragraphs, walked, at, by: (right, down), covered }
+        Room {
+            frame: at.inner,
+            anchor,
+            is_centred,
+            wrap: text_body::text_wrap(body),
+            em_line: None,
+            keeps_outer: body.spc_first_last_para.unwrap_or(false),
+            keeps_top: false,
+            foot: if ends { at.outer.1 + at.outer.3 } else { f64::INFINITY },
+        }
     }
 }
 
@@ -255,17 +256,6 @@ pub(crate) struct Holder {
     ///
     /// [`ShapePaint::text`]: crate::engine::shape::ShapePaint::text
     pub(crate) room: Insets,
-}
-
-/// A text in lines.
-struct Walked {
-    paragraphs: Vec<BodyParagraph>,
-    /// The same with their lines, which still have to move by `by`.
-    walked: Vec<WalkPara>,
-    by: (f64, f64),
-    at: TextBox,
-    /// What the lines cover once they have moved.
-    covered: Xywh,
 }
 
 /// Where a text is laid, px from the corner of the frame of its shape, before it turns
@@ -295,8 +285,6 @@ impl TextBox {
     ///   in Excel.
     ///
     /// Deviations, declared:
-    /// - East Asian, Mongolian and stacked vertical text is laid as `vert`, its letters on
-    ///   their side.
     /// - Text that is to shrink to its box (`a:normAutofit`) does not.
     /// - A text that ends in an ellipsis where it is cut (`@vertOverflow`) has none.
     fn of(body: &CTTextBodyProperties, &Holder { size, turn: shape_turn, room }: &Holder) -> Self {
@@ -309,16 +297,11 @@ impl TextBox {
         let cuts_x = body.horz_overflow == Some(STTextHorzOverflowType::Clip);
         let cuts_y = matches!(body.vert_overflow, Some(STTextVertOverflowType::Clip | STTextVertOverflowType::Ellipsis));
         // As one reads it: its size, what is around it and where it is cut.
-        let (quarter, (w, h), stood, cuts): (_, _, fn(Insets) -> Insets, _) = match body.vert {
-            None | Some(STTextVerticalType::Horz) => (0, (w, h), |i| i, (cuts_x, cuts_y)),
-            Some(STTextVerticalType::Vert270) => {
-                (16_200_000, (h, w), |i| Insets { left: i.bottom, top: i.left, right: i.top, bottom: i.right }, (cuts_y, cuts_x))
-            }
-            Some(_) => (5_400_000, (h, w), |i| Insets { left: i.top, top: i.right, right: i.bottom, bottom: i.left }, (cuts_y, cuts_x)),
-        };
+        let (quarter, stood) = text_body::text_quarter(body).unwrap_or((0, |i| i));
+        let ((w, h), cuts) = if quarter == 0 { ((w, h), (cuts_x, cuts_y)) } else { ((h, w), (cuts_y, cuts_x)) };
         let inside = |(x, y, w, h): Xywh, i: Insets| (x + i.left, y + i.top, w - i.left - i.right, h - i.top - i.bottom);
         let frame = ((size.0 - w) / 2.0, (size.1 - h) / 2.0, w, h);
-        let insets = stood(text_body::text_insets(Some(body)));
+        let insets = stood(text_body::text_insets(body));
         TextBox {
             outer: inside(frame, stood(room)),
             inner: inside(frame, insets.inside(stood(room), w)),
@@ -353,9 +336,7 @@ fn past(inner: Xywh, outer: Xywh) -> f64 {
 /// A text laid in its shape, px from the corner of the frame.
 #[derive(Debug)]
 pub(crate) struct LaidText {
-    words: Vec<Word>,
-    /// The lines under and through it.
-    lines: Vec<Line>,
+    letters: Letters,
     /// The boxes of the words that are a link.
     links: Vec<(Xywh, Rc<str>)>,
     /// How it turns about the middle of the frame.
@@ -370,70 +351,17 @@ pub(crate) struct LaidText {
     pub(crate) line: f64,
 }
 
-#[derive(Debug)]
-struct Word {
-    /// The canvas font and colour, shared with the words before it.
-    font: Rc<str>,
-    color: Rc<str>,
-    x: f64,
-    baseline: f64,
-    text: String,
-}
-
-#[derive(Debug)]
-struct Line {
-    color: Rc<str>,
-    x: f64,
-    y: f64,
-    w: f64,
-}
-
-/// `text`, or the one in `before` if it is the same.
-fn shared(text: &str, before: Option<&Rc<str>>) -> Rc<str> {
-    before.filter(|before| ***before == *text).cloned().unwrap_or_else(|| text.into())
-}
-
 impl LaidText {
-    /// Add `run`, moved by `by`.
-    fn add<'f>(&mut self, run: &WalkRun, by: (f64, f64), fonts: &'f FontCache, faces: &FaceCache<'f>) {
-        let style = &run.run;
-        let color = shared(&style.color, self.words.last().map(|word| &word.color));
-        let (mut x, baseline) = (run.x0 + by.0, run.baseline + by.1);
-        for (text, family) in text_body::run_slot_segments(style) {
-            let advance = text_body::measure_segment_advance(&text, &family, style, fonts, faces);
-            if !text.trim().is_empty() {
-                let font = css_font(style.italic, style.bold, style.font_pt, &family);
-                let font = shared(&font, self.words.last().map(|word| &word.font));
-                self.words.push(Word { font, color: color.clone(), x, baseline, text });
-            }
-            x += advance;
-        }
-        let link = style.link.iter().map(|link| ((run.x0 + by.0, run.top + by.1, run.x1 - run.x0, run.height), link.clone()));
-        self.links.extend(link);
-        let em = pt_to_px(style.font_pt);
-        let under = (0..style.lines_under).map(|n| em * UNDERLINE_DROP + f64::from(n) * SECOND_LINE_PX);
-        let through = (0..style.lines_through).map(|n| f64::from(n) * SECOND_LINE_PX - em * STRIKE_RISE);
-        for drop in under.chain(through) {
-            let line = Line { color: color.clone(), x: run.x0 + by.0, y: baseline + drop, w: run.x1 - run.x0 };
-            // One that goes on under the next word is one line, without a seam.
-            let ends_here = |before: &&mut Line| before.y == line.y && before.color == line.color && (before.x + before.w - line.x).abs() < 0.01;
-            match self.lines.iter_mut().rev().take(4).find(ends_here) {
-                Some(before) => before.w += line.w,
-                None => self.lines.push(line),
-            }
-        }
-    }
-
     /// Paint it in the shape whose frame is `frame`.
     pub(crate) fn paint(&self, p: &dyn Painter, frame: Xywh) -> Result<(), JsValue> {
-        self.inside(p, frame, || self.paint_letters(p, (frame.0, frame.1)))
+        self.inside(p, frame, || self.letters.paint(p, (frame.0, frame.1)))
     }
 
     /// Lay the colour of found words over those in `found` ([`ShapeText::find`]).
     pub(crate) fn paint_found(&self, p: &dyn Painter, frame: Xywh, found: &[Xywh], (fill, alpha): (&str, f64)) -> Result<(), JsValue> {
         self.inside(p, frame, || {
             for &(x, y, w, h) in found {
-                text_body::paint_found(p, (frame.0 + x, frame.1 + y, w, h), fill, alpha);
+                paint_found(p, (frame.0 + x, frame.1 + y, w, h), fill, alpha);
             }
             Ok(())
         })
@@ -468,24 +396,5 @@ impl LaidText {
             p.restore();
             painted
         })
-    }
-
-    fn paint_letters(&self, p: &dyn Painter, (left, top): (f64, f64)) -> Result<(), JsValue> {
-        let mut before: Option<&Word> = None;
-        for word in &self.words {
-            if before.is_none_or(|before| before.font != word.font) {
-                p.set_font(&word.font);
-            }
-            if before.is_none_or(|before| before.color != word.color) {
-                p.set_fill_style_str(&word.color);
-            }
-            p.fill_text(&word.text, left + word.x, top + word.baseline)?;
-            before = Some(word);
-        }
-        for line in &self.lines {
-            p.set_fill_style_str(&line.color);
-            p.fill_rect(left + line.x, top + line.y - 0.5, line.w, 1.0);
-        }
-        Ok(())
     }
 }

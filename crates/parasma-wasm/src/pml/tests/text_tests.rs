@@ -1,9 +1,14 @@
 //! What the text of a slide looks like: what it takes from its layout, its master and the
-//! presentation.
+//! presentation, how its lines stand, and what one selects and copies of it.
 
+use super::bullet;
 use super::deck_tests::{Parts, MAP, NAMES};
-use crate::engine::units::emu_to_px;
+use crate::engine::fonts::FontCache;
+use crate::engine::fragment::{Block, FragPara};
 use crate::engine::text_body::{BodyParagraph, ParaAlign, VAnchor};
+use crate::engine::text_lines::lay;
+use crate::engine::units::{emu_to_px, pt_to_px};
+use crate::pml::select::{self, PmlSelection, PmlTarget};
 use crate::pml::shape::{SlidePage, SlideShape};
 
 /// A deck of one slide, by what each of its parts has in it.
@@ -166,8 +171,10 @@ fn a_text_stands_as_its_layout_and_its_master_say() {
     let master = text(BODY, "", r#"anchor="b" lIns="12700" rIns="25400""#, "", "<a:p/>");
     let layout = text(BODY, "", r#"lIns="38100""#, "", "<a:p/>");
     let shape = Texts { master: &master, layout: &layout, slide: &text(BODY, "", "", "", HI), ..Default::default() }.shape();
-    assert!(matches!(shape.anchor, VAnchor::Bottom));
-    assert_eq!((shape.insets.left, shape.insets.right), (emu_to_px(38_100), emu_to_px(25_400)));
+    assert!(matches!(shape.room.anchor, VAnchor::Bottom));
+    let (x, _, w, _) = shape.room.frame;
+    assert_eq!(x - shape.x, emu_to_px(38_100));
+    assert!((shape.x + shape.w - x - w - emu_to_px(25_400)).abs() < 1e-9);
 }
 
 /// §20.1.4.1.17: the style of a shape names a font and a colour for its text. They go over the
@@ -239,4 +246,313 @@ fn a_placeholder_looks_as_its_layout_says() {
     let page = Texts { layout: &layout, slide: &slide, rels: &[("p", "image", "../media/image1.png")], ..Default::default() }.page();
     assert_eq!((page.shapes[0].x, page.shapes[0].paint.solid_fill_hex()), (emu_to_px(300_000), Some("#aabbcc")));
     assert_eq!((page.pictures[0].x, page.pictures[0].w), (emu_to_px(300_000), 96.0));
+}
+
+// ─── How its lines stand ────────────────────────────────────────────────────
+
+/// A shape in the corner, 960 px wide and 96 high, without insets. `body` is in its
+/// `a:bodyPr`, with its attributes.
+fn wide(attrs: &str, body: &str, list: &str, paragraphs: &str) -> String {
+    let size = r#"<a:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="914400"/></a:xfrm>"#;
+    let attrs = format!(r#"lIns="0" tIns="0" rIns="0" bIns="0" {attrs}"#);
+    text("", size, &attrs, list, paragraphs).replace(&format!("<a:bodyPr {attrs}/>"), &format!("<a:bodyPr {attrs}>{body}</a:bodyPr>"))
+}
+
+/// A run with the attributes `props` of its `a:rPr`.
+fn run(props: &str, text: &str) -> String {
+    format!("<a:r><a:rPr {props}/><a:t>{text}</a:t></a:r>")
+}
+
+fn paragraph(props: &str, runs: &str) -> String {
+    format!("<a:p><a:pPr {props}</a:pPr>{runs}</a:p>")
+}
+
+fn shape_of(slide: &str) -> SlideShape {
+    Texts { slide, ..Default::default() }.shape()
+}
+
+/// The top, the height and the baseline of each line, px.
+fn lines(shape: &SlideShape) -> Vec<[f64; 3]> {
+    let laid = lay(&shape.paragraphs, &shape.room, &FontCache::new());
+    laid.paragraphs.iter().flat_map(|p| p.lines.iter().map(|line| [line.top, line.height, line.baseline])).collect()
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+/// §21.1.2.2.5 and §21.1.2.1.3, with the numbers measured in PowerPoint: a line is 1.2 times as
+/// high as its letters are large, by the share that its paragraph has, less what a shrunk text
+/// takes off that.
+#[test]
+fn a_line_is_as_high_as_measured() {
+    let height = |share: u32, fit: &str| {
+        let spacing = format!(r#"><a:lnSpc><a:spcPct val="{share}"/></a:lnSpc>"#);
+        lines(&shape_of(&wide("", fit, "", &paragraph(&spacing, &run(r#"sz="2400""#, "Hi")))))[0][1]
+    };
+    for (share, points) in [(100_000, 28.8), (90_000, 25.92), (70_000, 20.16), (150_000, 43.2)] {
+        assert!(close(height(share, ""), pt_to_px(points)), "{share}");
+    }
+    let fit = r#"<a:normAutofit fontScale="62500" lnSpcReduction="20000"/>"#;
+    assert!(close(height(100_000, fit), pt_to_px(15.0 * 1.2 * 0.8)));
+    assert!(close(height(90_000, fit), pt_to_px(15.0 * 1.2 * 0.7)));
+    assert!(close(height(90_000, "<a:normAutofit/>"), pt_to_px(25.92)));
+}
+
+/// `a:normAutofit@fontScale` (§21.1.2.1.3): shrunk letters have whole points, as measured in
+/// PowerPoint. The space before a paragraph does not shrink with them.
+#[test]
+fn shrunk_letters_have_whole_points() {
+    let shrunk = |size: u32, scale: u32| {
+        let fit = format!(r#"<a:normAutofit fontScale="{scale}"/>"#);
+        let spacing = r#"><a:spcBef><a:spcPts val="1000"/></a:spcBef>"#;
+        let p = paragraph(spacing, &run(&format!(r#"sz="{size}""#), "Hi"));
+        let shape = shape_of(&wide("", &fit, "", &p.repeat(2)));
+        let tops = lines(&shape);
+        let pt = shape.paragraphs[0].runs[0].font_pt;
+        assert!(close(tops[1][0], pt_to_px(pt * 1.2 + 10.0)), "{tops:?}");
+        pt
+    };
+    assert_eq!([(3600, 92_500), (3400, 90_000), (2500, 90_000), (1600, 90_000), (1300, 90_000)].map(|(size, scale)| shrunk(size, scale)), [33.0, 31.0, 23.0, 14.0, 12.0]);
+}
+
+/// §21.1.2.2.1, §21.1.2.2.3: a break makes a line, and a blank paragraph is one, as high as the
+/// end of the paragraph says.
+#[test]
+fn blank_lines_have_their_height() {
+    let paragraphs = [
+        format!(r#"<a:p>{}<a:br><a:rPr sz="1200"/></a:br>{}</a:p>"#, run(r#"sz="1200""#, "one"), run(r#"sz="1200""#, "two")),
+        r#"<a:p><a:endParaRPr sz="4000"/></a:p>"#.to_string(),
+        format!("<a:p>{}</a:p>", run(r#"sz="1200""#, "three")),
+    ];
+    let shape = shape_of(&wide("", "", "", &paragraphs.concat()));
+    let heights: Vec<f64> = lines(&shape).iter().map(|line| line[1] / pt_to_px(1.2)).collect();
+    assert_eq!(heights.iter().map(|pt| pt.round()).collect::<Vec<_>>(), [12.0, 12.0, 40.0, 12.0]);
+    let blank = wide("", "", "", "<a:p/><a:p><a:br/></a:p>");
+    assert!(Texts { slide: &blank, ..Default::default() }.page().shapes.is_empty(), "nothing to draw");
+}
+
+/// As measured in PowerPoint: one that is held in the middle runs over both ends of its box, and
+/// one that is held at the foot over the top.
+#[test]
+fn a_text_that_is_too_high_runs_over_its_box() {
+    let four = format!("<a:p>{}</a:p>", run(r#"sz="2400""#, "Hi")).repeat(4);
+    let first = |attrs: &str| lines(&shape_of(&wide(attrs, "", "", &four)))[0][0];
+    let over = 4.0 * pt_to_px(28.8) - 96.0;
+    assert!(close(first(""), 0.0) && close(first(r#"anchor="ctr""#), -over / 2.0) && close(first(r#"anchor="b""#), -over));
+}
+
+/// Insets that leave no height between them hold the text in the middle of where they end, as
+/// PowerPoint's own pictures show it.
+#[test]
+fn insets_that_overlap_leave_their_middle() {
+    let middle = |anchor: &str| {
+        let attrs = format!(r#"tIns="1219200" bIns="609600" anchor="{anchor}""#);
+        let shape = shape_of(&text("", &box_at(0), &attrs, "", HI));
+        lines(&shape)[0][0]
+    };
+    let (at, line) = ((128.0 + 32.0) / 2.0, pt_to_px(18.0 * 1.2));
+    assert!(close(middle("t"), at) && close(middle("ctr"), at - line / 2.0) && close(middle("b"), at - line));
+}
+
+/// `bodyPr@vert` (§20.1.10.83): the text runs down or up its box, inside the insets that are
+/// at its own sides then.
+#[test]
+fn a_text_on_its_end_turns_in_its_box() {
+    let place = |vert: &str| {
+        let attrs = format!(r#"vert="{vert}" lIns="12700" tIns="25400" rIns="38100" bIns="50800""#);
+        let shape = shape_of(&text("", r#"<a:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="914400"/></a:xfrm>"#, &attrs, "", HI));
+        let (x, y, w, h) = shape.room.frame;
+        let corners = [(x, y), (x + w, y + h)].map(|(x, y)| shape.text_transform.apply(x, y));
+        corners.map(|(x, y)| (x.round(), y.round()))
+    };
+    let pt = |pt: f64| pt_to_px(pt).round();
+    assert_eq!(place("horz"), [(pt(1.0), pt(2.0)), (960.0 - pt(3.0), 96.0 - pt(4.0))]);
+    assert_eq!(place("vert"), [(960.0 - pt(3.0), pt(2.0)), (pt(1.0), 96.0 - pt(4.0))]);
+    assert_eq!(place("vert270"), [(pt(1.0), 96.0 - pt(4.0)), (960.0 - pt(3.0), pt(2.0))]);
+}
+
+// ─── Bullets ────────────────────────────────────────────────────────────────
+
+/// §21.1.2.4: a bullet looks like the first letters of its paragraph, but for the face, the
+/// colour and the size that it has of its own, from the paragraph or from the lists over it.
+#[test]
+fn a_bullet_has_a_look_of_its_own() {
+    let list = r#"<a:lvl1pPr marL="342900" indent="-342900"><a:buClr><a:srgbClr val="FF0000"/></a:buClr><a:buSzPct val="50000"/><a:buFont typeface="Wingdings"/><a:buChar char="&#167;"/></a:lvl1pPr>"#;
+    let look = |own: &str| {
+        let shape = shape_of(&wide("", "", list, &paragraph(&format!(">{own}"), &run(r#"sz="2000" b="1" u="sng" spc="300""#, "Hi"))));
+        let bullet = shape.paragraphs[0].bullet.as_ref().expect("a bullet").run.clone();
+        assert_eq!((bullet.lines_under, bullet.spacing, bullet.bold), (0, 0.0, true));
+        (bullet.shown(), bullet.font_pt, bullet.color)
+    };
+    let of = |text: &str, size: f64, color: &str| (text.to_string(), size, color.to_string());
+    assert_eq!(look(""), of("\u{25aa}", 10.0, "#ff0000"));
+    assert_eq!(look("<a:buClrTx/><a:buSzTx/>"), of("\u{25aa}", 20.0, "#000000"));
+    assert_eq!(look(r#"<a:buFontTx/><a:buChar char="-"/>"#), of("-", 10.0, "#ff0000"));
+    assert_eq!(look(r#"<a:buSzPts val="1600"/><a:buFont typeface="Arial"/><a:buChar char="o"/>"#), of("o", 16.0, "#ff0000"));
+    // One before a link has the colour of the text.
+    let link = r#"<a:r><a:rPr><a:hlinkClick r:id="none"/></a:rPr><a:t>Hi</a:t></a:r>"#;
+    let linked = shape_of(&wide("", "", "", &paragraph(r#"><a:buChar char="-"/>"#, link)));
+    assert_eq!(linked.paragraphs[0].bullet.as_ref().map(|bullet| bullet.run.color.as_str()), Some("#000000"));
+    // A blank paragraph has none.
+    let blank = shape_of(&wide("", "", list, &format!("<a:p/>{HI}")));
+    assert_eq!(blank.paragraphs.iter().map(|p| p.bullet.is_some()).collect::<Vec<_>>(), [false, true]);
+}
+
+/// §21.1.2.4.1: a list goes on over blank paragraphs and over deeper levels, and begins anew
+/// after one that is in no list, in another one or further out.
+#[test]
+fn numbers_go_on_as_long_as_their_list_does() {
+    let item = |level: usize, bullet: &str| paragraph(&format!(r#"lvl="{level}">{bullet}"#), &run("", "x"));
+    let number = |scheme: &str| format!(r#"<a:buAutoNum type="{scheme}"/>"#);
+    let (first, letter) = (number("arabicPeriod"), number("alphaLcParenR"));
+    let dot = r#"<a:buChar char="-"/>"#;
+    let numbers = |items: &[String]| {
+        let shape = shape_of(&wide("", "", "", &items.concat()));
+        shape.paragraphs.iter().map(|p| bullet(p).unwrap_or("").to_string()).collect::<Vec<_>>()
+    };
+    let blank = "<a:p/>".to_string();
+    assert_eq!(numbers(&[item(0, &first), blank, item(1, dot), item(0, &first)]), ["1.", "", "-", "2."]);
+    assert_eq!(numbers(&[item(0, &first), item(0, ""), item(0, &first)]), ["1.", "", "1."]);
+    assert_eq!(numbers(&[item(1, &letter), item(1, &letter), item(0, &first), item(1, &letter)]), ["a)", "b)", "1.", "a)"]);
+    assert_eq!(numbers(&[item(0, &first), item(0, &letter), item(0, r#"<a:buAutoNum type="alphaLcParenR" startAt="4"/>"#)]), ["1.", "a)", "d)"]);
+}
+
+// ─── Letters ────────────────────────────────────────────────────────────────
+
+/// §21.1.2.2.4: the number of a slide is that of its place, by the first one of the
+/// presentation (`p:presentation@firstSlideNum`, §19.2.1.26). Another field has the text that
+/// was saved.
+#[test]
+fn a_field_shows_the_number_of_its_slide() {
+    let field = |kind: &str| format!(r#"<a:p><a:fld id="{{0}}" type="{kind}"><a:rPr/><a:t>saved</a:t></a:fld></a:p>"#);
+    let slide = wide("", "", "", &[field("slidenum"), field("datetime1")].concat());
+    let numbers = |attrs: &str| {
+        let ids: String = (1..=2).map(|n| format!(r#"<p:sldId id="{}" r:id="s{n}"/>"#, 255 + n)).collect();
+        let xml = format!(r#"<p:presentation {NAMES} {attrs}><p:sldIdLst>{ids}</p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>"#);
+        let rels = [("s1", "slide", "slides/slide1.xml"), ("s2", "slide", "slides/slide2.xml")];
+        let deck = Parts::default().part("", "", &[("rId1", "officeDocument", "ppt/presentation.xml")]).part("ppt/presentation.xml", &xml, &rels);
+        let deck = deck.master(1, "112233", MAP, "").slide("slide1", 1, &slide).slide("slide2", 1, &slide);
+        deck.pages().iter().map(|page| page.shapes[0].paragraphs.iter().map(|p| p.text()).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>()
+    };
+    assert_eq!(numbers(""), ["1 saved", "2 saved"]);
+    assert_eq!(numbers(r#"firstSlideNum="0""#), ["0 saved", "1 saved"]);
+    assert_eq!(numbers(r#"firstSlideNum="-3""#), ["-3 saved", "-2 saved"]);
+}
+
+/// §21.1.2.3.9: the lines at the letters, how far they stand apart and above the line.
+#[test]
+fn a_run_reads_as_its_properties_say() {
+    let read = |props: &str| shape_of(&wide("", "", "", &format!("<a:p>{}</a:p>", run(props, "Hi")))).paragraphs.remove(0).runs.remove(0);
+    let marks = |props: &str| (read(props).lines_under, read(props).lines_through);
+    assert_eq!(marks(r#"u="sng" strike="sngStrike""#), (1, 1));
+    assert_eq!(marks(r#"u="dbl" strike="dblStrike""#), (2, 2));
+    assert_eq!(marks(r#"u="none" strike="noStrike""#), (0, 0));
+    assert!(close(read(r#"spc="-150""#).spacing, pt_to_px(-1.5)));
+    let raised = read(r#"sz="1800" baseline="30000""#);
+    assert!(close(raised.rise, pt_to_px(5.4)) && close(raised.font_pt, 12.0) && raised.line_pt == 18.0);
+    assert!(read(r#"baseline="-25000""#).rise < 0.0);
+    assert_eq!(read(r#"cap="all""#).shown(), "HI");
+}
+
+/// A sign from a symbol font is a letter of that font by its number (§21.1.2.3.10).
+#[test]
+fn a_sign_of_a_symbol_font_shows_as_that_sign() {
+    let shown = |faces: &str, text: &str| {
+        let run = format!("<a:p><a:r><a:rPr>{faces}</a:rPr><a:t>{text}</a:t></a:r></a:p>");
+        shape_of(&wide("", "", "", &run)).paragraphs[0].runs[0].shown()
+    };
+    let (sym, latin) = (r#"<a:sym typeface="Wingdings"/>"#, r#"<a:latin typeface="Wingdings"/>"#);
+    let arrow = shown(latin, "\u{e0}");
+    assert_ne!(arrow, "\u{e0}");
+    assert_eq!(shown(sym, "\u{e0} "), format!("{arrow} "));
+    assert_eq!(shown(sym, "\u{f0e0}"), arrow);
+    assert_eq!(shown(sym, "voil\u{e0}"), "voil\u{e0}", "a text that follows a sign");
+    assert_eq!(shown("", "\u{e0}"), "\u{e0}");
+}
+
+// ─── What one selects and copies ────────────────────────────────────────────
+
+/// A numbered list with all that a text can have, shrunk and turned.
+fn list_of_all() -> SlidePage {
+    let link = r#"<a:r><a:rPr><a:hlinkClick r:id="web"/></a:rPr><a:t>link</a:t></a:r>"#;
+    let props = r#"marL="342900" indent="-342900"><a:buAutoNum type="romanUcPeriod"/>"#;
+    let first = [
+        run(r#"cap="all" u="sng""#, "Straße"),
+        "<a:br/>".into(),
+        run(r#"strike="dblStrike""#, "a\tb "),
+        r#"<a:fld id="{0}" type="slidenum"><a:t>9</a:t></a:fld>"#.into(),
+        run(r#"baseline="30000""#, "th"),
+        link.into(),
+    ];
+    let paragraphs = [paragraph(props, &first.concat()), "<a:p/>".into(), paragraph(props, &run("", "last words"))].concat();
+    let slide = wide("", r#"<a:normAutofit fontScale="70000" lnSpcReduction="10000"/>"#, "", &paragraphs).replace(r#"<a:xfrm>"#, r#"<a:xfrm rot="1800000">"#);
+    Texts { slide: &slide, rels: &[("web", "hyperlink", "https://example.com/")], ..Default::default() }.page()
+}
+
+fn part(from: (usize, usize), to: (usize, usize)) -> PmlSelection {
+    PmlSelection { slide: 0, target: PmlTarget::Shape(0), start_para: from.0, start_byte: from.1, end_para: to.0, end_byte: to.1 }
+}
+
+fn copied(page: &SlidePage, part: &PmlSelection) -> Vec<FragPara> {
+    let blocks = select::extract_range(page, part).blocks.into_iter();
+    blocks.map(|block| if let Block::Para(p) = block { p } else { panic!("no paragraph") }).collect()
+}
+
+/// What is copied is what was typed, with its look, and the breaks and blank paragraphs in it.
+#[test]
+fn a_copy_has_what_was_typed() {
+    let page = list_of_all();
+    let all = copied(&page, &part((0, 0), (2, 99)));
+    let texts: Vec<String> = all.iter().map(|p| p.runs.iter().map(|run| run.text.as_str()).collect()).collect();
+    assert_eq!(texts, ["Straße\na\tb 1thlink", "", "last words"]);
+
+    let runs = &all[0].runs;
+    assert_eq!((runs[0].underline, runs[2].double_strike, runs[4].vert_align), ("single", true, "superscript"));
+    assert_eq!((runs[4].font_size_pt, runs[5].underline), (runs[0].font_size_pt, "single"));
+    assert!(runs[5].link.is_some());
+    let markers: Vec<_> = all.iter().map(|p| p.list.as_ref().map(|list| (list.marker.as_str(), list.value, list.fmt.as_str()))).collect();
+    assert_eq!(markers, [Some(("I.", 1, "upperRoman")), None, Some(("II.", 2, "upperRoman"))]);
+
+    // A part of a paragraph is no item of a list.
+    let some = copied(&page, &part((0, 8), (2, 0)));
+    assert_eq!(some[0].runs.iter().map(|run| run.text.as_str()).collect::<String>(), "a\tb 1thlink");
+    assert!(some.iter().all(|p| p.list.is_none()));
+}
+
+/// The box of each letter is where a click finds that letter, whatever is drawn for it, on a
+/// text that is turned and shrunk.
+#[test]
+fn a_click_finds_the_letter_that_is_there() {
+    let (page, fonts) = (list_of_all(), FontCache::new());
+    let turn = page.shapes[0].text_transform;
+    let mut seen = 0;
+    for (n, p) in page.shapes[0].paragraphs.iter().enumerate() {
+        for (at, c) in p.text().char_indices() {
+            let letter = part((n, at), (n, at + c.len_utf8()));
+            let laid = lay(&page.shapes[0].paragraphs, &page.shapes[0].room, &fonts);
+            let Some(&(x, y, w, h)) = laid.boxes(n, &(at..letter.end_byte), &fonts).first() else { continue };
+            let (x, y) = turn.apply(x + w * 0.2, y + h / 2.0);
+            let hit = select::hit_test(&page, 0, x, y, None, &fonts).expect("a letter");
+            assert_eq!((hit.target, hit.para, hit.byte), (PmlTarget::Shape(0), n, at), "{c:?}");
+            assert_eq!(select::selection_rects(&page, &letter, &fonts).len(), 1);
+            let link = crate::pml::links::link_at(&page, (x, y), &fonts);
+            assert_eq!(link.is_some(), n == 0 && at >= p.text().len() - "link".len(), "{c:?}");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, "Straßea\tb 1thlink".chars().count() + "last words".chars().count());
+}
+
+/// A text that runs over its box is there for a click, and paints on a part of the page that
+/// has only this of it.
+#[test]
+fn a_text_outside_its_box_is_there() {
+    let five = format!("<a:p>{}</a:p>", run(r#"sz="2400""#, "Hi")).repeat(5);
+    let page = Texts { slide: &wide("", "", "", &five), ..Default::default() }.page();
+    let fonts = FontCache::new();
+    let hit = select::hit_test(&page, 0, 1.0, 180.0, None, &fonts).expect("the last line");
+    assert_eq!((hit.para, hit.byte), (4, 0));
+    assert!(select::hit_test(&page, 0, 500.0, 180.0, None, &fonts).is_none(), "beside it");
+    assert!(page.shapes[0].covers.3 > 190.0);
 }

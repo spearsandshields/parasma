@@ -48,7 +48,7 @@ pub(crate) mod select;
 #[cfg(test)]
 mod size_tests;
 pub(crate) mod story;
-pub(crate) mod symbol_font;
+pub(crate) use crate::engine::symbol_font;
 pub(crate) mod table;
 pub(crate) mod table_grid;
 pub(crate) mod text_frame;

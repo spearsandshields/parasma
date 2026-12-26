@@ -73,10 +73,18 @@ pub(crate) mod raw_xml;
 /// shapes, pictures, connectors and table borders, and Excel's shapes and
 /// pictures.
 pub(crate) mod shape;
-/// The text of a drawing: its paragraphs and runs, their lines and paint.
-/// Slides and their tables, and the shapes on sheets.
+/// Text in Symbol, Wingdings and their like, as the Unicode characters that
+/// those fonts draw: Word's, and that of drawings.
+///
+/// LAYERING-EXCEPTION(symbol_font): Word is its only format by name; slides and sheets show the signs in their drawings with it through `engine::text_body`.
+pub(crate) mod symbol_font;
+/// The text of a drawing: its paragraphs and runs. Slides and their tables,
+/// and the shapes on sheets.
 #[cfg(any(feature = "pml", feature = "sml"))]
 pub(crate) mod text_body;
+/// The lines of that text, what they cover and how they are painted.
+#[cfg(any(feature = "pml", feature = "sml"))]
+pub(crate) mod text_lines;
 /// How a drawing turns on its frame (`a:xfrm`): pictures, shapes and their
 /// text, connectors, graphic frames and text boxes in all three formats.
 pub(crate) mod transform;
