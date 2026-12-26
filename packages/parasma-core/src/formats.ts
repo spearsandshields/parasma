@@ -18,9 +18,11 @@ import type { DocumentKind } from "./index";
 // any entry. `load()` in index.ts routes on the same function.
 
 /**
- * The names of a ZIP's own entries, from the directory at its end. `null` for
- * a ZIP whose directory cannot be read: cut off, damaged, or not where its end
- * record says.
+ * The names of a ZIP's own entries, from the directory at its end, in lower
+ * case: part names are compared without regard to it. A backslash in one,
+ * which some programs write and the standard does not allow, is a slash here,
+ * as the parser reads it. `null` for a ZIP whose directory cannot be read: cut
+ * off, damaged, or not where its end record says.
  *
  * Only the directory says what is an entry. The same names can stand anywhere
  * else in the bytes: a chart's workbook is a package of its own, and one that
@@ -41,7 +43,7 @@ function entryNames(bytes: Uint8Array): string[] | null {
   const names: string[] = [];
   while (u32(at) === 0x02014b50 && at + 46 <= end) {
     const nameEnd = at + 46 + view.getUint16(at + 28, true);
-    names.push(strFromU8(bytes.subarray(at + 46, nameEnd), true));
+    names.push(strFromU8(bytes.subarray(at + 46, nameEnd), true).replaceAll("\\", "/").toLowerCase());
     at = nameEnd + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
   }
   // Read whole, it ends where the end record starts, or the ZIP64 one.
@@ -92,7 +94,7 @@ export function sniffPackageKind(bytes: Uint8Array): DocumentKind | null {
   const known = PACKAGES.find(({ folder, main }) => names?.includes(folder + main) ?? hasNeedle(bytes, folder + main));
   if (known) return known.kind;
   // Every package has this entry (Part 2); a ZIP of any other files does not.
-  if (!names?.includes("[Content_Types].xml")) return null;
+  if (!names?.includes("[content_types].xml")) return null;
   const [used, another] = PACKAGES.filter(({ folder }) => names.some((name) => name.startsWith(folder)));
   return used && !another ? used.kind : null;
 }

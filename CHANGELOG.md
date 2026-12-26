@@ -1226,7 +1226,7 @@ are held stable regardless.
   opened as an empty page in the others.
 - Files whose parts are named with backslashes or in other capitals than usual open,
   and so do those whose lists of relationships and content types have a namespace prefix.
-  Some programs write them. They were refused.
+  Some programs write them. They were refused, by `sniffKind` too.
 - A value that a file should have and does not, such as the size of a font, costs only
   what cannot be without it. One of them could keep a whole document or workbook from
   opening, all rules of a sheet from showing, or a table from a slide. A table on a slide

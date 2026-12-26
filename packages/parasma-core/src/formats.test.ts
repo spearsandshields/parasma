@@ -45,6 +45,16 @@ describe("sniffKind", () => {
     expect(sniffKind(other({ [MAIN[second]]: strToU8("<main/>") })), "a main part known by name goes first").toBe(second);
   });
 
+  // Part 2 compares names without regard to ASCII case. A backslash is no part of a
+  // name, but some programs write `xl\workbook.xml`.
+  it.each(kinds)("names a %s package whatever the case and the slashes of its names", (kind) => {
+    for (const main of [MAIN[kind], MAIN[kind].replace(/[^/]*$/, "Trial.xml")]) {
+      for (const spelled of [main.replaceAll("/", "\\"), main.toUpperCase()]) {
+        expect(sniffKind(zipSync({ "[content_types].xml": strToU8("<Types/>"), [spelled]: strToU8("<main/>") })), spelled).toBe(kind);
+      }
+    }
+  });
+
   it("names no ZIP that is not an Office package", () => {
     const types = { "[Content_Types].xml": strToU8("<Types/>") };
     expect(sniffKind(zipSync({ ...types, "3D/model.model": strToU8("<model/>") })), "another kind of package").toBeNull();
