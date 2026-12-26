@@ -220,7 +220,8 @@ const EXPECT: Record<string, (args: Arg[]) => Call[]> = {
     expect(num(count)).toBeGreaterThan(0);
     const [fillStyle, color, fillRect, ...rect] = object;
     expect([fillStyle, fillRect]).toEqual([golden.opcodes.OP_SET_FILL_STYLE, golden.opcodes.OP_FILL_RECT]);
-    return [...EXPECT.OP_SET_FILL_STYLE!([color!]), ...EXPECT.OP_FILL_RECT!(rect)];
+    const drawn = [...EXPECT.OP_SET_FILL_STYLE!([color!]), ...EXPECT.OP_FILL_RECT!(rect)];
+    return [call("getTransform"), call("save"), ...drawn, call("restore")];
   },
   OP_SET_LINEAR_GRADIENT: (args) => [
     call("createLinearGradient", ...args.slice(0, 4).map(num)),

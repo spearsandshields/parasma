@@ -228,8 +228,8 @@ class Layers {
       const sigma = blur / 2;
       const [x0, y0, x1, y1] = grown(rect, BLUR_REACH * sigma + 1);
       const rest = this.#rest([x0 - dx, y0 - dy, x1 - dx, y1 - dy], Math.min(q, RADIUS_PIXELS / (3 * sigma)));
-      const cast = this.#blurred(rest, sigma, color);
-      this.#put(body, { ...cast, x: cast.x + dx, y: cast.y + dy }, "source-atop");
+      const fallen = this.#blurred(rest, sigma, color);
+      this.#put(body, { ...fallen, x: fallen.x + dx, y: fallen.y + dy }, "source-atop");
     }
     if (softEdge > 0) {
       const rest = this.#rest(grown(rect, softEdge * SPREAD_REACH), Math.min(q, RADIUS_PIXELS / softEdge));
@@ -327,9 +327,9 @@ function mirrorOf({ turn, scale, about, by, blur, fade }: Reflection, corners: P
 class NoCanvas extends Error {}
 
 /**
- * Draw on `ctx` the object that `draw` draws, with its `effects`. It is drawn without
- * them where the size of the canvas is not known, the page has no canvas for that, or this
- * paint has made too many.
+ * Draw on `ctx` the object that `draw` draws, with its `effects`. It has only its shadow
+ * where the size of the canvas is not known, the page has no canvas for that, or this paint
+ * has made too many.
  */
 export function drawWithEffects(
   ctx: CanvasRenderingContext2D,
@@ -339,7 +339,6 @@ export function drawWithEffects(
   allowance: Allowance,
 ): void {
   const { width, height } = ctx.canvas;
-  if (!(width > 0 && height > 0) || !spend(allowance, 0)) return draw(ctx);
   const m = ctx.getTransform();
   const unit = Math.sqrt(Math.abs(m.a * m.d - m.b * m.c));
   const onPage = (x: number, y: number): Point => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f];
@@ -347,6 +346,13 @@ export function drawWithEffects(
   const onDevice = (shadow?: Shadow): Shadow | undefined =>
     shadow && { color: shadow.color, dx: shadow.dx * unit, dy: shadow.dy * unit, blur: shadow.blur * unit };
   const [shadow, innerShadow] = [onDevice(effects.shadow), onDevice(effects.innerShadow)];
+  const plain = (): void => {
+    ctx.save();
+    cast(ctx, shadow);
+    draw(ctx);
+    ctx.restore();
+  };
+  if (!(width > 0 && height > 0) || !spend(allowance, 0)) return plain();
   const [glowing, softEdge] = [(glow?.radius ?? 0) * unit, (effects.softEdge ?? 0) * unit];
   const outline = [onPage(-pen, -pen), onPage(w + pen, -pen), onPage(w + pen, h + pen), onPage(-pen, h + pen)];
   const mirror = reflection && mirrorOf(reflection, outline, unit);
@@ -376,20 +382,24 @@ export function drawWithEffects(
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     if (behind) lay(ctx, behind);
-    if (shadow) {
-      ctx.shadowColor = shadow.color;
-      ctx.shadowOffsetX = shadow.dx;
-      ctx.shadowOffsetY = shadow.dy;
-      ctx.shadowBlur = shadow.blur;
-    }
+    cast(ctx, shadow);
     lay(ctx, body);
     ctx.restore();
   } catch (error) {
     if (!(error instanceof NoCanvas)) throw error;
-    draw(ctx);
+    plain();
   } finally {
     layers.release();
   }
+}
+
+/** Have what is drawn on `ctx` from now on cast `shadow`, if there is one. */
+function cast(ctx: CanvasRenderingContext2D, shadow?: Shadow): void {
+  if (!shadow) return;
+  ctx.shadowColor = shadow.color;
+  ctx.shadowOffsetX = shadow.dx;
+  ctx.shadowOffsetY = shadow.dy;
+  ctx.shadowBlur = shadow.blur;
 }
 
 /** Draw `layer` on the page, in device pixels. */

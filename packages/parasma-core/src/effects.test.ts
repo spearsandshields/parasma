@@ -57,15 +57,18 @@ const reflection = (blur = 0, scale: [number, number] = [1, -1]): Effects => ({
   reflection: { turn: 0, scale, about: [-1, 1], by: [0, 0], blur, fade: { turn: Math.PI / 2, stops: [[0, 0.5], [1, 0]] } },
 });
 
-/** Draw an object of 100 by 50 at `x`, `y` on the page, `zoom` times as large. How often it is drawn on the page itself, and how often its result. */
+/** Draw an object of 100 by 50 at `x`, `y` on the page, `zoom` times as large. How often it is drawn on the page itself, what it casts there, and how often its result. */
 const paint = (effects: Effects, { x = 100, y = 100, zoom = 1, allowance = {} as Allowance } = {}) => {
   const page = context(PAGE, [zoom, 0, 0, zoom, x, y]);
   let plain = 0;
+  let casts: string | undefined;
   drawWithEffects(page as unknown as CanvasRenderingContext2D, effects, { w: 100, h: 50, pen: 1, ink: 1 }, (on) => {
-    if ((on as unknown) === page) plain++;
+    if ((on as unknown) !== page) return;
+    plain++;
+    casts = on.shadowColor;
   }, allowance);
   expect(page.depth(), "the state of the page is as it was").toBe(0);
-  return { plain, composed: page.drawn.length };
+  return { plain, composed: page.drawn.length, casts };
 };
 
 describe("an object with effects", () => {
@@ -84,8 +87,11 @@ describe("an object with effects", () => {
     }
   });
 
-  it("is drawn plain where the page has no memory for a canvas", () => {
+  it("has only its shadow where the page has no memory for a canvas, or once there are too many", () => {
+    const shadow = { color: "#123456", dx: 3, dy: 0, blur: 0 };
+    expect(paint({ ...GLOW, shadow }, { allowance: { pixels: 0 } })).toEqual({ plain: 1, composed: 0, casts: "#123456" });
     hasMemory = false;
+    expect(paint({ ...GLOW, shadow })).toEqual({ plain: 1, composed: 0, casts: "#123456" });
     expect(paint(GLOW)).toEqual({ plain: 1, composed: 0 });
   });
 
