@@ -382,6 +382,45 @@ describe("worker-mode grid paint (record + replay, NOT unsupported)", () => {
     }
   });
 
+  it.each(["the page", "a worker"])("a metafile is copied sharper than the page shows it, in %s", async (where) => {
+    let open = 0;
+    const bitmap = (width: number, height: number, drawn: unknown[][] = []) => (open++, { width, height, drawn, close: () => void open-- });
+    vi.stubGlobal("OffscreenCanvas", class {
+      drawn: unknown[][] = [];
+      constructor(public width: number, public height: number) {}
+      getContext = () => new Proxy({}, { get: (_, name) => (...of: unknown[]) => void this.drawn.push([name, ...of]) });
+      transferToImageBitmap = () => bitmap(this.width, this.height, this.drawn);
+    });
+    let canDraw = true;
+    const wasm = Object.assign(new FakeWasm(), {
+      // The third picture "rIdEmf" of the second page: 90 by 40 px, in a box of 100 by 50.
+      docRecordPicture: (page: number, key: string, index: number) =>
+        page === 1 && key === "rIdEmf" && index === 2
+          ? { opcodes: new Float64Array([34, 0, 5, 5, 90, 40]), strings: ["emf-pic:rIdEmf"], wPx: 100, hPx: 50 }
+          : null,
+      renderEmfToCanvas: () => canDraw,
+      rasterizeEmf: (_key: string, w: number, h: number) => (canDraw ? bitmap(w, h) : null),
+    });
+    // A bitmap comes from a worker as it is, not as a copy.
+    const worker = new MockTransport(wasm);
+    const request = worker.request.bind(worker);
+    worker.request = (method, args) => (method === "rasterizeEmf" ? Promise.resolve(wasm.rasterizeEmf(...(args as [string, number, number]))) : request(method, args));
+    const viewer = where === "the page" ? inProcViewer(wasm) : workerViewer(worker);
+    const picture = { page: 1, kind: "inlineImage", key: "rIdEmf", index: 2 } as const;
+    try {
+      const shown = await viewer.pictureAsShown(picture, 4);
+      expect([shown?.wPx, shown?.hPx, shown?.bitmap.width, shown?.bitmap.height]).toEqual([100, 50, 400, 200]);
+      const [, raster, ...at] = (shown?.bitmap as unknown as { drawn: unknown[][] }).drawn.filter((call) => call[0] === "drawImage").at(-1)!;
+      expect([raster, at]).toMatchObject([{ width: 360, height: 160 }, [5, 5, 90, 40]]);
+      expect(open).toBe(1); // what was made for the copy is closed, but for the copy
+      expect(await viewer.pictureAsShown({ ...picture, index: 0 }, 4)).toBeNull();
+      canDraw = false;
+      expect(await viewer.pictureAsShown(picture, 4)).toBeNull(); // and not a placeholder
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(["the page", "a worker"])("the metafiles of a document stay within a gigabyte, in %s", async (where) => {
     vi.stubGlobal("performance", { now: () => now });
     let now = 0;

@@ -22,6 +22,8 @@ use crate::engine::fragment::{
     Block, DocFragment, FragBorder, FragCell, FragList, FragPara, FragRow, FragRun, FragTable,
     ImageRef, SelRect,
 };
+use crate::engine::displaylist::DisplayList;
+use crate::engine::images::{as_shown, PictureStyle};
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::paint::{Painter, RunStyle, Underline, VertAlign};
 use crate::wml::linebreak::{Fill, ImageItem, Item, LineSegment, CHAR_START_SENTINEL};
@@ -908,6 +910,8 @@ pub(crate) fn paint_anchored_selection_tint(
 pub(crate) struct ObjectHit {
     pub(crate) rel_id: String,
     pub(crate) kind: &'static str, // "anchoredImage" | "inlineImage" | "chart"
+    /// Which of the objects of the page with this `rel_id` it is ([`objects`]).
+    pub(crate) index: usize,
     pub(crate) rect: SelRect,
 }
 
@@ -982,17 +986,56 @@ fn inline_image_box(line: &PagedLine, x_cursor: f64, it: &Item) -> Option<Placed
     Some(Placed { frame, turn })
 }
 
-/// Object-first z-order: the topmost PAINTED image wins. Paint
-/// order is behind-text anchored → body/inline flow → in-front anchored, so the
-/// hit search reverses it: in-front anchored (reverse insertion) first, then
+/// A picture or a chart that can be selected on a page.
+struct PageObject<'a> {
+    rel_id: &'a str,
+    kind: &'static str,
+    at: Placed,
+    style: Option<&'a PictureStyle>,
+}
+
+/// The objects of `page`, object-first z-order: the one PAINTED last first. Paint
+/// order is behind-text anchored → body/inline flow → in-front anchored, so this
+/// reverses it: in-front anchored (reverse insertion) first, then
 /// inline images in flow, then behind-text anchored (reverse). `is_image`
 /// (threaded from `lib.rs`) excludes charts; `is_chart` admits an
-/// inline CHART as a hit with the DISTINCT kind `"chart"` — charts stay OUT of
+/// inline CHART as an object with the DISTINCT kind `"chart"` — charts stay OUT of
 /// the image-bytes paths (their PNG is rendered on demand). Anchored charts
 /// reach `page.anchored_images` only under their `chart::<relId>` key, which
-/// `is_image` rejects, so the anchored arms stay `is_image`-gated. Returns the object under
-/// `(x, y)` or `None`. A NEW READ — never mutates the page model, so it is
-/// layout/render byte-neutral.
+/// `is_image` rejects, so the anchored arms stay `is_image`-gated.
+fn objects<'a>(
+    page: &'a PageLayout,
+    is_image: &dyn Fn(&str) -> bool,
+    is_chart: &dyn Fn(&str) -> bool,
+) -> Vec<PageObject<'a>> {
+    let anchored = |behind: bool| {
+        page.anchored_images.iter().rev().filter(move |ai| ai.behind_text == behind && is_image(&ai.rel_id)).map(|ai| {
+            PageObject { rel_id: &ai.rel_id, kind: "anchoredImage", at: anchored_box(ai), style: ai.style.as_deref() }
+        })
+    };
+    let mut found: Vec<_> = anchored(false).collect();
+    // A chart item is the same `Item.image` seam under its `chart::<relId>` key;
+    // the kind alone diverges.
+    for_each_line(page, |line| {
+        for (left, it) in line.segments.iter().flat_map(items_with_left) {
+            let Some(img) = object_picture(it) else { continue };
+            let kind = match &img.rel_id {
+                rel if is_image(rel) => "inlineImage",
+                rel if is_chart(rel) => "chart",
+                _ => continue,
+            };
+            found.extend(
+                inline_image_box(line, left, it)
+                    .map(|at| PageObject { rel_id: &img.rel_id, kind, at, style: img.style.as_deref() }),
+            );
+        }
+    });
+    found.extend(anchored(true));
+    found
+}
+
+/// The topmost of the [`objects`] of `page` under `(x, y)`, or `None`. A READ —
+/// never mutates the page model, so it is layout/render byte-neutral.
 pub(crate) fn hit_test_object_impl(
     page: &PageLayout,
     x: f64,
@@ -1000,63 +1043,19 @@ pub(crate) fn hit_test_object_impl(
     is_image: &dyn Fn(&str) -> bool,
     is_chart: &dyn Fn(&str) -> bool,
 ) -> Option<ObjectHit> {
-    // In-front anchored images are painted last ⇒ topmost. Reverse insertion so
-    // a later-drawn overlapping image wins.
-    for ai in page.anchored_images.iter().rev() {
-        if !ai.behind_text && is_image(&ai.rel_id) {
-            let b = anchored_box(ai);
-            if b.contains(x, y) {
-                return Some(ObjectHit { rel_id: ai.rel_id.clone(), kind: "anchoredImage", rect: b.bounds() });
-            }
-        }
-    }
-    // Inline images + charts in text flow (drawn above behind-text anchors,
-    // below in-front). A chart item is the same `Item.image` seam under its
-    // `chart::<relId>` key; the kind alone diverges.
-    let mut hit: Option<ObjectHit> = None;
-    for_each_line(page, |line| {
-        if hit.is_some() {
-            return;
-        }
-        for seg in &line.segments {
-            for (left, it) in items_with_left(seg) {
-                if let Some(img) = object_picture(it) {
-                    let kind = if is_image(&img.rel_id) {
-                        Some("inlineImage")
-                    } else if is_chart(&img.rel_id) {
-                        Some("chart")
-                    } else {
-                        None
-                    };
-                    if let Some(kind) = kind {
-                        if let Some(b) = inline_image_box(line, left, it) {
-                            if b.contains(x, y) {
-                                hit = Some(ObjectHit {
-                                    rel_id: img.rel_id.clone(),
-                                    kind,
-                                    rect: b.bounds(),
-                                });
-                                return;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    });
-    if hit.is_some() {
-        return hit;
-    }
-    // Behind-text anchored images are painted first ⇒ bottommost.
-    for ai in page.anchored_images.iter().rev() {
-        if ai.behind_text && is_image(&ai.rel_id) {
-            let b = anchored_box(ai);
-            if b.contains(x, y) {
-                return Some(ObjectHit { rel_id: ai.rel_id.clone(), kind: "anchoredImage", rect: b.bounds() });
-            }
-        }
-    }
-    None
+    let objects = objects(page, is_image, is_chart);
+    let on_top = objects.iter().position(|object| object.at.contains(x, y))?;
+    let PageObject { rel_id, kind, at, .. } = &objects[on_top];
+    let index = objects[..on_top].iter().filter(|object| object.rel_id == *rel_id).count();
+    Some(ObjectHit { rel_id: rel_id.to_string(), kind, index, rect: at.bounds() })
+}
+
+/// How the picture of `page` that a hit names by its `rel_id` and `index` looks
+/// there ([`as_shown`]).
+pub(crate) fn picture_as_shown(page: &PageLayout, rel_id: &str, index: usize) -> Option<(DisplayList, (f64, f64))> {
+    let objects = objects(page, &|rel| rel == rel_id, &|_| false);
+    let picture = objects.get(index)?;
+    as_shown(rel_id, picture.at.frame, picture.at.turn, picture.style)
 }
 
 /// The selected-object OUTLINE (read-only, no handles). The
@@ -1073,7 +1072,7 @@ pub(crate) fn object_outline_rects(page: &PageLayout, rel_id: &str) -> Vec<SelRe
 
 /// Every painted box for `rel_id` on this page (an anchored image can appear
 /// once; an inline image once per placement — outline strokes ALL matching
-/// placements, the `index:0` disambiguation is a v1 deferral). Matches by KEY
+/// placements, whichever [`ObjectHit::index`] is selected). Matches by KEY
 /// only, so a selected inline CHART (`chart::<relId>`) outlines exactly like an
 /// image.
 fn object_boxes(page: &PageLayout, rel_id: &str) -> Vec<Placed> {

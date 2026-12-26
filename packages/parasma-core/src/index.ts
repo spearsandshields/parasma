@@ -26,7 +26,7 @@ import {
   type LocalPaintEngine,
   type ImageRef,
 } from "./engine.js";
-import { EMF_DOCUMENT_PIXELS, EMF_IDLE_MS, planEmfRaster, type EmfRasterEntry } from "./emf-raster-policy.js";
+import { budgetClamp, EMF_DOCUMENT_PIXELS, EMF_IDLE_MS, EMF_PIXEL_BUDGET, planEmfRaster, type EmfRasterEntry } from "./emf-raster-policy.js";
 import { decodePictures } from "./image-decode.js";
 import { forgetClosedPictures } from "./recolor.js";
 
@@ -325,7 +325,7 @@ export type Granularity = "char" | "word" | "paragraph";
 
 /**
  * An image OBJECT reference. `kind` is the paint stream;
- * `key` = relId; `index` = 0 for v1 (duplicate-relId disambiguation deferred).
+ * `key` = relId.
  * Identical shape across engine hit result → plugin state → objectInfo arg → bus
  * event → clipboard.
  */
@@ -341,6 +341,8 @@ export interface ObjectRef {
   // chart flavors use {@link Viewer.chartData} / {@link Viewer.renderChartToCanvas}.
   kind: "inlineImage" | "anchoredImage" | "picture" | "chart";
   key: string; // relId (WML) / slide-namespaced image key (PML picture) / chart:: key
+  /** Which of the pictures of the page with this `key` it is, as a document can show one several
+   *  times, each with other colours. */
   index: number;
 }
 
@@ -452,6 +454,7 @@ export interface DocObjectHit {
   surface: number;
   kind: ObjectRef["kind"];
   key: string;
+  index: number;
   rect: Rect;
 }
 
@@ -2904,6 +2907,62 @@ export class Viewer {
   }
 
   /**
+   * The picture `ref` as the page shows it, for a copy of it, and its size there in px. `null`
+   * for one that its own bytes show ({@link imageOriginal}, {@link imageBitmapFor}) and for one
+   * that cannot be drawn.
+   *
+   * It is for a metafile (EMF, WMF), which neither a browser nor most programs read, and for a
+   * picture that the document gives other colours. Those are then also cut, turned and outlined
+   * as on the page. A metafile has `most` pixels for each px of the page, another picture as
+   * many as its file but no more than that, and all of it {@link EMF_PIXEL_BUDGET} at most.
+   * Where it draws nothing it is clear, as on the page. The caller closes the bitmap. `@public`
+   */
+  async pictureAsShown(ref: ObjectRef, most: number): Promise<{ bitmap: ImageBitmap; wPx: number; hPx: number } | null> {
+    this.#assertAlive();
+    if (ref.kind === "chart") return null;
+    const gen = this.#loadGeneration;
+    const list = await this.#engine.docRecordPicture(ref.page, ref.key, ref.index);
+    if (!list || this.#destroyed || this.#loadGeneration !== gen || typeof OffscreenCanvas === "undefined") return null;
+    const { wPx, hPx } = list;
+    const own = this.#imageBitmaps.get(ref.key);
+    const sharp = own ? Math.min(Math.max(own.width / wPx, 1), most) : most;
+    const scale = Math.min(sharp, Math.sqrt(EMF_PIXEL_BUDGET / (wPx * hPx)));
+    const canvas = new OffscreenCanvas(Math.max(1, Math.round(wPx * scale)), Math.max(1, Math.round(hPx * scale)));
+    // It has all that the replay calls.
+    const ctx = canvas.getContext("2d") as unknown as CanvasRenderingContext2D | null;
+    if (!ctx) return null;
+    const images = new Map(this.#imageBitmaps);
+    const draw = (onMetafile?: (key: string, dw: number, dh: number) => void): void => {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.setTransform(canvas.width / wPx, 0, 0, canvas.height / hPx, 0, 0);
+      ctx.save();
+      replayDisplayList(ctx, list.opcodes, list.strings, images, onMetafile);
+      ctx.restore();
+    };
+    // The first time says how large its metafiles are. Their bitmaps on the page are as sharp as
+    // that is, and may be closed.
+    const metafiles = new Map<string, { pxW: number; pxH: number }>();
+    draw((key, dw, dh) => metafiles.set(key, budgetClamp(Math.ceil(dw * scale), Math.ceil(dh * scale))));
+    if (metafiles.size === 0) return own ? { bitmap: canvas.transferToImageBitmap(), wPx, hPx } : null;
+    const made: ImageBitmap[] = [];
+    try {
+      for (const [key, { pxW, pxH }] of metafiles) {
+        const raster = await this.#engine.rasterizeEmf(key, pxW, pxH);
+        if (!raster) return null;
+        made.push(raster);
+        if (this.#destroyed || this.#loadGeneration !== gen) return null;
+        images.set(key, raster);
+      }
+      draw();
+      return { bitmap: canvas.transferToImageBitmap(), wPx, hPx };
+    } finally {
+      for (const raster of made) raster.close?.();
+      forgetClosedPictures();
+    }
+  }
+
+  /**
    * The chart COPY MODEL for a `chart::<rId>` key: the
    * SAME parsed series/categories the painter paints (the TSV source; NO new
    * XML parsing) + the chart's DISPLAY px. WORKER-READY async seam: the value
@@ -2945,8 +3004,8 @@ export class Viewer {
    * The unified object hit-test at `(x, y)` on the {@link DocLoc}-
    * addressed surface (object-first z-order): a WML inline/anchored image
    * or chart, an SML grid chart, or a PML picture. Maps the engine
-   * {@link DocObjectHit} to `{object: ObjectRef, rect}` (`page` = surface,
-   * `index: 0`) uniformly here so worker mode is never silently unremapped.
+   * {@link DocObjectHit} to `{object: ObjectRef, rect}` (`page` = surface)
+   * uniformly here so worker mode is never silently unremapped.
    * `null` on a miss / a stale build. WORKER-READY async seam. `@public`
    */
   async hitTestObject(
@@ -2958,7 +3017,7 @@ export class Viewer {
     const raw = await this.#engine.docHitTestObject(loc, x, y);
     if (!raw) return null;
     return {
-      object: { page: raw.surface, kind: raw.kind, key: raw.key, index: 0 },
+      object: { page: raw.surface, kind: raw.kind, key: raw.key, index: raw.index ?? 0 },
       rect: raw.rect,
     };
   }

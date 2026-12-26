@@ -11,6 +11,7 @@ use wasm_bindgen::JsValue;
 
 use crate::engine::border::{Edge, LineStyle};
 use crate::engine::color::parse_dml_pct;
+use crate::engine::displaylist::{DisplayList, RecordingPainter};
 use crate::engine::effect::{self, Effects, OuterShadow};
 use crate::engine::geom::{trace_filled, trace_stroked, PictureShape};
 use crate::engine::paint::Painter;
@@ -335,6 +336,29 @@ pub(crate) fn draw_picture(p: &dyn Painter, key: &str, frame: Xywh, style: Optio
         }
         draw_upright(p, key, frame, style, style.effects.shadow.as_ref())
     })
+}
+
+/// How picture `key`, set in `frame` with `style` and turned by `turn`, looks there, for a copy
+/// of it: its commands, counted from the corner of the box that all of it covers, and the size
+/// of that box, px. `None` for a picture that its own bytes show, which are better to copy:
+/// neither a metafile, which few programs take, nor one that the document recolours.
+///
+/// Declared: one that the document only cuts, turns, fades or outlines is of the latter.
+pub(crate) fn as_shown(key: &str, frame: Xywh, turn: Transform, style: Option<&PictureStyle>) -> Option<(DisplayList, (f64, f64))> {
+    #[cfg(feature = "emf")]
+    let is_metafile = crate::emf::active_rel(key).is_some();
+    #[cfg(not(feature = "emf"))]
+    let is_metafile = false;
+    if !is_metafile && style.is_none_or(|style| style.recolor.is_none()) {
+        return None;
+    }
+    let style = PictureStyle { transform: turn, ..style.cloned().unwrap_or_default() };
+    let (_, _, w, h) = frame;
+    let margin = PictureStyle::margin(Some(&style), (w, h));
+    let (x, y, across, down) = turn.bounds((0.0, 0.0, w, h));
+    let recording = RecordingPainter::new();
+    draw_picture(&recording, key, (margin - x, margin - y, w, h), Some(&style)).ok()?;
+    Some((recording.take(), (across + 2.0 * margin, down + 2.0 * margin)))
 }
 
 /// [`draw_picture`] in a frame that is turned already, casting `shadow`.

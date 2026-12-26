@@ -13,13 +13,14 @@ import {
   imagePngProvider,
 } from "./image";
 import { sanitizeImageMime } from "./sanitize";
-import { DEFAULT_BUDGETS, type CopyBudgets, type CopyContext, type ObjectImageInfo } from "./types";
+import { DEFAULT_BUDGETS, type CopyBudgets, type CopyContext, type ObjectImageInfo, type ShownPicture } from "./types";
 
 // ── a mock CopyContext ────────────────────────────────────────────────────────
 interface MockOpts {
   originals?: Record<string, { mime: string; bytes: Uint8Array }>;
   object?: ObjectImageInfo | null;
   bitmap?: ImageBitmap | null;
+  shown?: ShownPicture;
   encodePng?: (b: ImageBitmap) => Promise<Blob>;
   budgets?: CopyBudgets;
 }
@@ -31,6 +32,7 @@ function mockCtx(o: MockOpts): CopyContext {
     object: async () => o.object ?? null,
     imageOriginal: async (relId) => o.originals?.[relId] ?? null,
     imageBitmap: async () => o.bitmap ?? null,
+    shown: async () => o.shown ?? null,
     encodePng: o.encodePng ?? (async () => new Blob(["png"], { type: "image/png" })),
     // Chart seams — inert for the image flavors under test.
     chartKey: null,
@@ -200,6 +202,13 @@ describe("imageHtmlProvider", () => {
     expect(await imageHtmlProvider.provide("wml-object-image", ctx)).toBe(
       `<meta charset="utf-8"><img alt="image" width="20" height="16">`,
     );
+  });
+
+  it("one as shown that is too large for a data URL is left to the PNG flavor", async () => {
+    const png = new Blob([new Uint8Array(100)], { type: "image/png" });
+    const ctx = mockCtx({ shown: { png, wPx: 20, hPx: 16 }, budgets: { perImageBytes: 10, totalHtmlBytes: 1_000_000 } });
+    expect(await imageHtmlProvider.provide("wml-object-image", ctx)).toBeNull();
+    expect(await imagePngProvider.provide("wml-object-image", ctx)).toBe(png);
   });
 
   it("no object selected → null", async () => {

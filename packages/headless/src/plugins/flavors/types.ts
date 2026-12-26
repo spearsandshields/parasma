@@ -43,6 +43,13 @@ export interface ObjectImageInfo {
   hPx: number;
 }
 
+/** The PNG of a selected picture as the page shows it, and its size there. */
+export interface ShownPicture {
+  png: Blob;
+  wPx: number;
+  hPx: number;
+}
+
 /** relId → a ready `data:` URL (or null when unresolved/over-budget). */
 export type ImageResolver = (relId: string) => string | null;
 
@@ -83,6 +90,9 @@ export interface CopyContext {
   imageOriginal(relId: string): Promise<ImageOriginal | null>;
   /** The decoded intrinsic bitmap for a relId (null in worker mode). */
   imageBitmap(relId: string): Promise<ImageBitmap | null>;
+  /** The selected picture as the page shows it, where its own bytes do not: a metafile, or
+   *  one that the document recolours. Resolved at most ONCE per copy (memoized). */
+  shown(): Promise<ShownPicture | null>;
   /** Encode a bitmap → PNG Blob (the injected `PngEncoder`). */
   encodePng(bitmap: ImageBitmap): Promise<Blob>;
   /** The selected chart object's `chart::<rId>` key

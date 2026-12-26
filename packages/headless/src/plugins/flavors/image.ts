@@ -4,6 +4,8 @@
  *   - `image/png`  — the decoded INTRINSIC-resolution bitmap re-encoded to PNG
  *     (never a canvas-zoom screenshot), via the injected `PngEncoder`.
  *   - `text/html`  — an `<img src="data:…">` of the UNTOUCHED original bytes.
+ * Both are the picture as the page shows it instead where its bytes do not show
+ * that (`CopyContext.shown`).
  * Plus `buildImageResolver` — the COPY-TIME (never per-selection) relId →
  * data-URL map the inline-image html seam consumes, with the copy budgets
  * enforced (per-image + total) and the raster mime allowlist.
@@ -44,6 +46,11 @@ export function base64FromBytes(bytes: Uint8Array): string {
     out += B64[(n >> 18) & 63]! + B64[(n >> 12) & 63]! + B64[(n >> 6) & 63]! + "=";
   }
   return out;
+}
+
+/** A ready `data:` URL of the PNG `png`. */
+export async function pngDataUrl(png: Blob): Promise<string> {
+  return `data:image/png;base64,${base64FromBytes(new Uint8Array(await png.arrayBuffer()))}`;
 }
 
 /** Every distinct inline-image relId in the fragment, in DOC ORDER (dedup). */
@@ -100,11 +107,13 @@ export async function buildImageResolver(
   return (relId: string) => map.get(relId) ?? null;
 }
 
-/** image/png for a selected image object — the intrinsic bitmap re-encoded. */
+/** image/png for a selected image object — as shown, or else the intrinsic bitmap re-encoded. */
 export const imagePngProvider: FlavorProvider = {
   mime: "image/png",
   appliesTo: (k: SelectionKind) => k === "wml-object-image" || k === "pml-object-image",
   provide: async (_k: SelectionKind, ctx: CopyContext): Promise<Blob | null> => {
+    const shown = await ctx.shown();
+    if (shown) return shown.png;
     const obj = await ctx.object();
     if (!obj) return null;
     const bmp = await ctx.imageBitmap(obj.relId);
@@ -117,11 +126,18 @@ export const imagePngProvider: FlavorProvider = {
   },
 };
 
-/** text/html `<img data-url>` for a selected image object (INTRINSIC dims). */
+/** text/html `<img data-url>` for a selected image object: as shown, at the size it has on the
+ *  page, or else its original bytes (INTRINSIC dims). */
 export const imageHtmlProvider: FlavorProvider = {
   mime: "text/html",
   appliesTo: (k: SelectionKind) => k === "wml-object-image" || k === "pml-object-image",
   provide: async (_k: SelectionKind, ctx: CopyContext): Promise<string | null> => {
+    const shown = await ctx.shown();
+    if (shown) {
+      // One that is too large is left to the PNG flavor, which every program that takes pictures reads.
+      if (shown.png.size > ctx.budgets.perImageBytes) return null;
+      return `<meta charset="utf-8"><img src="${await pngDataUrl(shown.png)}"${imgDims(shown.wPx, shown.hPx)}>`;
+    }
     const obj = await ctx.object();
     if (!obj) return null;
     const dim = imgDims(obj.wPx, obj.hPx);

@@ -29,11 +29,12 @@
  */
 import type { ChartCopyData, DocFragment, FragBlock, FragImage } from "@parasma/core";
 import type { CopyContext, FlavorProvider, ImageResolver, SelectionKind } from "./types";
-import { base64FromBytes } from "./image";
+import { pngDataUrl } from "./image";
 import { imgDims } from "./html";
 import { quoteTsvCell } from "./sml";
 
-/** The raster scale: 4× the chart's DISPLAY px (print-grade). */
+/** The raster scale: 4× the chart's DISPLAY px (print-grade), and that of a picture which is
+ *  copied as the page shows it. */
 export const CHART_RASTER_SCALE = 4;
 
 /** A number cell, formatted plainly (`String(v)` — no locale commas); absent /
@@ -153,8 +154,7 @@ export const chartHtmlProvider: FlavorProvider = {
       if (!blob || blob.size > ctx.budgets.perImageBytes) {
         return chartPlaceholder(dim); // worker / over-cap → placeholder path
       }
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      return `<meta charset="utf-8"><img src="data:image/png;base64,${base64FromBytes(bytes)}"${dim}>`;
+      return `<meta charset="utf-8"><img src="${await pngDataUrl(blob)}"${dim}>`;
     } catch {
       return chartPlaceholder(dim); // a failed raster degrades to the placeholder
     }
@@ -219,8 +219,7 @@ export async function buildChartResolver(
       const blob = await renderChartPngBlob(ctx, ref.relId, ref.wPx, ref.hPx);
       if (!blob) continue; // worker mode / unsupported
       if (blob.size > ctx.budgets.perImageBytes) continue; // per-image cap
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      const url = `data:image/png;base64,${base64FromBytes(bytes)}`;
+      const url = await pngDataUrl(blob);
       if (ledger.bytes + url.length > ctx.budgets.totalHtmlBytes) continue; // total budget
       map.set(ref.relId, url);
       ledger.bytes += url.length;

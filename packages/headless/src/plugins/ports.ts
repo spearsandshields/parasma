@@ -132,6 +132,7 @@ export type ClipboardViewer = Pick<
   | "objectInfo"
   | "imageOriginal"
   | "imageBitmapFor"
+  | "pictureAsShown"
   | "chartData"
   | "renderChartToCanvas"
 >;

@@ -281,6 +281,32 @@ fn a_metafile_is_a_picture_a_fill_and_a_background() {
     }
 }
 
+/// A copy of a picture has what the slide shows of it, where its file does not: of a metafile, and
+/// of the one in grey where the same file is there twice.
+#[cfg(feature = "emf")]
+#[test]
+fn a_copy_of_a_picture_is_what_the_slide_shows() {
+    use crate::engine::displaylist::recolor_of_each_image;
+    use crate::pml::select::hit_test_object;
+    let copies = |name: &str, bytes: &str| -> Vec<Option<(Vec<DrawCmd>, (f64, f64))>> {
+        let grey = pic((100, 0, 60, 40), "").replace(r#"r:embed="i"/>"#, r#"r:embed="i"><a:grayscl/></a:blip>"#);
+        let viewer = viewer(&deck_with((name, bytes), &slide(&(pic((0, 0, 60, 40), "") + &grey), "")));
+        [30.0, 130.0].map(|x| {
+            let hit = hit_test_object(&viewer.pml_pages.borrow()[0], x, 20.0).expect("a picture");
+            viewer.picture_as_shown(0, &hit.key, hit.index)
+        }).into()
+    };
+    let shown = copies("a.png", "a picture");
+    let [None, Some((grey, (60.0, 40.0)))] = &shown[..] else { panic!("{shown:?}") };
+    assert_eq!(recolor_of_each_image(grey), [r#"{"gray":true}"#]);
+
+    let metafile = String::from_utf8(crate::emf::tests::emf_in_fonts(&[("Georgia", 0), ("System", 0)])).expect("ASCII");
+    let shown = copies("a.emf", &metafile);
+    let [Some((plain, _)), Some((grey, _))] = &shown[..] else { panic!("{shown:?}") };
+    assert!(matches!(&plain[..], [DrawCmd::DrawImage { key, .. }] if key == "emf-pic:pml::0::i"), "{plain:?}");
+    assert!(matches!(&grey[..], [DrawCmd::DrawImageRecolored { key, .. }] if key == "emf-pic:pml::0::i"), "{grey:?}");
+}
+
 #[cfg(feature = "emf")]
 #[test]
 fn the_fonts_of_a_metafile_are_among_those_to_load() {

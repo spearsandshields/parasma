@@ -49,6 +49,7 @@ function mockCtx(o: MockOpts): CopyContext {
     object: async () => null, // charts NEVER resolve objectInfo (by design)
     imageOriginal: async () => null,
     imageBitmap: async () => null,
+    shown: async () => null,
     encodePng: async () => new Blob(["png"], { type: "image/png" }),
     chartKey: o.chartKey !== undefined ? o.chartKey : "chart::rId3",
     chart: async () => (o.chart !== undefined ? o.chart : DATA),

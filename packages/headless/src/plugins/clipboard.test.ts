@@ -241,8 +241,9 @@ describe("plugin-clipboard", () => {
   });
 
   // ── image object copy ─────────────────────────────────────────────────────
-  function fakeObjectViewer(opts: { bitmap?: boolean; original?: boolean } = {}): Viewer {
+  function fakeObjectViewer(opts: { bitmap?: boolean; original?: boolean; shown?: object } = {}): Viewer {
     return {
+      pictureAsShown: async () => opts.shown ?? null,
       extractRange: async (): Promise<DocFragment | null> => ({ blocks: [] }),
       extractRangeSyncInProcess: (): DocFragment | null => null,
       objectInfo: async () => ({ relId: "rIdImg", mime: "image/png", wPx: 20, hPx: 16 }),
@@ -289,6 +290,21 @@ describe("plugin-clipboard", () => {
     const out = (await kernel.exec("clipboard.copy")) as CopyOutcome;
     expect(out.flavors["image/png"]).toBeUndefined(); // clean skip, not a failure
     expect(out.flavors["text/html"]).toContain(`<img alt="image"`);
+  });
+
+  it("a metafile is copied as the page shows it, though its own bytes give nothing to copy", async () => {
+    let closed = 0;
+    const shown = { bitmap: { width: 400, height: 200, close: () => closed++ }, wPx: 100, hPx: 50 };
+    const kernel = await bootObj(fakeObjectViewer({ bitmap: false, original: false, shown }));
+    for (const kind of ["inlineImage", "anchoredImage", "picture"] as const) {
+      kernel.bus.emit("selection:changed", { ...objSel(1), object: { ...objSel(1).object, kind } });
+      const out = (await kernel.exec("clipboard.copy")) as CopyOutcome;
+      expect(await (out.flavors["image/png"] as Blob).text()).toBe("png");
+      expect(out.flavors["text/html"]).toBe(
+        `<meta charset="utf-8"><img src="data:image/png;base64,${btoa("png")}" width="100" height="50">`,
+      );
+    }
+    expect(closed).toBe(3); // once for each copy, not for each flavor
   });
 
   it("an object selection has no sync text flavor: serialize / extractSyncInProcess return null", async () => {

@@ -30,6 +30,9 @@
 import type { Viewer as WasmViewerType } from "./wasm/parasma_wasm.js";
 import type { Transport, TransportEvent } from "./transport.js";
 import type { EncodedDisplayList } from "./replay.js";
+
+/** The draw commands of a picture and the size of what they draw, in layout px. */
+export type RecordedPicture = EncodedDisplayList & { wPx: number; hPx: number };
 import type {
   PageSize,
   LinkRect,
@@ -217,6 +220,8 @@ export interface EngineFacade {
   docSelectionRects(loc: DocLoc, sel: DocSelection): Promise<Rect[]>;
   docExtractRange(sel: DocSelection): Promise<DocFragment | CellFragment | null>;
   chartData(key: string): Promise<ChartCopyData | null>;
+  /** What a hit picture looks like on its surface, `null` for one that its own bytes show. */
+  docRecordPicture(surface: number, key: string, index: number): Promise<RecordedPicture | null>;
   // EMF raster cache — rasterize the cached EMF drawing program for the
   // synthetic key `"emf-pic:{rel}"` at (pxW, pxH) DEVICE px into an
   // ImageBitmap (structured-clone/Transferable-safe, so it fits the tier-1
@@ -450,6 +455,11 @@ export class InProcessEngine implements EngineFacade, LocalPaintEngine {
     const fn = this.#w().chartData;
     if (typeof fn !== "function") return null; // stale build
     return ((await fn.apply(this.#wasm, [key])) as ChartCopyData | null) ?? null;
+  }
+  async docRecordPicture(surface: number, key: string, index: number): Promise<RecordedPicture | null> {
+    const fn = this.#w().docRecordPicture;
+    if (typeof fn !== "function") return null; // stale build
+    return (fn.apply(this.#wasm, [surface, key, index]) as RecordedPicture | null) ?? null;
   }
   async rasterizeEmf(key: string, pxW: number, pxH: number): Promise<ImageBitmap | null> {
     const fn = this.#w().renderEmfToCanvas;
@@ -690,6 +700,9 @@ export class RemoteEngine implements EngineFacade {
   }
   async chartData(key: string): Promise<ChartCopyData | null> {
     return ((await this.#t.request("chartData", [key])) as ChartCopyData | null) ?? null;
+  }
+  async docRecordPicture(surface: number, key: string, index: number): Promise<RecordedPicture | null> {
+    return this.#tryReq<RecordedPicture | null>("docRecordPicture", [surface, key, index], null);
   }
   async rasterizeEmf(key: string, pxW: number, pxH: number): Promise<ImageBitmap | null> {
     // Stale worker bundle (no rasterizeEmf special case) → null degrade; the

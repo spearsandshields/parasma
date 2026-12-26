@@ -24899,6 +24899,67 @@ fn a_picture_draws_in_the_colours_of_its_blip() {
     }
 }
 
+/// What a copy of each picture `rId40` on page 0 of `docx` is made of, if not of its own bytes:
+/// the commands, and the size next to that of the box it covers on the page. The pictures are
+/// found as a click on them finds them.
+fn copies_of_pictures(docx: Vec<u8>) -> Vec<Option<(Vec<crate::engine::displaylist::DrawCmd>, (f64, f64), (f64, f64))>> {
+    use crate::wml::select::{hit_test_object_impl, object_outline_rects};
+    let v = layout(docx);
+    let boxes = object_outline_rects(&v.pages.borrow()[0], "rId40");
+    boxes.into_iter().map(|on_page| {
+        let (x, y) = (on_page.x + on_page.w / 2.0, on_page.y + on_page.h / 2.0);
+        let hit = hit_test_object_impl(&v.pages.borrow()[0], x, y, &|rel| rel == "rId40", &|_| false).expect("a click on it");
+        let (cmds, size) = v.picture_as_shown(0, &hit.rel_id, hit.index)?;
+        Some((cmds, size, (on_page.w, on_page.h)))
+    }).collect()
+}
+
+/// A copy of a picture that the document recolours is made of what the page draws of it, cut and
+/// turned as it is there, on a canvas as large as the box it covers. One in the colours of its
+/// file is copied from the file. A click tells the two apart where a page shows the same file in
+/// both ways, inline or floating.
+#[test]
+fn a_copy_of_a_recoloured_picture_is_what_the_page_shows() {
+    use crate::engine::displaylist::{corners_of_each_rect, recolor_of_each_image, DrawCmd};
+    for anchored in [false, true] {
+        let plain = picture_body(anchored, "");
+        let grey = with_blip_fill(picture_body(anchored, ""), SIDE_CROP).replace(r#"<a:blip r:embed="rId40"/>"#, r#"<a:blip r:embed="rId40"><a:grayscl/></a:blip>"#);
+        // Far enough below the first that a floating one does not move.
+        let between = short_lines("L", 8);
+        let turned = with_xfrm(&grey, QUARTER_TURN);
+        let copies = copies_of_pictures(picture_docx(&[plain.as_str(), &between, &grey, &between, &turned].concat()));
+        let [None, Some(grey), Some(turned)] = &copies[..] else { panic!("anchored {anchored}: {copies:?}") };
+        for ((cmds, size, on_page), want) in [(grey, (100.0, 50.0)), (turned, (50.0, 100.0))] {
+            assert_eq!(recolor_of_each_image(cmds), [r#"{"gray":true}"#], "anchored {anchored}");
+            assert_px(size.0, want.0, "its width");
+            assert_px(size.1, want.1, "its height");
+            assert_eq!(size, on_page, "anchored {anchored}");
+            let draws = corners_of_each_rect(cmds);
+            let [(DrawCmd::DrawImageRecolored { src, .. }, corners)] = &draws[..] else { panic!("one draw: {draws:?}") };
+            assert_eq!(*src, (0.25, 0.0, 0.5, 1.0), "the part that the page shows");
+            for (x, y) in corners {
+                assert!([0.0, size.0].iter().any(|at| (at - x).abs() < 1e-6), "a corner of the canvas: {corners:?}");
+                assert!([0.0, size.1].iter().any(|at| (at - y).abs() < 1e-6), "a corner of the canvas: {corners:?}");
+            }
+        }
+    }
+}
+
+/// A copy of a metafile is made of the bitmap that the page draws for it, as a browser cannot
+/// read its bytes.
+#[cfg(feature = "emf")]
+#[test]
+fn a_copy_of_a_metafile_is_what_the_page_shows() {
+    use crate::engine::displaylist::DrawCmd;
+    let docx = numbering_docx("", "", &picture_body(false, ""));
+    let docx = unzip_replace(docx, "word/_rels/document.xml.rels", "</Relationships>",
+        r#"<Relationship Id="rId40" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/pic.emf"/></Relationships>"#);
+    let copies = copies_of_pictures(unzip_add(docx, "word/media/pic.emf", crate::emf::tests::synth_emf()));
+    let [Some((cmds, size, _))] = &copies[..] else { panic!("{copies:?}") };
+    assert_eq!(*size, (100.0, 50.0));
+    assert!(matches!(&cmds[..], [DrawCmd::DrawImage { key, dx: 0.0, dy: 0.0, dw: 100.0, dh: 50.0 }] if key.starts_with("emf-pic:")), "{cmds:?}");
+}
+
 // ── Turned pictures (`pic:spPr/a:xfrm`: `rot`, `flipH`, `flipV`, §20.1.7.6) ─
 
 /// A quarter turn clockwise, and an eighth.

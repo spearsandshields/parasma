@@ -29,6 +29,7 @@ import { builtinFlavorProviders } from "./flavors/registry";
 import { serializeTextPlain } from "./flavors/text";
 import { serializeTextHtml } from "./flavors/html";
 import { serializeCellsHtml, serializeCellsTsv } from "./flavors/sml";
+import { CHART_RASTER_SCALE } from "./flavors/chart";
 import { defaultPngEncoder } from "./flavors/image";
 
 /**
@@ -192,6 +193,7 @@ export function clipboardPlugin(viewer: ClipboardViewer, opts?: { encodePng?: Pn
     let frag: Promise<import("@parasma/core").DocFragment> | undefined;
     let cellFrag: Promise<CellFragment> | undefined;
     let obj: Promise<import("./flavors/types").ObjectImageInfo | null> | undefined;
+    let shown: Promise<import("./flavors/types").ShownPicture | null> | undefined;
     let chart: Promise<import("@parasma/core").ChartCopyData | null> | undefined;
     return {
       // Every extract is the ONE `viewer.extractRange(DocSelection)`
@@ -229,6 +231,19 @@ export function clipboardPlugin(viewer: ClipboardViewer, opts?: { encodePng?: Pn
             : Promise.resolve(null)),
       imageOriginal: (relId: string) => viewer.imageOriginal(relId),
       imageBitmap: (relId: string) => viewer.imageBitmapFor(relId),
+      shown: () =>
+        (shown ??=
+          s.kind === "wml-object-image" || s.kind === "pml-object-image"
+            ? viewer.pictureAsShown(s.ref, CHART_RASTER_SCALE).then(async (picture) => {
+                if (!picture) return null;
+                const { bitmap, wPx, hPx } = picture;
+                try {
+                  return { png: await encodePng(bitmap), wPx, hPx };
+                } finally {
+                  bitmap.close();
+                }
+              })
+            : Promise.resolve(null)),
       encodePng: (bmp: ImageBitmap) => encodePng(bmp),
       // The chart seams (WML inline + SML grid charts:
       // the SAME seams, keyed by the format-namespaced chart key). `chart()`

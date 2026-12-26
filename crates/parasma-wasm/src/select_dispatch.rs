@@ -36,10 +36,11 @@
 //! - `DocHit` — `{ kind:"text", surface, pos, range?, target? }` (WML: no
 //!   `target`; PML: `target` present) | `{ kind:"cell", surface, zone, row,
 //!   col, mergeAnchor? }` (SML grid).
-//! - `DocObjectHit` — `{ surface, kind, key, rect }`; `kind` is the ObjectRef
+//! - `DocObjectHit` — `{ surface, kind, key, index, rect }`; `kind` is the ObjectRef
 //!   kind ("inlineImage" | "anchoredImage" | "chart" | "picture") and `key` the
 //!   shared relId/chart-key namespace (`chartData` already treats WML relIds
-//!   and SML/PML keys as one map).
+//!   and SML/PML keys as one map). A surface can show one picture several times,
+//!   and `index` says which of them it is, for `docRecordPicture`.
 //!
 //! Every read is a pure READ (layout/render byte-neutral); the two setters
 //! write the SAME state cells the legacy setters wrote (`None` ⇒ the paint
@@ -58,7 +59,9 @@ use std::rc::Rc;
 
 use wasm_bindgen::prelude::*;
 
+use crate::engine::displaylist::DisplayList;
 use crate::engine::fragment::DocFragment;
+use crate::engine::transform::Xywh;
 use crate::wml::select::{extract_range_impl, hit_test_impl, word_bounds, Granularity, TextPos, ANY_TEXT, NOTE_PARAS};
 use crate::wml::page::LinkRect;
 use crate::{js_set, LoadedDoc, Viewer};
@@ -232,11 +235,12 @@ fn rect_js(x: f64, y: f64, w: f64, h: f64) -> js_sys::Object {
     o
 }
 
-fn object_hit_js(surface: usize, kind: &str, key: &str, x: f64, y: f64, w: f64, h: f64) -> JsValue {
+fn object_hit_js(surface: usize, kind: &str, (key, index): (&str, usize), (x, y, w, h): Xywh) -> JsValue {
     let o = js_sys::Object::new();
     js_set(&o, "surface", &JsValue::from_f64(surface as f64));
     js_set(&o, "kind", &JsValue::from_str(kind));
     js_set(&o, "key", &JsValue::from_str(key));
+    js_set(&o, "index", &JsValue::from_f64(index as f64));
     js_set(&o, "rect", &rect_js(x, y, w, h));
     o.into()
 }
@@ -245,6 +249,18 @@ fn object_hit_js(surface: usize, kind: &str, key: &str, x: f64, y: f64, w: f64, 
 //     natively testable — the JsValue shells below only parse + delegate) ─────
 
 impl Viewer {
+    /// What [`Viewer::doc_record_picture`] gives, and its size.
+    pub(crate) fn picture_as_shown(&self, surface: usize, key: &str, index: usize) -> Option<(DisplayList, (f64, f64))> {
+        #[cfg(feature = "emf")]
+        crate::emf::set_active(&self.emf_pics.borrow());
+        match &self.loaded {
+            LoadedDoc::Wml(_) => crate::wml::select::picture_as_shown(self.pages.borrow().get(surface)?, key, index),
+            #[cfg(feature = "pml")]
+            LoadedDoc::Pml(_) => crate::pml::select::picture_as_shown(self.pml_pages.borrow().get(surface)?, key, index),
+            _ => None,
+        }
+    }
+
     /// The link at a point of a surface ([`Viewer::doc_link_at`]).
     pub(crate) fn link_under(&self, surface: usize, scroll: Option<(f64, f64)>, (x, y): (f64, f64)) -> Option<Rc<str>> {
         match (&self.loaded, scroll) {
@@ -471,7 +487,7 @@ impl Viewer {
                 let Some(hit) = hit_test_object_impl(pg, x, y, &is_image, &is_chart) else {
                     return JsValue::NULL;
                 };
-                object_hit_js(loc.surface, hit.kind, &hit.rel_id, hit.rect.x, hit.rect.y, hit.rect.w, hit.rect.h)
+                object_hit_js(loc.surface, hit.kind, (&hit.rel_id, hit.index), (hit.rect.x, hit.rect.y, hit.rect.w, hit.rect.h))
             }
             #[cfg(feature = "sml")]
             LoadedDoc::Sml(s) => {
@@ -481,7 +497,7 @@ impl Viewer {
                 else {
                     return JsValue::NULL;
                 };
-                object_hit_js(loc.surface, "chart", &key, cx, cy, cw, ch)
+                object_hit_js(loc.surface, "chart", (&key, 0), (cx, cy, cw, ch))
             }
             #[cfg(feature = "pml")]
             LoadedDoc::Pml(_) => {
@@ -490,10 +506,23 @@ impl Viewer {
                 let Some(hit) = crate::pml::select::hit_test_object(pg, x, y) else {
                     return JsValue::NULL;
                 };
-                object_hit_js(loc.surface, "picture", &hit.key, hit.rect.x, hit.rect.y, hit.rect.w, hit.rect.h)
+                object_hit_js(loc.surface, "picture", (&hit.key, hit.index), (hit.rect.x, hit.rect.y, hit.rect.w, hit.rect.h))
             }
             _ => JsValue::NULL,
         }
+    }
+
+    /// How the picture that `docHitTestObject` named by its `surface`, `key` and `index` looks
+    /// there, for a copy of it: a display list like that of `renderPageDisplayList`, with the
+    /// size of what it draws in layout px, `wPx` and `hPx`. `null` for one that its own bytes
+    /// show, and for anything else.
+    #[wasm_bindgen(js_name = docRecordPicture)]
+    pub fn doc_record_picture(&self, surface: usize, key: &str, index: usize) -> Result<JsValue, JsValue> {
+        let Some((list, (w, h))) = self.picture_as_shown(surface, key, index) else { return Ok(JsValue::NULL) };
+        let list = Self::pack_display_list(list)?;
+        js_sys::Reflect::set(&list, &"wPx".into(), &w.into())?;
+        js_sys::Reflect::set(&list, &"hPx".into(), &h.into())?;
+        Ok(list)
     }
 
     /// The link that a click at a point of the `loc`-addressed surface follows, `"url:…"` or

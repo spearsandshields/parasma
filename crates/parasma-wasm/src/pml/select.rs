@@ -24,6 +24,8 @@
 use std::ops::Range;
 use std::rc::Rc;
 
+use crate::engine::displaylist::DisplayList;
+use crate::engine::images::as_shown;
 use crate::engine::paint::Painter;
 use crate::engine::text_body::{BodyParagraph, BodyRun, ParaAlign, BREAK};
 use crate::engine::text_lines::{lay, Laid, Room};
@@ -336,14 +338,32 @@ pub(crate) fn extract_range(page: &SlidePage, sel: &PmlSelection) -> DocFragment
 /// box, the upright box the picture covers, turned or not.
 pub(crate) struct PmlObjectHit {
     pub(crate) key: String,
+    /// Which of the pictures of the slide with this `key` it is, the one that is drawn first
+    /// being 0.
+    pub(crate) index: usize,
     pub(crate) rect: SelRect,
+}
+
+/// The pictures of `page` with the image `key`, as they are drawn.
+fn pictures<'a>(page: &'a SlidePage, key: &'a str) -> impl Iterator<Item = &'a SlidePicture> {
+    page.objects.iter().filter_map(move |object| match object {
+        SlideObject::Picture(pic) if pic.image_key == key => Some(&**pic),
+        _ => None,
+    })
 }
 
 /// The picture that lies on top at `(x, y)` ([`on_top`]). `None` when no picture is hit.
 pub(crate) fn hit_test_object(page: &SlidePage, x: f64, y: f64) -> Option<PmlObjectHit> {
     let OnTop::Picture(pic) = on_top(page, x, y)? else { return None };
     let (x, y, w, h) = pic.transform().bounds(pic.frame());
-    Some(PmlObjectHit { key: pic.image_key.clone(), rect: SelRect { x, y, w, h } })
+    let index = pictures(page, &pic.image_key).take_while(|other| !std::ptr::eq(*other, pic)).count();
+    Some(PmlObjectHit { key: pic.image_key.clone(), index, rect: SelRect { x, y, w, h } })
+}
+
+/// How the picture that a hit names by its `key` and `index` looks on the slide ([`as_shown`]).
+pub(crate) fn picture_as_shown(page: &SlidePage, key: &str, index: usize) -> Option<(DisplayList, (f64, f64))> {
+    let pic = pictures(page, key).nth(index)?;
+    as_shown(key, pic.frame(), pic.transform(), pic.style.as_deref())
 }
 
 // ─── Additive paint passes (fire only when a selection is set) ───────────────

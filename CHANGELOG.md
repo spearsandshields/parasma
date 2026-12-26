@@ -53,6 +53,11 @@ are held stable regardless.
 - Presentations: a hidden slide says so in its label and is paler. It stays in its place among
   the others, and in print it is as the others are. `load()` of `@parasma/core` gives the
   hidden ones as `hiddenSlides`.
+- Documents and presentations: `pictureAsShown()` of `@parasma/core` draws a picture that its
+  own bytes do not show: an EMF or WMF picture, or one that the document gives other colours.
+  A flavor for the clipboard has it as `shown()`. The `index` of an `ObjectRef` says which one
+  it is where a page shows the same picture several times; it was always 0. A stand-in for the
+  viewer that a test gives to `clipboardPlugin` needs `pictureAsShown()` now.
 
 ### Fixed
 
@@ -594,6 +599,11 @@ are held stable regardless.
 - Presentations: a copy has the line breaks, the list with its numbers, the links and the
   lines under and through the letters. A part of a turned or shrunk text is selected where
   it is shown.
+- Documents and presentations: an EMF or WMF picture can be copied. It goes to the clipboard as
+  a PNG of what the page shows, four times as sharp, and clear where the picture draws
+  nothing. The viewer said "Copy failed". A picture that the document gives other colours, such
+  as grey or two tones, is copied in them, cut and turned as it is shown. It was copied as its
+  file has it.
 - Presentations: links on shapes, pictures and words work, those to a web or mail address
   and those to another slide. Links that run a program or a macro do nothing.
 - A drag that ends on a link no longer follows it, nor does the second click of a double
