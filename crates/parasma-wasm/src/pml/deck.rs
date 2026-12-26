@@ -9,9 +9,8 @@ use ooxml_dml::types::{CTStyleMatrix, CTTextListStyle};
 use ooxml_pml::types::CTSlideMasterTextStyles;
 use ooxml_xml::RawXmlElement;
 
-use super::inherit::MAX_PLACEHOLDERS;
 use super::table::{parse_table_styles, TableStyles};
-use super::tree::{each_element, Bg, Files, Item, Part, Reader, Sp, What};
+use super::tree::{each_element, Bg, Files, Item, Part, Reader, Sp};
 use super::{DEFAULT_SLD_CX_EMU, DEFAULT_SLD_CY_EMU, REL_SLIDE};
 use crate::engine::fonts::{format_scheme, theme_colors};
 use crate::engine::images::{ImageBytes, PartBytes};
@@ -52,6 +51,7 @@ pub(super) struct Master {
     /// The fills, lines and effects of the theme (`a:fmtScheme`, §20.1.4.1.14).
     pub(super) format: Option<Box<CTStyleMatrix>>,
     bg: Option<Bg>,
+    art: Vec<Item>,
 }
 
 /// A layout (`p:sldLayout`, §19.3.1.39), the same.
@@ -61,6 +61,8 @@ pub(super) struct Layout {
     pub(super) places: Vec<Sp>,
     theme: Rc<BodyTheme>,
     bg: Option<Bg>,
+    hides_master: bool,
+    art: Vec<Item>,
 }
 
 /// A slide (`p:sld`, §19.3.1.38). One that cannot be read is blank, so that those after it
@@ -77,6 +79,22 @@ pub(super) struct Slide {
     /// What a field with the number of the slide shows (`a:fld` of the type `slidenum`,
     /// §21.1.2.2.4).
     pub(super) number: String,
+    hides_master: bool,
+}
+
+impl Slide {
+    /// What its master and what its layout draw on it, each object over those before it, and
+    /// under all of its own.
+    ///
+    /// Guessed: the standard names no order, and of the switch (`@showMasterSp`) it only says
+    /// that it is for the shapes of the master. A slide that hides them hides those of its
+    /// layout as well here, as PowerPoint has one switch for all graphics in the background,
+    /// and a layout that does hides those of its master.
+    pub(super) fn artwork(&self) -> [&[Item]; 2] {
+        let layout = &self.layout;
+        let shown = |art, hides| if hides { &[][..] } else { art };
+        [shown(&layout.master.art[..], self.hides_master || layout.hides_master), shown(&layout.art[..], self.hides_master)]
+    }
 }
 
 impl Deck {
@@ -167,7 +185,8 @@ impl Made {
             Some(Bg::Style(style)) => style_fill(style, layout.master.format.as_deref(), &scheme),
             None => None,
         };
-        Some(Slide { items: part.items, theme, bg, layout, default_text: self.default_text.clone(), number: String::new() })
+        let hides_master = part.hides_master;
+        Some(Slide { items: part.items, theme, bg, layout, default_text: self.default_text.clone(), number: String::new(), hides_master })
     }
 
     fn layout(&mut self, files: &mut Files, path: String) -> Rc<Layout> {
@@ -176,7 +195,8 @@ impl Made {
         }
         let master = first(files, &path, REL_SLIDE_MASTER).map(|path| self.master(files, path)).unwrap_or_default();
         let part = shared_part(files, &path);
-        let layout = Rc::new(Layout { theme: mapped(&master.theme, &part), places: places(part.items), bg: part.bg, master });
+        let theme = mapped(&master.theme, &part);
+        let layout = Rc::new(Layout { theme, places: part.places, bg: part.bg, hides_master: part.hides_master, art: part.items, master });
         self.layouts.insert(path, layout.clone());
         layout
     }
@@ -193,7 +213,7 @@ impl Made {
         let clrmap = part.clr_map.as_ref().map(mapping).unwrap_or_default();
         let theme = Rc::new(BodyTheme { scheme: theme_colors(&theme), clrmap, fonts: ThemeFontScheme::read(&theme) });
         let text = part.tx_styles.as_ref().and_then(parse_as).unwrap_or_default();
-        let master = Rc::new(Master { theme, places: places(part.items), text, format, bg: part.bg });
+        let master = Rc::new(Master { theme, places: part.places, text, format, bg: part.bg, art: part.items });
         self.masters.insert(path, master.clone());
         master
     }
@@ -207,15 +227,6 @@ fn first(files: &mut Files, path: &str, kind: &str) -> Option<String> {
 /// The layout or master `path`, an empty one if it cannot be read.
 fn shared_part(files: &mut Files, path: &str) -> Part {
     files.read(path).and_then(|xml| Reader::of(files, path, None).part(&xml)).unwrap_or_default()
-}
-
-/// The placeholders among `items`.
-fn places(items: Vec<Item>) -> Vec<Sp> {
-    let shapes = items.into_iter().filter_map(|item| match item.what {
-        What::Shape(sp) if sp.ph.is_some() => Some(*sp),
-        _ => None,
-    });
-    shapes.take(MAX_PLACEHOLDERS).collect()
 }
 
 /// Which colours of the theme the names `bg1`, `tx1` and so on stand for (§19.3.1.6).

@@ -402,6 +402,11 @@ are held stable regardless.
   photo could hide behind the box it should cover. A click, a link and a selection go by
   the same order: words over a picture can be selected, and a filled shape or a picture
   covers what is under it. A search goes through the objects in this order, too.
+- Presentations: a slide shows what its layout and its master draw on it: logos, bands,
+  lines and texts, with the number of the slide where the template has it in a text of its
+  own, and none of it where the slide hides the graphics of the background. Only the
+  background and the texts of the slide itself were there. A click, a search and a copy pass
+  over the template.
 - Presentations: pictures, lines and tables in a group show, moved, scaled, turned and
   mirrored with it. They were missing. Objects that the author hid no longer show.
 - Presentations: an equation, a workbook or another embedded object shows the picture that

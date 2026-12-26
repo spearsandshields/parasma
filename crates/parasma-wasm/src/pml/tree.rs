@@ -13,6 +13,7 @@ use ooxml_opc::Relationships;
 use ooxml_xml::RawXmlElement;
 use quick_xml::events::Event;
 
+use super::inherit::MAX_PLACEHOLDERS;
 use super::links::SlideLinks;
 use super::shape::{chart_key, image_key};
 use crate::engine::images::{ImageBytes, MediaParts, PartBytes};
@@ -30,8 +31,8 @@ use crate::engine::typed_xml::{parse_as, xml_reader};
 /// that a reader need not lay the diagram out (MS-ODRAWXML).
 const REL_DIAGRAM_DRAWING: &str = "http://schemas.microsoft.com/office/2007/relationships/diagramDrawing";
 
-/// The most objects that a deck draws, those in groups and diagrams and the placeholders of
-/// its layouts and masters among them. Declared: those after them are left out.
+/// The most objects that a deck has, those in groups and diagrams and those of its layouts
+/// and masters among them. Declared: those after them are left out.
 pub(super) const MAX_OBJECTS: usize = 200_000;
 
 /// The most bytes that are read of parts which were read before. A program names a slide or
@@ -127,7 +128,12 @@ pub(super) struct Part {
     pub(super) clr_map_ovr: Option<RawXmlElement>,
     /// `p:txStyles` (§19.3.1.52) of a master.
     pub(super) tx_styles: Option<RawXmlElement>,
-    /// Its objects, each over those before it, as the file has them (§19.3.1.45).
+    /// `@showMasterSp` of a layout (§19.3.1.39) or a slide (§19.3.1.38), if it is off.
+    pub(super) hides_master: bool,
+    /// The placeholders of a layout or a master, which draw nothing. The slides take their
+    /// places and styles.
+    pub(super) places: Vec<Sp>,
+    /// Its other objects, each over those before it, as the file has them (§19.3.1.45).
     pub(super) items: Vec<Item>,
 }
 
@@ -197,6 +203,7 @@ pub(super) struct Reader<'a, 'b> {
     /// What tells the keys of its pictures from those of other parts, as the ids of
     /// relationships begin anew in each: the number of the slide, or the path of a diagram.
     keys: String,
+    places: Vec<Sp>,
     items: Vec<Item>,
 }
 
@@ -209,25 +216,22 @@ struct Held {
 impl<'b> Reader<'_, 'b> {
     pub(super) fn of<'a>(files: &'a mut Files<'b>, path: &'a str, slide: Option<usize>) -> Reader<'a, 'b> {
         let keys = slide.map_or_else(|| path.to_string(), |slide| slide.to_string());
-        Reader { rels: files.pkg.rels(path), files, path, slide, keys, items: Vec::new() }
+        Reader { rels: files.pkg.rels(path), files, path, slide, keys, places: Vec::new(), items: Vec::new() }
     }
 
     /// The slide, the layout or the master `xml`, `None` if it cannot be read as one.
     pub(super) fn part(mut self, xml: &[u8]) -> Option<Part> {
         let mut part = Part::default();
         let on_slide = Held { group: GroupTransform::IDENTITY, fill: None };
-        each_element(xml, &["sld", "sldLayout", "sldMaster"], &["cSld", "spTree"], &mut |element| match xml_local_name(&element.name) {
+        let root = each_element(xml, &["sld", "sldLayout", "sldMaster"], &["cSld", "spTree"], &mut |element| match xml_local_name(&element.name) {
             "bg" => part.bg = self.background(&element),
             "clrMap" => part.clr_map = Some(element),
             "clrMapOvr" => part.clr_map_ovr = Some(element),
             "txStyles" => part.tx_styles = Some(element),
-            // Declared: of what a layout or a master draws, only the placeholders are read,
-            // for the slides to take their places and list styles.
-            _ if self.slide.is_none() && placeholder(&element).is_none() => {}
             _ => self.object(&element, &on_slide),
         })?;
-        part.items = self.items;
-        Some(part)
+        let hides_master = raw_attr(&root, "showMasterSp").is_some_and(|shows| !crate::on_off(shows));
+        Some(Part { hides_master, places: self.places, items: self.items, ..part })
     }
 
     fn background(&mut self, element: &RawXmlElement) -> Option<Bg> {
@@ -275,7 +279,14 @@ impl<'b> Reader<'_, 'b> {
     fn object(&mut self, element: &RawXmlElement, held: &Held) {
         let mut found = Vec::new();
         understood(element, &mut found);
-        for element in found.into_iter().filter(|element| !member_is_hidden(element)) {
+        for element in found {
+            if self.slide.is_none() && placeholder(element).is_some() {
+                self.place(element, held);
+                continue;
+            }
+            if member_is_hidden(element) {
+                continue;
+            }
             match xml_local_name(&element.name) {
                 "grpSp" => self.group(element, held),
                 "graphicFrame" => self.frame(element, held),
@@ -284,6 +295,16 @@ impl<'b> Reader<'_, 'b> {
                 "pic" => self.add(held, |reader| reader.pic(element).map(|pic| What::Picture(Box::new(pic)))),
                 _ => {}
             }
+        }
+    }
+
+    /// Keeps the placeholder `element` of a layout or a master, hidden or not. Only shapes are
+    /// asked for.
+    fn place(&mut self, element: &RawXmlElement, held: &Held) {
+        if xml_local_name(&element.name) == "sp" && self.places.len() < MAX_PLACEHOLDERS && self.files.takes_one() {
+            let sp = self.shape(element, held);
+            let own = sp.own.map(|b| held.group.apply_box(b.off_x, b.off_y, b.ext_cx, b.ext_cy));
+            self.places.push(Sp { own, ..sp });
         }
     }
 
@@ -310,11 +331,12 @@ impl<'b> Reader<'_, 'b> {
     fn shape(&mut self, element: &RawXmlElement, held: &Held) -> Sp {
         let sp_pr = child(element, "spPr");
         let mut props = sp_pr.and_then(|sp_pr| shape_props(sp_pr, held.fill.as_ref())).unwrap_or_default();
+        let ph = placeholder(element);
         // Nothing draws the picture of a placeholder on a layout.
-        let is_drawn = self.slide.is_some();
+        let is_drawn = self.slide.is_some() || ph.is_none();
         key_picture(props.typed.fill_properties.as_deref_mut(), &mut |id| if is_drawn { self.fill_picture(id) } else { None });
         Sp {
-            ph: placeholder(element),
+            ph,
             own: sp_pr.and_then(xfrm_of).map(|(own, _)| own),
             props,
             style: child(element, "style").and_then(parse_as),

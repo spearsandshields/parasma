@@ -310,7 +310,7 @@ pub(super) fn build_slide_page(slide: &Slide, size: (i64, i64), table_styles: &T
 ///
 /// Declared: a group that turns takes a table with it but does not turn it, and one that
 /// scales leaves its rows and columns as they are. PowerPoint puts no table in a group.
-fn build_object(item: &Item, slide: &Slide, size: (i64, i64), table_styles: &TableStyles, font_cache: &FontCache) -> Option<SlideObject> {
+pub(super) fn build_object(item: &Item, slide: &Slide, size: (i64, i64), table_styles: &TableStyles, font_cache: &FontCache) -> Option<SlideObject> {
     let group = item.group;
     Some(match &item.what {
         What::Shape(sp) => SlideObject::Shape(Box::new(build_shape(sp, group, slide, size, font_cache)?)),
@@ -333,9 +333,9 @@ fn px_box(b: EmuBox) -> Xywh {
     (emu_to_px(b.off_x), emu_to_px(b.off_y), emu_to_px(b.ext_cx), emu_to_px(b.ext_cy))
 }
 
-/// Hands `add` the name of each face that the texts of `slide` ask for.
-pub(super) fn faces(slide: &Slide, add: &mut dyn FnMut(String)) {
-    for item in &slide.items {
+/// Hands `add` the name of each face that the texts of `items`, which are on `slide`, ask for.
+pub(super) fn faces(items: &[Item], slide: &Slide, add: &mut dyn FnMut(String)) {
+    for item in items {
         match &item.what {
             What::Shape(sp) => {
                 if let Some(body) = &sp.body {

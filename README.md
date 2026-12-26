@@ -65,8 +65,9 @@ engine and the fonts, both of which you can host yourself.
   right-to-left text.
 - Spreadsheets as a continuous, windowed grid with sheet tabs, frozen panes,
   hidden rows and columns, and charts, plus a paginated view.
-- Slides with master and layout inheritance, theme colours, shapes, tables,
-  pictures and charts.
+- Slides with master and layout inheritance, the artwork of their templates, theme
+  colours, shapes, groups, tables, charts, pictures (EMF and WMF too) and the
+  previews of embedded objects.
 - Text and object selection, copy as plain text and HTML, full-text search,
   zoom, printing, light and dark themes.
 - Rendering off the main thread in a worker by default.

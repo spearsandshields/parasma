@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use ooxml_dml::types::{
-    CTHyperlink, CTTextBodyProperties, CTTextListStyle, CTTextSpacing, EGFillProperties, EGTextBullet, EGTextBulletColor, EGTextBulletSize,
+    CTHyperlink, CTTextBodyProperties, CTTextField, CTTextListStyle, CTTextSpacing, EGFillProperties, EGTextBullet, EGTextBulletColor, EGTextBulletSize,
     EGTextBulletTypeface, EGTextRun, STFontCollectionIndex, STSchemeColorVal, STTextAlignType, STTextAnchoringType, STTextCapsType, STTextVerticalType,
     STTextWrappingType, ShapeStyle, SolidColorFill,
     TextCharacterProperties, TextFont, TextParagraph, TextParagraphProperties,
@@ -544,12 +544,12 @@ impl BodyRules<'_> {
     /// Of the fields (`a:fld`, §21.1.2.2.4) the number of the slide is counted anew. Declared:
     /// a date is that of when the file was saved, and not of today.
     pub(crate) fn runs<'p>(&'p self, p: &'p TextParagraph) -> Vec<(RunProps<'p>, &'p str)> {
-        let field = |kind: Option<&str>, saved: Option<&'p str>| if kind == Some("slidenum") { self.number.or(saved) } else { saved };
+        let text = |field: &'p CTTextField| if is_slide_number(field) { self.number.or(field.t.as_deref()) } else { field.t.as_deref() };
         let mut runs: Vec<_> = (p.text_run.iter())
             .filter_map(|run| match run {
                 EGTextRun::R(run) => Some((run.r_pr.as_deref(), run.t.as_str())),
                 EGTextRun::Br(br) => Some((br.r_pr.as_deref(), BREAK_TEXT)),
-                EGTextRun::Fld(own) => Some((own.r_pr.as_deref(), field(own.r#type.as_deref(), own.t.as_deref())?)),
+                EGTextRun::Fld(field) => Some((field.r_pr.as_deref(), text(field)?)),
             })
             .filter(|(_, text)| !text.is_empty())
             .collect();
@@ -559,6 +559,16 @@ impl BodyRules<'_> {
         }
         runs
     }
+}
+
+/// Whether `field` shows the number of the slide that it is on.
+fn is_slide_number(field: &CTTextField) -> bool {
+    field.r#type.as_deref() == Some("slidenum")
+}
+
+/// Whether a field in `p` does, so that the text is another one on each slide.
+pub(crate) fn shows_slide_number(p: &TextParagraph) -> bool {
+    p.text_run.iter().any(|run| matches!(run, EGTextRun::Fld(field) if is_slide_number(field)))
 }
 
 /// How many lines `rPr@u` puts under a text, and `@strike` through it. Declared: of the

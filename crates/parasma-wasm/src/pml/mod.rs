@@ -25,12 +25,13 @@
 //!
 //! [`deck`] reads the presentation, its slides and what they are made from, and [`tree`]
 //! what each of them draws. [`shape`] lays a slide out as a [`SlidePage`], and the renderer
-//! here paints that. Pages stream into the Viewer's SHARED `pml_pages`
-//! (borrowed shared state, same discipline as SML — the renderer holds
-//! NO back-reference to `Viewer`).
+//! here paints that over what its template draws ([`artwork`]). Pages stream into the
+//! Viewer's SHARED `pml_pages` (borrowed shared state, same discipline as SML — the
+//! renderer holds NO back-reference to `Viewer`).
 
 #![cfg_attr(not(test), allow(dead_code))]
 
+mod artwork;
 mod deck;
 mod inherit;
 pub(crate) mod links;
@@ -84,6 +85,7 @@ pub(crate) struct PmlRenderer {
     chart_xml: Vec<(String, PartBytes)>,
     /// The table styles that the presentation has (§21.1.3.11).
     table_styles: table::TableStyles,
+    artwork: artwork::Artwork,
 }
 
 impl PmlRenderer {
@@ -97,7 +99,7 @@ impl PmlRenderer {
             let (blank, all) = (unread.len(), slides.len());
             crate::console_warn(&format!("pptx: {blank} of {all} slides cannot be read and are blank, the first of them slide {}", first + 1));
         }
-        Ok(PmlRenderer { slides, size, page_w: emu_to_px(size.0), page_h: emu_to_px(size.1), images, chart_xml: charts, table_styles })
+        Ok(PmlRenderer { slides, size, page_w: emu_to_px(size.0), page_h: emu_to_px(size.1), images, chart_xml: charts, table_styles, artwork: Default::default() })
     }
 
     /// The picture media bytes collected at load, keyed by slide-namespaced image
@@ -140,12 +142,17 @@ impl PmlRenderer {
     /// or fonts that stand in for them, before the layout.
     pub(crate) fn font_families(&self) -> Vec<String> {
         let mut set: HashSet<String> = HashSet::new();
+        // The slides of a template share its fonts.
+        let mut templates = HashSet::new();
         for slide in &self.slides {
             let theme = [&slide.theme.fonts.major_latin, &slide.theme.fonts.minor_latin];
             set.extend(theme.into_iter().flatten().filter(|face| !face.is_empty()).cloned());
-            shape::faces(slide, &mut |face| {
-                set.insert(face);
-            });
+            let artwork = slide.artwork().into_iter().filter(|art| templates.insert(art.as_ptr()));
+            for items in artwork.chain([&slide.items[..]]) {
+                shape::faces(items, slide, &mut |face| {
+                    set.insert(face);
+                });
+            }
         }
         set.into_iter().collect()
     }
@@ -164,6 +171,7 @@ impl PmlRenderer {
     ) -> Result<u32, JsValue> {
         let my_gen = layout_gen.get();
         pml_pages.borrow_mut().clear();
+        self.artwork.clear();
 
         let mut count: u32 = 0;
         for slide in &self.slides {
@@ -198,7 +206,8 @@ impl PmlRenderer {
         }
     }
 
-    /// Paint slide page `idx`: its background, then its objects in their order.
+    /// Paint slide page `idx`: its background, what its template draws on it, then its objects
+    /// in their order.
     /// `clip == None` is the whole slide. With a window, an object outside of it
     /// is left out ([`Self::paint_object`]).
     #[allow(clippy::too_many_arguments)]
@@ -254,7 +263,8 @@ impl PmlRenderer {
 
         // Each object over those before it. A search numbers its matches in the same order
         // (`search_pml_slide`), those of what lies outside the window among them.
-        let paint = ObjectPaint { p, clip, fonts: font_cache, charts: &chart_xml.borrow(), search, slide: idx };
+        let paint = ObjectPaint { p, clip, fonts: font_cache, charts: &chart_xml.borrow(), search, slide: idx, is_artwork: false };
+        self.paint_artwork(&ObjectPaint { search: None, is_artwork: true, ..paint })?;
         let mut matched_so_far = 0;
         for object in &page.objects {
             matched_so_far += self.paint_object(&paint, object, matched_so_far)?;
@@ -269,17 +279,41 @@ impl PmlRenderer {
         Ok(())
     }
 
+    /// Paints what the template of the slide draws on it ([`artwork`]).
+    ///
+    /// Guessed: it has the colours of the slide's mapping (`p:clrMapOvr`, §19.3.1.7), as the
+    /// background of a template has.
+    fn paint_artwork(&self, paint: &ObjectPaint) -> Result<(), JsValue> {
+        let Some(slide) = self.slides.get(paint.slide) else { return Ok(()) };
+        let build = |item: &_| shape::build_object(item, slide, self.size, &self.table_styles, paint.fonts);
+        for art in slide.artwork().into_iter().filter(|art| !art.is_empty()) {
+            for kept in self.artwork.of(art, &slide.theme, &build).iter() {
+                match kept {
+                    artwork::Kept::Laid(object) => self.paint_object(paint, object, 0)?,
+                    artwork::Kept::Numbered(place) => build(&art[*place]).map_or(Ok(0), |object| self.paint_object(paint, &object, 0))?,
+                };
+            }
+        }
+        Ok(())
+    }
+
     /// Paints `object`, or nothing of it where it misses the window, each part of it by the
     /// upright box that it covers once turned. Gives the number of matches in it.
     fn paint_object(&self, paint: &ObjectPaint, object: &SlideObject, matched_so_far: usize) -> Result<usize, JsValue> {
-        let &ObjectPaint { p, clip, fonts, charts, search, slide } = paint;
+        let &ObjectPaint { p, clip, fonts, charts, search, slide, is_artwork } = paint;
         let shows = |(x, y, w, h): Xywh| crate::cull::keep(clip, x, y, x + w, y + h);
         match object {
             // Cropped, faded, outlined and turned by its style. One without a bitmap is a
-            // grey box.
+            // grey box, which says that something is missing, but not on each slide.
             SlideObject::Picture(pic) => {
                 if shows(pic.transform().bounds(pic.frame())) {
+                    if is_artwork {
+                        p.leave_missing_images(true);
+                    }
                     let _ = draw_picture(p, &pic.image_key, pic.frame(), pic.style.as_deref());
+                    if is_artwork {
+                        p.leave_missing_images(false);
+                    }
                 }
                 Ok(0)
             }
@@ -348,6 +382,7 @@ impl PmlRenderer {
 }
 
 /// What [`PmlRenderer::paint_object`] paints with, on the slide `slide`.
+#[derive(Clone, Copy)]
 struct ObjectPaint<'a> {
     p: &'a dyn Painter,
     clip: Option<&'a crate::cull::Rect>,
@@ -355,6 +390,8 @@ struct ObjectPaint<'a> {
     charts: &'a HashMap<String, PartBytes>,
     search: Option<&'a BodyHighlight<'a>>,
     slide: usize,
+    /// Whether the objects are those of the template.
+    is_artwork: bool,
 }
 
 /// Paints a connector (`p:cxnSp`, §19.3.1.19): strokes its path with its dash, then fills the

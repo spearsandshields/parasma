@@ -17,6 +17,7 @@
 //! carries title + body placeholders WITH a:xfrm so the placeholder
 //! inheritance floor has geometry to inherit.
 
+mod artwork_tests;
 mod deck_tests;
 mod link_tests;
 mod object_tests;

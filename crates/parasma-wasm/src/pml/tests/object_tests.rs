@@ -19,13 +19,13 @@ fn xfrm(prefix: &str, (x, y, w, h): (i64, i64, i64, i64), turn: &str) -> String 
 }
 
 /// A shape in `at` with the fill `fill`, a colour or none, and the text `text`.
-fn sp(at: (i64, i64, i64, i64), fill: &str, text: &str) -> String {
+pub(super) fn sp(at: (i64, i64, i64, i64), fill: &str, text: &str) -> String {
     let fill = if fill.is_empty() { String::new() } else { format!(r#"<a:solidFill><a:srgbClr val="{fill}"/></a:solidFill>"#) };
     let body = if text.is_empty() { String::new() } else { format!(r#"<p:txBody><a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/><a:p><a:r><a:rPr sz="1200"/><a:t>{text}</a:t></a:r></a:p></p:txBody>"#) };
     format!(r#"<p:sp><p:spPr>{}<a:prstGeom prst="rect"/>{fill}</p:spPr>{body}</p:sp>"#, xfrm("a", at, ""))
 }
 
-fn pic(at: (i64, i64, i64, i64), turn: &str) -> String {
+pub(super) fn pic(at: (i64, i64, i64, i64), turn: &str) -> String {
     format!(r#"<p:pic><p:blipFill><a:blip r:embed="i"/></p:blipFill><p:spPr>{}</p:spPr></p:pic>"#, xfrm("a", at, turn))
 }
 
@@ -38,14 +38,14 @@ fn frame(at: (i64, i64, i64, i64), data: &str) -> String {
 }
 
 /// A table of one cell, 100 by 50 px, with the fill `fill` and the text `text`.
-fn table(at: (i64, i64), fill: &str, text: &str) -> String {
+pub(super) fn table(at: (i64, i64), fill: &str, text: &str) -> String {
     let fill = if fill.is_empty() { String::new() } else { format!(r#"<a:solidFill><a:srgbClr val="{fill}"/></a:solidFill>"#) };
     let cell = format!(r#"<a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:rPr sz="1200"/><a:t>{text}</a:t></a:r></a:p></a:txBody><a:tcPr marL="0" marT="0">{fill}</a:tcPr></a:tc>"#);
     frame((at.0, at.1, 100, 50), &format!(r#"<a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="952500"/></a:tblGrid><a:tr h="476250">{cell}</a:tr></a:tbl>"#))
 }
 
 /// `members` in a group whose box is `at` and that turns by `turn`.
-fn group(at: (i64, i64, i64, i64), turn: &str, members: &str) -> String {
+pub(super) fn group(at: (i64, i64, i64, i64), turn: &str, members: &str) -> String {
     let xfrm = xfrm("a", at, turn);
     let child = xfrm.replace("a:off", "a:chOff").replace("a:ext", "a:chExt");
     let child = &child[child.find("<a:chOff").expect("a box")..];
@@ -76,7 +76,7 @@ fn page(objects: &str) -> (SlidePage, FontCache) {
 
 /// What `cmds` draw, in one word each: the colour of a fill or a line, the name of a picture,
 /// a text.
-fn marks(cmds: &[DrawCmd]) -> Vec<String> {
+pub(super) fn marks(cmds: &[DrawCmd]) -> Vec<String> {
     let (mut fill, mut pen, mut out): (_, _, Vec<String>) = (String::new(), String::new(), Vec::new());
     for cmd in cmds {
         match cmd {
@@ -235,7 +235,7 @@ fn an_embedded_object_shows_its_picture() {
 
 // ─── Metafiles ──────────────────────────────────────────────────────────────
 
-fn viewer(deck: &Parts) -> Viewer {
+pub(super) fn viewer(deck: &Parts) -> Viewer {
     let mut viewer = Viewer::new().expect("a viewer");
     viewer.font_cache = calibri_font_cache();
     viewer.load_pptx(deck.bytes()).expect("a deck");
