@@ -11,9 +11,11 @@ use crate::engine::geom::PathCmd;
 use super::marks::{Drawn, Rect};
 use super::axes::{short, Laid, Reading, ValueLabels};
 use super::labels::MAX_LABELS;
-use super::read::{At, Chart, ChartType, Colors, Group, Legend, LegendPos, Place, Plane, Title, Words};
+use super::read::{At, Chart, ChartType, Colors, Group, Legend, LegendPos, Place, Plane, Series, Title, Words};
 use super::series;
-use super::text::Block;
+use super::table::LaidTable;
+use super::trend::Trend;
+use super::text::{Block, Lettering};
 
 /// Between the frame of a chart and what is in it, and between a title and what is under it.
 const EDGE: f64 = 8.0;
@@ -125,16 +127,22 @@ impl Chart {
     // ─── The legend ─────────────────────────────────────────────────────────
 
     /// The entries of the legend: the points of a chart whose colours vary by point, else all
-    /// series, without those that are deleted.
+    /// series, then the trend lines, without those that are deleted.
     pub fn legend_entries(&self) -> impl Iterator<Item = Entry<'_>> {
         let first = &self.planes[0];
         let varies = first.groups[0].varies && self.planes.len() == 1 && first.groups.len() == 1;
         let of_points = varies.then_some(&first.categories).into_iter().flatten().enumerate();
-        let of_points = of_points.map(|(i, name)| Entry { group: &first.groups[0], at: i, is_point: true, name });
-        let of_series = self.planes.iter().filter(move |_| !varies).flat_map(|plane| &plane.groups)
-            .flat_map(|group| group.series.iter().enumerate().map(move |(i, own)| Entry { group, at: i, is_point: false, name: &own.name }));
+        let of_points = of_points.map(|(i, name)| Entry { of: Of::Point(&first.groups[0], i), name });
+        let of_series = self.all_series().filter(move |_| !varies).map(|(entry, _)| entry);
+        let of_trends = self.planes.iter().flat_map(|plane| &plane.groups).flat_map(Group::trends).map(|own| Entry { of: Of::Trend(own), name: &own.name });
         let hidden = self.legend.as_ref().map_or(&[][..], |l| &l.hidden);
-        of_points.chain(of_series).enumerate().filter(|(i, _)| !hidden.contains(i)).map(|(_, entry)| entry)
+        of_points.chain(of_series).chain(of_trends).enumerate().filter(|(i, _)| !hidden.contains(i)).map(|(_, entry)| entry)
+    }
+
+    /// All series, each with its entry in the legend.
+    pub fn all_series(&self) -> impl Iterator<Item = (Entry<'_>, &Series)> {
+        self.planes.iter().flat_map(|plane| &plane.groups)
+            .flat_map(|group| group.series.iter().enumerate().map(move |(i, own)| (Entry { of: Of::Series(group, i), name: &own.name }, own)))
     }
 
     /// Whether the plot has each series above the one before it. A legend beside it lists them so
@@ -261,7 +269,16 @@ impl Chart {
     fn draw_plot(&self, planes: &[&Plane], free: Rect, room: &Room, out: &mut Drawn) {
         let reading = Reading { blanks: self.blanks, date1904: self.date1904 };
         let lay = |plot: Rect| -> Vec<Laid> { planes.iter().map(|plane| plane.lay(plot, reading, room)).collect() };
-        let bounds = |laid: &[Laid], plot: Rect| laid.iter().fold(plot, |around, own| around.with(own.cat.bounds(plot)).with(own.val.bounds(plot)));
+        // The table of the values has the names of the categories in place of their axis.
+        let table = |laid: &mut [Laid], plot: Rect| {
+            let own = laid.iter().find_map(|own| self.lay_table(own, plot.w, room))?;
+            laid.iter_mut().for_each(|own| own.cat.leave_out_labels());
+            Some(own)
+        };
+        let bounds = |laid: &[Laid], table: &Option<LaidTable>, plot: Rect| {
+            let around = table.as_ref().map_or(plot, |table| plot.with(table.bounds(plot)));
+            laid.iter().fold(around, |around, own| around.with(own.cat.bounds(plot)).with(own.val.bounds(plot)))
+        };
 
         // The title of an axis stands on the side of its labels, at the end of what is left of the
         // chart.
@@ -289,16 +306,18 @@ impl Chart {
         let outer = self.plot_place.map(|place| (place.is_inner, boxed(place, inner, room.size)));
         let mut plot = outer.map_or(inner, |(_, own)| own);
         let mut laid = lay(plot);
+        let mut under = table(&mut laid, plot);
         if outer.is_none_or(|(is_inner, _)| !is_inner) {
             let around = plot;
             for _ in 0..3 {
-                let past = bounds(&laid, plot);
+                let past = bounds(&laid, &under, plot);
                 let next = around.inset([plot.x - past.x, plot.y - past.y, past.right() - plot.right(), past.bottom() - plot.bottom()]);
                 if next == plot {
                     break;
                 }
                 plot = next;
                 laid = lay(plot);
+                under = table(&mut laid, plot);
             }
         }
 
@@ -330,9 +349,15 @@ impl Chart {
         for (plane, own) in planes.iter().zip(&laid) {
             for group in &plane.groups {
                 self.draw_labels(plane, group, &own.field, &mut left, room, out);
+                for trend in group.trends() {
+                    trend.draw_label(&own.field, room, out);
+                }
             }
         }
-        let mut past = bounds(&laid, plot);
+        let mut past = bounds(&laid, &under, plot);
+        if let Some(under) = under {
+            self.draw_table(under, &laid[0].field, room, out);
+        }
         for own in laid {
             own.val.draw_labels(out);
             own.cat.draw_labels(out);
@@ -443,32 +468,40 @@ impl Chart {
 /// An entry of the legend.
 #[derive(Clone, Copy)]
 pub(super) struct Entry<'a> {
-    group: &'a Group,
-    /// Its series, or its point.
-    at: usize,
-    is_point: bool,
+    of: Of<'a>,
     pub name: &'a str,
+}
+
+/// What an entry of the legend is for.
+#[derive(Clone, Copy)]
+enum Of<'a> {
+    Point(&'a Group, usize),
+    Series(&'a Group, usize),
+    Trend(&'a Trend),
 }
 
 impl Entry<'_> {
     fn is_line(&self) -> bool {
-        !self.is_point && !self.group.is_filled && matches!(self.group.kind, ChartType::Line | ChartType::Scatter | ChartType::Radar)
+        match self.of {
+            Of::Point(..) => false,
+            Of::Series(group, _) => !group.is_filled && matches!(group.kind, ChartType::Line | ChartType::Scatter | ChartType::Radar),
+            Of::Trend(_) => true,
+        }
     }
 
     /// Its key in the middle of `at`: a square with sides of `side`, or a line.
-    fn draw_key(&self, at: Rect, side: f64, colors: Colors, out: &mut Drawn) {
+    pub fn draw_key(&self, at: Rect, side: f64, colors: Colors, out: &mut Drawn) {
         let (x, y) = at.middle();
-        let series = self.group.series.get(self.at);
-        if let Some(series) = series.filter(|_| self.is_line()) {
-            out.line((at.x, y), (at.right(), y), Some(&series.line));
-            if let Some(marker) = &series.marker {
-                out.marks.push(series::symbol(marker, (x, y)));
+        let mut look = match self.of {
+            Of::Trend(trend) => return out.line((at.x, y), (at.right(), y), Some(&trend.line)),
+            Of::Series(group, i) if self.is_line() => {
+                let series = &group.series[i];
+                out.line((at.x, y), (at.right(), y), Some(&series.line));
+                out.marks.extend(series.marker.as_ref().map(|marker| series::symbol(marker, (x, y))));
+                return;
             }
-            return;
-        }
-        let mut look = match series {
-            Some(series) if !self.is_point => series.look.clone(),
-            _ => self.group.point_look(0, self.at, colors),
+            Of::Series(group, i) => group.series[i].look.clone(),
+            Of::Point(group, i) => group.point_look(0, i, colors),
         };
         // Guessed: a thick line round the bars leaves something of the colour of their key.
         if let Some(line) = &mut Rc::make_mut(&mut look).line {
@@ -494,10 +527,7 @@ const MOST_SPOKES: usize = 2_000;
 impl Title {
     /// Its words, `wide` px wide at most.
     fn block(&self, room: &Room, wide: f64) -> Block {
-        match &self.words {
-            Words::Plain(text) => self.letters.pen(room.colors.theme, room.fonts).write(text, Some(wide)),
-            Words::Rich(body) => Block::of(&self.letters.rich(body, room.colors.theme, room.fonts), Some(wide), room.fonts),
-        }
+        self.words.block(&self.letters, Some(wide), room)
     }
 
     fn draw(&self, set: Set, out: &mut Drawn) {
@@ -505,6 +535,22 @@ impl Title {
         out.rect(around, &self.look);
         set.draw(out);
     }
+}
+
+impl Words {
+    /// They in `letters`, in lines that are `wide` px wide at most.
+    pub fn block(&self, letters: &Lettering, wide: Option<f64>, room: &Room) -> Block {
+        match self {
+            Words::Plain(text) => letters.pen(room.colors.theme, room.fonts).write(text, wide),
+            Words::Rich(body) => Block::of(&letters.rich(body, room.colors.theme, room.fonts), wide, room.fonts),
+        }
+    }
+}
+
+/// The box of the size `w`, `h` with its corner at `x`, `y`, or as near to that as it is inside
+/// the chart.
+pub(super) fn kept_in((x, y): (f64, f64), (w, h): (f64, f64), chart: (f64, f64)) -> Rect {
+    Rect { x: x.min(chart.0 - w).max(0.0), y: y.min(chart.1 - h).max(0.0), w, h }
 }
 
 /// Where a part has its corner that would have it at `auto`.

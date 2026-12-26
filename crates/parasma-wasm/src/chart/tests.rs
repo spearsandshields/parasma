@@ -971,3 +971,178 @@ fn points_of_any_numbers_are_drawn() {
         }
     }
 }
+
+// ─── Trend lines, error bars, lines between points ──────────────────────────
+
+/// The words of a text that are in one line, as far as `texts` has them apart.
+fn said(cmds: &[DrawCmd]) -> String {
+    texts(cmds).iter().map(|text| text.text.as_str()).collect::<Vec<_>>().concat()
+}
+
+/// A scatter chart of one series, with `more` in it.
+fn with_trend(xs: &[&str], ys: &[&str], more: &str) -> Vec<DrawCmd> {
+    points("scatterChart", r#"<c:scatterStyle val="marker"/>"#, &(more.to_owned() + &literal("xVal", xs) + &literal("yVal", ys)), "<c:x/>", "<c:scaling/>")
+}
+
+fn trend(kind: &str, more: &str) -> String {
+    format!(r#"<c:trendline><c:spPr><a:ln w="38100"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></c:spPr><c:trendlineType val="{kind}"/>{more}</c:trendline>"#)
+}
+
+const EQUATION: &str = r#"<c:dispRSqr val="1"/><c:dispEq val="1"/>"#;
+
+/// §21.2.2.211: each kind of trend line is the curve that the points lie on, and says so.
+#[test]
+fn trend_lines_find_the_curve_of_their_points() {
+    let of = |kind: &str, more: &str, ys: &[&str]| said(&with_trend(&["1", "2", "3", "4"], ys, &trend(kind, &(more.to_owned() + EQUATION))));
+    let has = |text: String, equation: &str| assert!(text.contains(&format!("{equation}R2 = 1")), "{equation}: {text}");
+    has(of("linear", "", &["5", "7", "9", "11"]), "y = 2x + 3");
+    has(of("linear", "", &["-1", "-3.5", "-6", "-8.5"]), "y = -2.5x + 1.5");
+    has(of("poly", r#"<c:order val="2"/>"#, &["2", "3", "6", "11"]), "y = x2 - 2x + 3");
+    has(of("poly", r#"<c:order val="3"/>"#, &["1", "8", "27", "64"]), "y = x3");
+    has(of("log", "", &["3", "4.3862943611", "5.1972245773", "5.7725887222"]), "y = 2ln(x) + 3");
+    has(of("exp", "", &["5.4365636569", "14.7781121979", "40.1710738464", "109.196300066"]), "y = 2ex");
+    has(of("power", "", &["3", "12", "27", "48"]), "y = 3x2");
+    // One that does not go through its points, and one that has to go through a value at 0.
+    let near = of("linear", "", &["1", "2", "2", "4"]);
+    assert!(near.contains("y = 0.9xR2 = 0.8526"), "{near}");
+    let through = of("linear", r#"<c:intercept val="1"/>"#, &["1", "2", "2", "4"]);
+    assert!(through.contains("y = 0.5667x + 1"), "{through}");
+    // The format that the file has for its numbers.
+    let own = r#"<c:dispEq val="1"/><c:trendlineLbl><c:numFmt formatCode="0.00" sourceLinked="0"/></c:trendlineLbl>"#;
+    assert!(said(&with_trend(&["1", "2"], &["5", "7"], &trend("linear", own))).contains("y = 2.00x + 3.00"));
+}
+
+/// The path that is drawn in red, from its first point to its last one.
+fn red_line(cmds: &[DrawCmd]) -> Vec<(f64, f64)> {
+    let red = cmds.iter().position(|cmd| matches!(cmd, DrawCmd::SetStrokeStyle(own) if own == "#ff0000")).expect("a red line");
+    let from = cmds[..red].iter().rposition(|cmd| matches!(cmd, DrawCmd::BeginPath)).expect("its path");
+    cmds[from..red].iter().filter_map(|cmd| match cmd { DrawCmd::MoveTo { x, y } | DrawCmd::LineTo { x, y } => Some((*x, *y)), _ => None }).collect()
+}
+
+/// A trend line goes as far past its points as the file says, and the chart makes room for it.
+#[test]
+fn trend_lines_go_on_past_their_points() {
+    let ys = ["10", "20", "30"];
+    let scatter = |more: &str| {
+        let cmds = with_trend(&["1", "2", "3"], &ys, &trend("linear", more));
+        let line = red_line(&cmds);
+        let at: Vec<f64> = circles(&cmds).iter().map(|(x, _)| *x).collect();
+        let step = at[1] - at[0];
+        (((line[0].0 - at[0]) / step * 100.0).round(), ((line.last().expect("an end").0 - at[2]) / step * 100.0).round())
+    };
+    assert_eq!(scatter(""), (0.0, 0.0));
+    assert_eq!(scatter(r#"<c:forward val="2"/><c:backward val="0.5"/>"#), (-50.0, 200.0));
+    // Over categories there is room for two more.
+    let s = ser(0, 0, "", &str_cats(&["Q1", "Q2", "Q3"]), &[(0, "10"), (1, "20"), (2, "30")], 3);
+    let bars = |more: &str| {
+        let s = s.replace("<c:val>", &(trend("linear", more) + "<c:val>"));
+        let cmds = painted(&chart_xml(&bar("col", "clustered", &s, ""), ""));
+        let all = texts(&cmds);
+        (shown(&all, "Q2").x - shown(&all, "Q1").x, red_line(&cmds))
+    };
+    let ((wide, short), (narrow, long)) = (bars(""), bars(r#"<c:forward val="2"/>"#));
+    assert!((wide / narrow - 5.0 / 3.0).abs() < 0.01, "{wide} {narrow}");
+    let across = |line: &[(f64, f64)]| line.last().expect("an end").0 - line[0].0;
+    assert!((across(&short) / wide - 2.0).abs() < 0.01 && (across(&long) / narrow - 4.0).abs() < 0.01);
+}
+
+/// The mean of the last points stands at the last of them.
+#[test]
+fn a_moving_average_begins_after_its_first_points() {
+    let line = red_line(&with_trend(&["1", "2", "3", "4"], &["10", "20", "60", "40"], &trend("movingAvg", r#"<c:period val="3"/>"#)));
+    assert_eq!(line.len(), 2);
+    let straight = red_line(&with_trend(&["1", "2", "3", "4"], &["0", "0", "30", "40"], &trend("linear", "")));
+    assert!(line[0].0 > straight[0].0 + 50.0);
+}
+
+/// The legend names the trend lines after the series, by their kind or as the file does.
+#[test]
+fn the_legend_names_trend_lines() {
+    let of = |own: &str| {
+        let s = named("Sales", &ser(0, 0, "", "", &[(0, "1"), (1, "2"), (2, "4")], 3)).replace("<c:val>", &(own.to_owned() + "<c:val>"));
+        texts(&painted(&chart_xml(&bar("col", "clustered", &(s + &named("Costs", &ser(1, 1, "", "", &[(0, "1")], 1))), ""), "<c:legend/>"))).into_iter().map(|text| text.text).collect::<Vec<_>>().join("|")
+    };
+    assert!(of(&trend("linear", "")).contains("Sales|Costs|Linear (Sales)"));
+    assert!(of(&trend("movingAvg", "")).contains("2 per. Mov. Avg. (Sales)"));
+    assert!(of(&trend("poly", "").replace("<c:trendline>", "<c:trendline><c:name>Outlook</c:name>")).contains("Costs|Outlook"));
+}
+
+/// §21.2.2.55: how long error bars are, by each way to say so, and on which side.
+#[test]
+fn error_bars_have_their_lengths() {
+    let ends = |inner: &str| -> Vec<(f64, f64)> {
+        let line = r#"<c:spPr><a:ln><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></c:spPr>"#;
+        let own = format!(r#"<c:errBars>{inner}{line}</c:errBars>"#);
+        let s = ser(0, 0, "", "", &[(0, "10"), (1, "20"), (2, "30")], 3).replace("<c:val>", &(own + "<c:val>"));
+        // An axis from 0 to 100, so that what is measured are values.
+        let own = axis("valAx", 2, r#"<c:majorGridlines/>"#, 1).replace("<c:scaling/>", r#"<c:scaling><c:max val="100"/><c:min val="0"/></c:scaling>"#);
+        let cmds = painted(&chart_xml(&(group_on("barChart", r#"<c:barDir val="col"/>"#, &s, [1, 2]) + &axis("catAx", 1, "", 2) + &own), ""));
+        let all = texts(&cmds);
+        let (low, high) = (shown(&all, "0").y, shown(&all, "100").y);
+        let base = cmds.iter().filter_map(|cmd| match cmd { DrawCmd::FillRect { y, w, h, .. } if *w < 200.0 && *h > 5.0 => Some(y + h), _ => None }).fold(0.0, f64::max);
+        let value = |y: f64| ((base - y) / (low - high) * 1_000.0).round() / 10.0;
+        red_line(&cmds).chunks(2).filter(|pair| pair[0].0 == pair[1].0).map(|pair| (value(pair[0].1), value(pair[1].1))).collect()
+    };
+    let of = |kind: &str, side: &str, val: &str| ends(&format!(r#"<c:errBarType val="{side}"/><c:errValType val="{kind}"/>{val}"#));
+    assert_eq!(of("fixedVal", "both", r#"<c:val val="4"/>"#), [(6.0, 14.0), (16.0, 24.0), (26.0, 34.0)]);
+    assert_eq!(of("percentage", "plus", r#"<c:val val="10"/>"#), [(10.0, 11.0), (20.0, 22.0), (30.0, 33.0)]);
+    assert_eq!(of("stdDev", "both", r#"<c:val val="1"/>"#), [(10.0, 30.0); 3], "round the mean");
+    assert_eq!(of("stdErr", "minus", ""), [(4.2, 10.0), (14.2, 20.0), (24.2, 30.0)]);
+    let own = literal("plus", &["1", "2"]) + &literal("minus", &["3", "", "5"]);
+    assert_eq!(of("cust", "both", &own), [(7.0, 11.0), (20.0, 22.0), (25.0, 30.0)]);
+}
+
+/// Lines from the points to the axis and between the series, and the bars from the first series
+/// to the last one, which look otherwise where that is lower.
+#[test]
+fn stock_charts_join_the_points_of_a_day() {
+    let s = |i: u32, values: [&str; 2]| ser(i, i, "", &str_cats(&["a", "b"]), &[(0, values[0]), (1, values[1])], 2);
+    let all = [s(0, ["20", "40"]), s(1, ["50", "50"]), s(2, ["10", "10"]), s(3, ["40", "20"])].concat();
+    let red = r#"<c:spPr><a:ln><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></c:spPr>"#;
+    let drawn = |more: &str| painted(&chart_xml(&(group_on("stockChart", "", &(all.clone() + more), [1, 2]) + AXES), ""));
+    let spans = red_line(&drawn(&format!("<c:hiLowLines>{red}</c:hiLowLines>")));
+    let drops = red_line(&drawn(&format!("<c:dropLines>{red}</c:dropLines>")));
+    assert_eq!((spans.len(), drops.len()), (4, 4), "one for each day");
+    assert!((spans[0].1 - drops[0].1).abs() > 20.0 && spans[1] == drops[1], "both from the highest point: {spans:?} {drops:?}");
+    let fill = |color: &str| format!(r#"<c:spPr><a:solidFill><a:srgbClr val="{color}"/></a:solidFill></c:spPr>"#);
+    let bars = drawn(&format!("<c:upDownBars><c:upBars>{}</c:upBars><c:downBars>{}</c:downBars></c:upDownBars>", fill("00FF00"), fill("FF00FF")));
+    let of = |color: &str| {
+        let at = bars.iter().position(|cmd| matches!(cmd, DrawCmd::SetFillStyle(own) if own == color)).expect(color);
+        bars[at..].iter().find_map(|cmd| match cmd { DrawCmd::FillRect { x, y, h, .. } => Some((*x, *y, *h)), _ => None }).expect("a bar")
+    };
+    let (up, down) = (of("#00ff00"), of("#ff00ff"));
+    assert!(up.0 < down.0 && (up.1 - down.1).abs() < 1e-6 && (up.2 - down.2).abs() < 1e-6, "{up:?} {down:?}");
+}
+
+/// §21.2.2.54: a table under the plot has a column for each category under its place, with the
+/// values of each series in a row of its own.
+#[test]
+fn a_table_has_the_values_under_their_categories() {
+    let s = named("Sales", &ser(0, 0, "", &str_cats(&["Jan", "Feb"]), &[(0, "7.25"), (1, "9.5")], 2)) + &named("Costs", &ser(1, 1, "", &str_cats(&["Jan", "Feb"]), &[(1, "3.75")], 2));
+    let drawn = |table: &str| painted(&chart_xml(&(bar("col", "clustered", &s, "") + table), ""));
+    let all = texts(&drawn(r#"<c:dTable><c:showHorzBorder val="1"/><c:showVertBorder val="1"/><c:showOutline val="1"/><c:showKeys val="1"/></c:dTable>"#));
+    let at = |text: &str| shown(&all, text);
+    assert!(at("Jan").y < at("7.25").y && at("7.25").y < at("3.75").y);
+    assert!((at("Sales").y - at("7.25").y).abs() < 1e-6 && (at("Costs").y - at("3.75").y).abs() < 1e-6);
+    assert!(at("Sales").x < at("7.25").x && at("7.25").x < at("9.5").x);
+    assert!((at("Feb").x - at("9.5").x).abs() < 20.0 && (at("9.5").x - at("3.75").x).abs() < 10.0);
+    assert_eq!(all.iter().filter(|text| text.text == "Jan").count(), 1, "in place of the labels of the axis");
+    let lines = |table: &str| drawn(table).iter().filter(|cmd| matches!(cmd, DrawCmd::LineTo { .. })).count();
+    assert!(lines(r#"<c:dTable><c:showVertBorder val="1"/></c:dTable>"#) > lines("<c:dTable/>"));
+}
+
+/// Trend lines and error bars of any numbers leave a chart that can be drawn.
+#[test]
+fn trends_and_errors_of_any_numbers_are_drawn() {
+    let kinds = ["linear", "log", "exp", "power", "movingAvg", "poly"];
+    let many: String = kinds.iter().flat_map(|kind| [trend(kind, EQUATION), trend(kind, r#"<c:order val="6"/><c:period val="4000000000"/><c:forward val="1e300"/><c:backward val="1e300"/><c:intercept val="1e300"/>"#)]).collect();
+    let errors: String = ["fixedVal", "percentage", "stdDev", "stdErr"].iter().flat_map(|kind| ["1e300", "-1", "NaN"].map(|v| format!(r#"<c:errBars><c:errDir val="x"/><c:errBarType val="both"/><c:errValType val="{kind}"/><c:val val="{v}"/></c:errBars>"#))).collect();
+    for xs in [["1e-300", "1e300", "NaN"], ["0", "0", "0"], ["-1e308", "1e308", "1"], ["45000", "45001", "45002"], ["1", "", ""]] {
+        for ys in [["1", "3", "2"], ["1e300", "-1e300", "0"], ["1e-300", "2e-300", "NaN"]] {
+            let count = with_trend(&xs, &ys, &(many.clone() + &errors)).len();
+            assert!((1..50_000).contains(&count), "{xs:?} {ys:?}: {count}");
+            let s = ser(0, 0, "", &str_cats(&["a", "b", "c"]), &[(0, ys[0]), (1, ys[1]), (2, ys[2])], 3).replace("<c:val>", &(many.clone() + "<c:val>"));
+            assert!((1..50_000).contains(&marks_of(&bar("bar", "clustered", &s, ""), "<c:legend/>")));
+        }
+    }
+}

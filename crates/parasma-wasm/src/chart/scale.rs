@@ -36,7 +36,7 @@ impl Scale {
     /// Guessed, but for the steps, which agree with two charts that Office drew: the axis goes 5 %
     /// of what it shows past the last value. It has 0 on it, unless the values differ by less than
     /// a sixth of the largest; then it begins half of their difference before the first one.
-    pub fn of(own: &Scaling, (lo, hi): (f64, f64), fits: &dyn Fn(f64, f64) -> bool) -> Self {
+    pub fn new(own: &Scaling, (lo, hi): (f64, f64), fits: &dyn Fn(f64, f64) -> bool) -> Self {
         let (lo, hi) = (lo.clamp(-1e300, 1e300), hi.clamp(-1e300, 1e300));
         if let Some(base) = own.log_base {
             return Scale::of_powers(own, base, (lo, hi));
@@ -114,6 +114,14 @@ impl Scale {
                 (v.max(f64::MIN_POSITIVE).log(base) - lo) / (hi - lo)
             }
             None => (v - self.min) / (self.max - self.min),
+        }
+    }
+
+    /// The value after `share` of the axis.
+    pub fn of(&self, share: f64) -> f64 {
+        match self.log_base {
+            Some(_) => self.min * (self.max / self.min).powf(share),
+            None => self.min + (self.max - self.min) * share,
         }
     }
 

@@ -6,9 +6,10 @@ use std::borrow::Cow;
 
 use super::layout::{Room, Set, LABEL_SHARE};
 use super::marks::{Drawn, Rect};
-use super::read::{number_label, Axis, Blanks, ChartType, Crosses, LabelsAt, Plane, Series, Ticks};
+use super::read::{number_label, Axis, Blanks, ChartType, Crosses, Group, LabelsAt, Plane, Series, Ticks};
 use super::scale::{Scale, Scaling};
 use super::text::{Block, Pen};
+use super::trend::Trend;
 
 /// Between an axis and its labels, of an upright one and of one that runs across, and how much
 /// more there is beside its marks.
@@ -80,6 +81,11 @@ impl Slots<'_> {
         if self.is_mid && self.count > 1 { place * self.step() } else { (place + 0.5) / self.count as f64 }
     }
 
+    /// The place after `share` of the axis.
+    fn place_at(&self, share: f64) -> f64 {
+        if self.is_mid && self.count > 1 { share / self.step() } else { share * self.count as f64 - 0.5 }
+    }
+
     /// Where the mark before place `place` is: on it if its axis is crossed there.
     fn before(&self, place: f64) -> f64 {
         if self.is_mid { self.of_place(place) } else { place / self.count as f64 }
@@ -97,6 +103,8 @@ pub(super) struct Field<'a> {
     /// The scale of the first values of points, in place of the categories.
     pub across: Option<Scale>,
     pub slots: Slots<'a>,
+    /// Where the axis of the categories is, px.
+    pub foot: f64,
     /// Whether some values are past the ends of the axis.
     pub is_cut: bool,
 }
@@ -107,14 +115,38 @@ impl Field<'_> {
         self.val.at(self.scale.at(v).clamp(-10.0, 11.0))
     }
 
-    /// Where the value `v` of point `i` is in `series`, whose axis has a place for it.
-    pub fn point(&self, series: &Series, i: usize, v: f64) -> (f64, f64) {
-        let share = match (&self.across, series.xs.get(i)) {
+    /// The point that is `along` px along the axis of the categories and `up` px along the other.
+    pub fn put(&self, along: f64, up: f64) -> (f64, f64) {
+        if self.is_flat { (up, along) } else { (along, up) }
+    }
+
+    /// Where point `i` of `series` is along its axis, which has a place for it, px.
+    pub fn along(&self, series: &Series, i: usize) -> f64 {
+        self.cat.at(match (&self.across, series.xs.get(i)) {
             (Some(across), Some(x)) => across.at(x.unwrap_or(0.0)).clamp(-10.0, 11.0),
             _ => self.slots.middle(i),
-        };
-        let (along, up) = (self.cat.at(share), self.of_value(v));
-        if self.is_flat { (up, along) } else { (along, up) }
+        })
+    }
+
+    /// Where the value `v` of point `i` is in `series`.
+    pub fn point(&self, series: &Series, i: usize, v: f64) -> (f64, f64) {
+        self.put(self.along(series, i), self.of_value(v))
+    }
+
+    /// How much of the axis of the categories is before `x`, which is a number on it or, as
+    /// categories are at 1, 2, 3, a place between them.
+    pub fn share(&self, x: f64) -> f64 {
+        self.across.as_ref().map_or_else(|| self.slots.of_place(x - 1.0), |across| across.at(x)).clamp(-10.0, 11.0)
+    }
+
+    /// The number after `share` of the axis.
+    pub fn of_share(&self, share: f64) -> f64 {
+        self.across.as_ref().map_or_else(|| self.slots.place_at(share) + 1.0, |across| across.of(share))
+    }
+
+    /// Where the value `v` at the number `x` is.
+    pub fn at(&self, x: f64, v: f64) -> (f64, f64) {
+        self.put(self.cat.at(self.share(x)), self.of_value(v))
     }
 
     /// Whether point `i` of `series` has a place along the axis, be it past its ends.
@@ -230,6 +262,10 @@ impl<'a> Run<'a> {
         }
     }
 
+    pub fn leave_out_labels(&mut self) {
+        self.labels.clear();
+    }
+
     pub fn draw_labels(self, out: &mut Drawn) {
         for set in self.labels {
             set.draw(out);
@@ -249,8 +285,10 @@ impl Plane {
     pub fn lay(&self, plot: Rect, reading: Reading, room: &Room) -> Laid<'_> {
         let (cat, val) = (&self.cat, &self.val);
         let is_flat = self.is_flat();
+        let count = self.dates.as_ref().map_or(self.categories.len(), |dates| dates.count).max(1);
+        let ahead = if self.has_numbers() { 0 } else { self.groups.iter().flat_map(Group::trends).map(|own| own.ahead(count, val.is_mid)).max().unwrap_or(0) };
         let slots = Slots {
-            count: self.dates.as_ref().map_or(self.categories.len(), |dates| dates.count).max(1),
+            count: count + ahead,
             is_mid: val.is_mid,
             places: self.dates.as_ref().map(|dates| &dates.places[..]),
         };
@@ -295,7 +333,7 @@ impl Plane {
                 None
             }
         };
-        Laid { field: Field { plot, is_flat, cat: cat_track, val: val_track, scale, across, slots, is_cut }, cat: cat_run, val: val_run }
+        Laid { field: Field { plot, is_flat, cat: cat_track, val: val_track, scale, across, slots, foot: cat_run.at, is_cut }, cat: cat_run, val: val_run }
     }
 
     /// From where to where the first values of its points go.
@@ -304,8 +342,13 @@ impl Plane {
             return None;
         }
         let is_log = self.cat.scaling.log_base.is_some();
-        let all = self.groups.iter().flat_map(|group| &group.series).flat_map(|series| &series.xs).flatten().filter(|x| !is_log || **x > 0.0);
-        Some(self.with_bubbles(all.fold(None, |range, x| widen(range, *x)).unwrap_or((0.0, 1.0))))
+        let all = self.groups.iter().flat_map(|group| &group.series).flat_map(|series| {
+            let points = series.xs.iter().enumerate().filter_map(|(i, x)| Some((i, (*x)?)));
+            let errors = series.errors.iter().filter(|own| own.is_across).flat_map(move |own| points.clone().map(|(i, x)| own.ends(i, x)));
+            let more = errors.chain(series.trends.iter().map(|own| (own.from, own.to)));
+            series.xs.iter().flatten().copied().chain(more.flat_map(|(from, to)| [from, to]))
+        });
+        Some(self.with_bubbles(all.filter(|x| !is_log || *x > 0.0).fold(None, widen).unwrap_or((0.0, 1.0))))
     }
 
     /// `range` with room for the bubbles at its ends. Guessed.
@@ -351,7 +394,7 @@ impl Plane {
         let px = slots.step() * track.px();
         let tick_step = axis.tick_step.unwrap_or(1).max((TICKS_APART / px).ceil() as usize);
         let count = self.categories.len();
-        let last = if slots.is_mid { count } else { count + 1 };
+        let last = slots.count + usize::from(!slots.is_mid);
         run.steps = (0..last).step_by(tick_step).map(|i| track.at(slots.before(i as f64))).collect();
         if axis.minor_gridlines.is_some() || axis.minor_ticks != Ticks::default() {
             run.minor = (0..last - 1).step_by(tick_step).map(|i| track.at(slots.before(i as f64 + 0.5))).collect();
@@ -365,12 +408,22 @@ impl Plane {
     pub fn scale(&self, px: f64, labels: &ValueLabels, blanks: Blanks) -> (Scale, bool) {
         let own = &self.val.scaling;
         let mut range: Option<(f64, f64)> = None;
+        let mut show = |v: f64| if own.log_base.is_none() || v > 0.0 {
+            range = widen(range, v);
+        };
         for group in &self.groups {
             for ci in 0..group.count() {
-                for (_, top) in group.plotted(ci, blanks).into_iter().flatten().filter(|(_, top)| own.log_base.is_none() || *top > 0.0) {
-                    range = widen(range, top);
+                for (si, ends) in group.plotted(ci, blanks).into_iter().enumerate() {
+                    let Some(ends) = ends else { continue };
+                    show(ends.1);
+                    for errors in group.series[si].errors.iter().filter(|errors| !errors.is_across) {
+                        let (from, to) = group.error_ends(errors, si, ci, ends);
+                        show(from);
+                        show(to);
+                    }
                 }
             }
+            group.trends().flat_map(Trend::ends).for_each(&mut show);
         }
         labels.scale(self.with_bubbles(range.unwrap_or((0.0, 1.0))), px, !self.is_flat())
     }
@@ -418,9 +471,9 @@ impl<'a> ValueLabels<'a> {
         let scale = if self.is_percent {
             // All parts of a whole are on its axis, and no more.
             let least = if lo < 0.0 { -1.0 } else { 0.0 };
-            Scale::of(&Scaling { min: own.min.or(Some(least)), max: own.max.or(Some(1.0)), ..own.clone() }, (least, 1.0), &fits)
+            Scale::new(&Scaling { min: own.min.or(Some(least)), max: own.max.or(Some(1.0)), ..own.clone() }, (least, 1.0), &fits)
         } else {
-            Scale::of(own, (lo, hi), &fits)
+            Scale::new(own, (lo, hi), &fits)
         };
         let is_cut = lo < scale.min || hi > scale.max;
         (scale, is_cut)

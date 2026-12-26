@@ -6,33 +6,54 @@ use crate::engine::geom::PathCmd;
 use crate::engine::shape::ShapeFill;
 
 use super::axes::{Field, Slots};
+use super::joins::{draw_errors, draw_joins};
 use super::marks::{along, Drawn, Look, Mark, Rect};
 use super::read::{Blanks, Bubbles, ChartType, Colors, Group, Marker, Series, Symbol};
 
 /// The most points of the lines and areas of a chart, once those that fall on each other are
 /// left out. Declared: the series after them are not drawn.
-const MAX_PATH_POINTS: usize = 400_000;
+pub(super) const MAX_PATH_POINTS: usize = 400_000;
 
 /// How far apart two points are at least, px.
-const FINEST: f64 = 0.25;
+pub(super) const FINEST: f64 = 0.25;
 
 /// Draw the series of `group`. What is past the ends of an axis is cut off.
 pub(super) fn draw(group: &Group, field: &Field, blanks: Blanks, colors: Colors, out: &mut Drawn) {
+    // What stands at bars and areas would be hidden by them. Guessed: at lines and points it is
+    // under these.
+    let is_over = matches!(group.kind, ChartType::Bar | ChartType::Area);
+    let draw_more = |out: &mut Drawn| cut(field.is_cut, field, out, |out| {
+        draw_joins(group, field, blanks, out);
+        draw_errors(group, field, blanks, out);
+    });
+    if !is_over {
+        draw_more(out);
+    }
     match group.kind {
         ChartType::Bar => draw_bars(group, field, blanks, colors, out),
         ChartType::Area => cut(field.is_cut, field, out, |out| draw_areas(group, field, blanks, out)),
         ChartType::Bubble => cut(true, field, out, |out| draw_bubbles(group, field, colors, out)),
         _ => draw_lines(group, field, blanks, out),
     }
+    if is_over {
+        draw_more(out);
+    }
+    if group.trends().next().is_some() {
+        let mut left = MAX_PATH_POINTS;
+        cut(true, field, out, |out| group.trends().for_each(|trend| trend.draw(field, &mut left, out)));
+    }
 }
 
 /// Draw what is cut off at the edges of the plot if `is_cut`.
 fn cut(is_cut: bool, field: &Field, out: &mut Drawn, draw: impl FnOnce(&mut Drawn)) {
+    let before = out.marks.len();
     if is_cut {
         out.marks.push(Mark::Clip(field.plot));
     }
     draw(out);
-    if is_cut {
+    if is_cut && out.marks.len() == before + 1 {
+        out.marks.pop();
+    } else if is_cut {
         out.marks.push(Mark::EndClip);
     }
 }
@@ -40,7 +61,7 @@ fn cut(is_cut: bool, field: &Field, out: &mut Drawn, draw: impl FnOnce(&mut Draw
 /// Bars (§21.2.2.75 gapWidth, §21.2.2.131 overlap): each category
 /// holds its bars and one gap; series sit side by side in the direction of the
 /// axis, overlapping by `overlap` of a bar width (fully when stacked).
-struct Bars {
+pub(super) struct Bars {
     /// How thick a bar is, how far the next one of its category is, and how far the first one is
     /// from the beginning of the category, in shares of the axis.
     thick: f64,
@@ -49,7 +70,7 @@ struct Bars {
 }
 
 impl Bars {
-    fn of(group: &Group, slots: &Slots) -> Self {
+    pub fn of(group: &Group, slots: &Slots) -> Self {
         let n = if group.is_stacked() { 1.0 } else { group.series.len().max(1) as f64 };
         let units = n - (n - 1.0) * group.overlap + group.gap_width;
         let thick = slots.step() / units.max(0.01);
@@ -57,10 +78,20 @@ impl Bars {
         Bars { thick, step, first: thick * group.gap_width / 2.0 }
     }
 
+    /// Where the bar of series `si` in category `ci` begins, in shares of the axis.
+    fn near(&self, field: &Field, si: usize, ci: usize) -> f64 {
+        field.slots.middle(ci) - field.slots.step() / 2.0 + self.first + si as f64 * self.step
+    }
+
+    /// Where its middle is, px.
+    pub fn middle(&self, field: &Field, si: usize, ci: usize) -> f64 {
+        field.cat.at(self.near(field, si, ci) + self.thick / 2.0)
+    }
+
     /// The bar of series `si` in category `ci` from the value `base` to `top`.
     fn rect(&self, field: &Field, si: usize, ci: usize, (base, top): (f64, f64)) -> Rect {
         let [a, b] = [base, top].map(|v| field.of_value(field.scale.within(v)));
-        let near = field.slots.middle(ci) - field.slots.step() / 2.0 + self.first + si as f64 * self.step;
+        let near = self.near(field, si, ci);
         // Half of the first and of the last ones is past an axis that begins on a category.
         let [near, far] = [near, near + self.thick].map(|share| field.cat.at(share.clamp(0.0, 1.0)));
         let (along, thick) = (near.min(far), (far - near).abs());
@@ -302,7 +333,7 @@ fn draw_runs(series: &Series, field: &Field, runs: Vec<Vec<(f64, f64)>>, left: &
 
 /// `points` without those that change nothing that can be seen: of several in one column of a
 /// quarter of a pixel, the first and the last, the highest and the lowest are left.
-fn thinned(points: impl Iterator<Item = (f64, f64)>) -> Vec<(f64, f64)> {
+pub(super) fn thinned(points: impl Iterator<Item = (f64, f64)>) -> Vec<(f64, f64)> {
     let mut out: Vec<(f64, f64)> = Vec::new();
     let mut column: Vec<(f64, f64)> = Vec::new();
     let end = |column: &mut Vec<(f64, f64)>, out: &mut Vec<(f64, f64)>| {
@@ -366,12 +397,13 @@ pub(super) fn symbol_path(symbol: Symbol, px: f64) -> Rc<[PathCmd]> {
         path.push(PathCmd::Close);
         path
     };
-    let circle = |r: f64| vec![PathCmd::Arc { cx: 0.0, cy: 0.0, rx: r, ry: r, start_deg: 0.0, sweep_deg: 360.0 }, PathCmd::Close];
     let cross = || [along(&[(-r, -r), (r, r)]), along(&[(-r, r), (r, -r)])].concat();
     let plus = || [along(&[(-r, 0.0), (r, 0.0)]), along(&[(0.0, -r), (0.0, r)])].concat();
     let path = match symbol {
-        Symbol::Circle => circle(r),
-        Symbol::Dot => circle(r / 2.0),
+        Symbol::Circle => vec![PathCmd::Arc { cx: 0.0, cy: 0.0, rx: r, ry: r, start_deg: 0.0, sweep_deg: 360.0 }, PathCmd::Close],
+        // Office calls it a short bar. Guessed: it goes to the right from the point, as the last
+        // price of a day does.
+        Symbol::Dot => closed(&[(0.0, -1.0), (px, -1.0), (px, 1.0), (0.0, 1.0)]),
         Symbol::Square => closed(&[(-r, -r), (r, -r), (r, r), (-r, r)]),
         Symbol::Diamond => closed(&[(0.0, -r), (r, 0.0), (0.0, r), (-r, 0.0)]),
         Symbol::Triangle => closed(&[(0.0, -r), (r, r), (-r, r)]),

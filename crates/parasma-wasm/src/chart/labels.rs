@@ -6,7 +6,7 @@ use std::rc::Rc;
 use ooxml_dml::types::{DataLabelPositionType as At, EGTextRun, TextBody};
 
 use super::axes::Field;
-use super::layout::{corner, Room, Set};
+use super::layout::{corner, kept_in, Room, Set};
 use super::marks::{Drawn, Rect};
 use super::read::{number_label, Chart, ChartType, Group, Label, OwnLabel, Plane, Words};
 use super::series::{self, Side, Slice, Spot};
@@ -126,11 +126,8 @@ impl Chart {
     /// Draw `label` with the corner of its box at `at`, or where the file has moved it to
     /// (§21.2.2.88: a `factor` counts from there), but inside the chart. The box that it has then.
     fn put(&self, label: Written, at: (f64, f64), room: &Room, out: &mut Drawn) -> Rect {
-        let (w, h) = label.size();
-        let (x, y) = corner(label.own.and_then(|own| own.place), at, room.size);
-        let x = x.min(room.size.0 - w).max(0.0);
-        let y = y.min(room.size.1 - h).max(0.0);
-        let whole = Rect { x, y, w, h };
+        let whole = kept_in(corner(label.own.and_then(|own| own.place), at, room.size), label.size(), room.size);
+        let Rect { x, y, w, h } = whole;
         out.rect(whole, &label.of.look);
         let key = label.key();
         if key > 0.0 {

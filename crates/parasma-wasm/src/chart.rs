@@ -1,5 +1,6 @@
 //! Charts (§21.2), for every host (Word, Excel, PowerPoint): bars and columns (clustered,
-//! stacked, 100 % stacked, horizontal), lines, areas, pies, doughnuts, scatter and radar charts.
+//! stacked, 100 % stacked, horizontal), lines, areas, pies, doughnuts, points, bubbles, stock and
+//! radar charts, several of them in one plot, with trend lines, error bars and a table of values.
 //!
 //! A chart goes through three steps. [`read`] makes a [`Chart`](read::Chart) of its part, with
 //! the colours of the document settled. [`layout`] gives each of its parts a box and draws it
@@ -18,13 +19,16 @@ use crate::engine::raw_xml::scan_attr_str;
 use crate::engine::transform::Xywh;
 
 mod axes;
+mod joins;
 mod labels;
 mod layout;
 mod marks;
 mod read;
 mod scale;
 mod series;
+mod table;
 mod text;
+mod trend;
 
 use layout::Room;
 use marks::{Drawn, MAX_MARKS};

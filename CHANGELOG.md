@@ -68,6 +68,11 @@ are held stable regardless.
   file, and the series of a line chart have lines in the legend. A scatter chart whose
   points have no lines shows points alone. A chart on a slide has no white ground unless it
   asks for one.
+- Charts: a series has its trend lines, which go on past its points as far as the file says,
+  with their equations and names in the legend, and its error bars. Stock charts have the
+  line from the highest price of a day to the lowest one, and the bars from the first price
+  to the last one, and other charts their drop lines. A chart with a table of its values
+  has it under the plot. None of these was drawn.
 - Charts: the points of a scatter chart stand at their two values, with even steps and
   labels on both axes, also on one of powers of ten. They stood side by side at even
   distances, in the order of the file, over their first values as if these were names.

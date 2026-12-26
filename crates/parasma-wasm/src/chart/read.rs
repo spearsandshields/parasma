@@ -13,10 +13,13 @@ use crate::engine::shape::{explicit_fill, line_dash, line_fill_css, line_width_p
 use crate::engine::text_body::{resolve_scheme_color, BodyTheme};
 use crate::engine::units::pt_to_px;
 
+use super::joins::{ErrorBars, Joins, UpDown};
 use super::marks::Look;
 use super::scale::Scaling;
 use super::series::symbol_path;
+use super::table::Table;
 use super::text::{turn_of, Lettering, Role};
+use super::trend::Trend;
 
 // ─── Values (§21.2.2) ───────────────────────────────────────────────────────
 
@@ -121,6 +124,8 @@ pub(super) struct Series {
     pub x_format: Option<String>,
     /// How large its bubbles are.
     pub sizes: Vec<Option<f64>>,
+    pub errors: Vec<ErrorBars>,
+    pub trends: Vec<Trend>,
 }
 
 /// What a data label says (§21.2.2.189 `showVal` and its like).
@@ -204,6 +209,7 @@ pub(super) struct Group {
     pub hole: f64,
     /// How large bubbles are drawn.
     pub bubbles: Bubbles,
+    pub joins: Joins,
 }
 
 /// How the sizes of bubbles are drawn.
@@ -329,6 +335,7 @@ pub(super) struct Chart {
     pub date1904: bool,
     pub blanks: Blanks,
     pub plot_place: Option<Place>,
+    pub table: Option<Table>,
     /// The chart area (chartSpace `spPr`) and the plot area.
     pub ground: Rc<Look>,
     pub plot_ground: Rc<Look>,
@@ -374,9 +381,19 @@ impl Colors<'_> {
     /// The line of axes, gridlines and frames without a look of their own: a tint of 75 % of
     /// the colour of the texts, 0.75 points wide (§21.2.3.46). In two charts that Office drew
     /// all three have it, where the standard has the axes in that colour itself.
-    fn automatic_line(&self) -> Edge {
+    pub fn automatic_line(&self) -> Edge {
+        solid(self.tint_of_text(0.75), 0.75)
+    }
+
+    /// That of error bars, trend lines and the lines that join points: the colour of the texts
+    /// itself (§21.2.3.46).
+    pub fn other_line(&self) -> Edge {
+        solid(self.tint_of_text(1.0), 0.75)
+    }
+
+    fn tint_of_text(&self, tint: f64) -> String {
         let text = self.scheme(STSchemeColorVal::Tx1).unwrap_or_else(|| "#000000".to_owned());
-        solid(apply_color_transforms(&text, &[DmlTransform::Tint(0.75)]).0, 0.75)
+        if tint == 1.0 { text } else { apply_color_transforms(&text, &[DmlTransform::Tint(tint)]).0 }
     }
 
     /// The fill that `sp_pr` names, `Some(None)` for none at all. Declared: a picture and the
@@ -407,12 +424,12 @@ impl Colors<'_> {
     }
 
     /// What `sp_pr` makes of a part that looks like `automatic` by itself.
-    fn look(&self, sp_pr: Option<&dml::CTShapeProperties>, automatic: Look) -> Rc<Look> {
+    pub fn look(&self, sp_pr: Option<&dml::CTShapeProperties>, automatic: Look) -> Rc<Look> {
         Rc::new(Look { fill: self.fill(sp_pr).unwrap_or(automatic.fill), line: self.line(sp_pr, automatic.line) })
     }
 
     /// A line alone.
-    fn stroke(&self, sp_pr: Option<&dml::CTShapeProperties>, automatic: Edge) -> Rc<Look> {
+    pub fn stroke(&self, sp_pr: Option<&dml::CTShapeProperties>, automatic: Edge) -> Rc<Look> {
         Rc::new(Look { fill: None, line: self.line(sp_pr, Some(automatic)) })
     }
 }
@@ -438,6 +455,8 @@ struct RawSeries<'a> {
     smooth: Option<bool>,
     d_pt: &'a [dml::DataPoint],
     labels: Option<&'a dml::DataLabels>,
+    errors: Vec<&'a dml::ErrorBars>,
+    trends: &'a [dml::Trendline],
     invert_if_negative: bool,
     /// A pie series' explosion, % of the radius (§21.2.2.61).
     explosion: Option<u32>,
@@ -460,9 +479,15 @@ macro_rules! raw_series {
             smooth: $smooth,
             d_pt: &$s.d_pt,
             labels: $s.d_lbls.as_deref(),
+            errors: Vec::new(),
+            trends: &[],
             invert_if_negative: $invert,
             explosion: None,
         }
+    };
+    // Those of the kinds that can have error bars and trend lines.
+    (@more $s:ident, $of:expr) => {
+        RawSeries { errors: $s.err_bars.iter().map(|own| -> &dml::ErrorBars { own }).take(2).collect(), trends: &$s.trendline, ..$of }
     };
     (@one $s:ident, $cat:ident, $val:ident, $marker:expr, $smooth:expr) => {
         raw_series!(@one $s, $cat, $val, $marker, $smooth, false)
@@ -474,26 +499,26 @@ macro_rules! raw_series {
     };
     ($ser:expr, $cat:ident, $val:ident, invert) => {
         $ser.iter()
-            .map(|s| raw_series!(@one s, $cat, $val, None, None, chart_bool(s.invert_if_negative.as_deref()).unwrap_or(false)))
+            .map(|s| raw_series!(@more s, raw_series!(@one s, $cat, $val, None, None, chart_bool(s.invert_if_negative.as_deref()).unwrap_or(false))))
             .collect::<Vec<_>>()
     };
     ($ser:expr, $cat:ident, $val:ident, size) => {
         $ser.iter()
             .map(|s| RawSeries {
                 size: s.bubble_size.as_deref(),
-                ..raw_series!(@one s, $cat, $val, None, None, chart_bool(s.invert_if_negative.as_deref()).unwrap_or(false))
+                ..raw_series!(@more s, raw_series!(@one s, $cat, $val, None, None, chart_bool(s.invert_if_negative.as_deref()).unwrap_or(false)))
             })
             .collect::<Vec<_>>()
     };
     ($ser:expr, $cat:ident, $val:ident) => {
-        $ser.iter().map(|s| raw_series!(@one s, $cat, $val, None, None)).collect::<Vec<_>>()
+        $ser.iter().map(|s| raw_series!(@more s, raw_series!(@one s, $cat, $val, None, None))).collect::<Vec<_>>()
     };
     ($ser:expr, $cat:ident, $val:ident, marker) => {
         $ser.iter().map(|s| raw_series!(@one s, $cat, $val, s.marker.as_deref(), None)).collect::<Vec<_>>()
     };
     ($ser:expr, $cat:ident, $val:ident, marker, smooth) => {
         $ser.iter()
-            .map(|s| raw_series!(@one s, $cat, $val, s.marker.as_deref(), chart_bool(s.smooth.as_deref())))
+            .map(|s| raw_series!(@more s, raw_series!(@one s, $cat, $val, s.marker.as_deref(), chart_bool(s.smooth.as_deref()))))
             .collect::<Vec<_>>()
     };
 }
@@ -519,6 +544,9 @@ struct RawGroup<'a> {
     has_lines: bool,
     is_smooth: bool,
     bubbles: Bubbles,
+    drops: Option<&'a dml::ChartLines>,
+    spans: Option<&'a dml::ChartLines>,
+    up_down: Option<&'a dml::UpDownBars>,
     axes: &'a [dml::CTUnsignedInt],
 }
 
@@ -540,6 +568,9 @@ impl<'a> RawGroup<'a> {
             has_lines: true,
             is_smooth: false,
             bubbles: Bubbles { scale: 1.0, is_width: false, has_negative: false },
+            drops: None,
+            spans: None,
+            up_down: None,
             axes: &[],
         }
     }
@@ -582,6 +613,9 @@ fn raw_groups(plot: &dml::PlotArea) -> Vec<RawGroup<'_>> {
         axes: &l.ax_id,
         grouping: grouping(Some(&l.grouping)),
         has_markers: chart_bool(l.marker.as_deref()).unwrap_or(true),
+        drops: l.drop_lines.as_deref(),
+        spans: l.hi_low_lines.as_deref(),
+        up_down: l.up_down_bars.as_deref(),
         ..RawGroup::new(Line, raw_series!(l.ser, cat, value, marker, smooth), l.vary_colors.as_deref(), l.d_lbls.as_deref())
     }));
     all.extend(plot.line3_d_chart.iter().map(|l| RawGroup {
@@ -610,11 +644,13 @@ fn raw_groups(plot: &dml::PlotArea) -> Vec<RawGroup<'_>> {
     all.extend(plot.area_chart.iter().map(|a| RawGroup {
         axes: &a.ax_id,
         grouping: grouping(a.grouping.as_deref()),
+        drops: a.drop_lines.as_deref(),
         ..RawGroup::new(Area, raw_series!(a.ser, cat, value), a.vary_colors.as_deref(), a.d_lbls.as_deref())
     }));
     all.extend(plot.area3_d_chart.iter().map(|a| RawGroup {
         axes: &a.ax_id,
         grouping: grouping(a.grouping.as_deref()),
+        drops: a.drop_lines.as_deref(),
         ..RawGroup::new(Area, raw_series!(a.ser, cat, value), a.vary_colors.as_deref(), a.d_lbls.as_deref())
     }));
     all.extend(plot.radar_chart.iter().map(|r| RawGroup {
@@ -627,6 +663,9 @@ fn raw_groups(plot: &dml::PlotArea) -> Vec<RawGroup<'_>> {
     all.extend(plot.stock_chart.iter().map(|st| RawGroup {
         axes: &st.ax_id,
         has_markers: true,
+        drops: st.drop_lines.as_deref(),
+        spans: st.hi_low_lines.as_deref(),
+        up_down: st.up_down_bars.as_deref(),
         ..RawGroup::new(Line, raw_series!(st.ser, cat, value, marker, smooth), None, st.d_lbls.as_deref())
     }));
     all.extend(plot.bubble_chart.iter().map(|b| RawGroup {
@@ -675,6 +714,7 @@ impl Chart {
                 _ => Blanks::Gap,
             },
             plot_place: place(plot.layout.as_deref()),
+            table: plot.d_table.as_deref().map(|own| Table::read(own, all, colors)),
             ground: colors.look(space.sp_pr.as_deref(), ground),
             plot_ground: colors.look(plot.sp_pr.as_deref(), Look::default()),
         })
@@ -698,11 +738,14 @@ fn planes(plot: &dml::PlotArea, date1904: bool, all: Option<&dml::TextBody>, col
         ChartType::Scatter | ChartType::Bubble => 3,
     });
     raw.truncate(MAX_GROUPS);
-    // Points have two values each, and bubbles three.
-    let count: usize = raw.iter().map(|group| group.series.len() * match group.kind {
-        ChartType::Scatter => 2,
-        ChartType::Bubble => 3,
-        _ => 1,
+    // Points have two values each, and bubbles three, and those with error bars of their own more.
+    let count: usize = raw.iter().map(|group| {
+        let own = match group.kind {
+            ChartType::Scatter => 2,
+            ChartType::Bubble => 3,
+            _ => 1,
+        };
+        group.series.iter().map(|series| own + 2 * series.errors.iter().filter(|errors| errors.plus.is_some() || errors.minus.is_some()).count()).sum::<usize>()
     }).sum();
     let most = (MAX_VALUES / count.max(1)).min(MAX_POINTS);
     let mut sets: Vec<(RawAxes, Vec<RawGroup>)> = Vec::new();
@@ -737,7 +780,8 @@ impl Plane {
         let (cat, val) = axes.read(all, colors);
         // Points on an axis of categories stand at these.
         let has_numbers = matches!(axes.cat, Some(RawCat::Values(_)));
-        let groups = raw.into_iter().map(|raw| Group::read(raw, categories.len(), most, has_numbers, all, colors)).collect();
+        let reading = SeriesReading { count: categories.len(), most, has_numbers, places: dates.as_ref().map(|dates| &dates.places[..]), all, colors };
+        let groups = raw.into_iter().map(|raw| Group::read(raw, &reading)).collect();
         Plane { cat, val, groups, categories, dates }
     }
 
@@ -762,10 +806,39 @@ impl Plane {
     }
 }
 
+/// What the series of a plane are read with.
+struct SeriesReading<'a> {
+    /// How many categories there are, and how many points a series has at most.
+    count: usize,
+    most: usize,
+    /// Whether points stand at numbers.
+    has_numbers: bool,
+    /// Where the categories are on an axis of dates.
+    places: Option<&'a [i64]>,
+    all: Option<&'a dml::TextBody>,
+    colors: Colors<'a>,
+}
+
 impl Group {
-    fn read(raw: RawGroup, n_cats: usize, most: usize, has_numbers: bool, all: Option<&dml::TextBody>, colors: Colors) -> Group {
+    fn read(raw: RawGroup, reading: &SeriesReading) -> Group {
         let kind = raw.kind;
-        let series = raw.series.iter().map(|s| Series::read(s, n_cats, most, has_numbers, &raw, all, colors)).collect();
+        let series = raw.series.iter().map(|s| Series::read(s, &raw, reading)).collect();
+        let colors = reading.colors;
+        let line = |own: &dml::ChartLines| colors.stroke(own.sp_pr.as_deref(), colors.other_line());
+        // Black on white, nearly (§21.2.3.46).
+        let bar = |own: &Option<Box<dml::UpDownBar>>, tint: f64| {
+            let automatic = Look { line: Some(colors.other_line()), ..filled(colors.tint_of_text(tint)) };
+            own.as_ref().map_or_else(Rc::default, |own| colors.look(own.sp_pr.as_deref(), automatic))
+        };
+        let joins = Joins {
+            drops: raw.drops.map(line),
+            spans: raw.spans.map(line),
+            bars: raw.up_down.map(|own| UpDown {
+                gap: chart_pct(own.gap_width.as_deref().and_then(|own| own.value.as_deref())).unwrap_or(1.5).max(0.0),
+                up: bar(&own.up_bars, 0.05),
+                down: bar(&own.down_bars, 0.95),
+            }),
+        };
         let is_stacked = raw.grouping != Grouping::Clustered;
         Group {
             kind,
@@ -785,7 +858,13 @@ impl Group {
             first_slice_deg: raw.first_slice.and_then(|a| a.value).map_or(0.0, f64::from),
             hole: raw.hole,
             bubbles: raw.bubbles,
+            joins,
         }
+    }
+
+    /// The trend lines of its series. A stack has none.
+    pub fn trends(&self) -> impl Iterator<Item = &Trend> {
+        self.series.iter().filter(|_| !self.is_stacked()).flat_map(|series| &series.trends)
     }
 
     /// How many points each of its series has.
@@ -852,9 +931,10 @@ impl Series {
         (total > 0.0 && total.is_finite()).then_some(total)
     }
 
-    fn read(raw: &RawSeries, n_cats: usize, most: usize, has_numbers: bool, group: &RawGroup, all: Option<&dml::TextBody>, colors: Colors) -> Series {
+    fn read(raw: &RawSeries, group: &RawGroup, reading: &SeriesReading) -> Series {
+        let SeriesReading { count, most, all, colors, .. } = *reading;
         let mut values = numeric_values(raw.val, most);
-        values.resize(n_cats, None);
+        values.resize(count, None);
         let idx = raw.idx as usize;
         let own = colors.palette(idx);
         let has_lines = matches!(group.kind, ChartType::Line | ChartType::Scatter | ChartType::Radar);
@@ -884,17 +964,27 @@ impl Series {
         points.sort_by_key(|(at, _)| *at);
         // Points whose first values are texts, or that have none, stand at 1, 2, 3.
         let (mut xs, x_format) = numbers_of(raw.cat, most).filter(|(xs, _)| xs.iter().any(Option::is_some)).unwrap_or_default();
-        if !has_numbers {
+        if !reading.has_numbers {
             xs.clear();
         } else if xs.is_empty() {
-            xs = (1..=n_cats).map(|n| Some(n as f64)).collect();
+            xs = (1..=count).map(|n| Some(n as f64)).collect();
         }
+        let name = series_name(raw.tx).unwrap_or_else(|| format!("Series{}", raw.idx + 1));
+        let trends = if raw.trends.is_empty() {
+            Vec::new()
+        } else {
+            let at = |i: usize| if reading.has_numbers { xs.get(i).copied().flatten() } else { Some(reading.places.map_or(i as f64, |places| places[i] as f64) + 1.0) };
+            let points: Vec<(f64, f64)> = values.iter().enumerate().filter_map(|(i, v)| at(i).zip(*v)).collect();
+            Trend::read_all(raw.trends, &name, &points, all, colors)
+        };
         let mut line = if has_lines { colors.stroke(raw.sp_pr, solid(line, 2.25)) } else { Rc::default() };
         if !group.has_lines && raw.sp_pr.is_none_or(|sp_pr| sp_pr.line.is_none()) {
             line = Rc::default();
         }
         Series {
-            name: series_name(raw.tx).unwrap_or_else(|| format!("Series{}", raw.idx + 1)),
+            name,
+            errors: raw.errors.iter().filter_map(|own| ErrorBars::read(own, &values, &xs, colors)).collect(),
+            trends,
             values,
             line,
             marker: marker(raw.marker, group.has_markers, look.fill.clone(), colors),
@@ -984,7 +1074,7 @@ fn legend(l: &dml::Legend, all: Option<&dml::TextBody>, colors: Colors) -> Legen
 }
 
 /// `None` for a part that stands where it does by itself.
-fn place(layout: Option<&dml::ChartLayout>) -> Option<Place> {
+pub(super) fn place(layout: Option<&dml::ChartLayout>) -> Option<Place> {
     let own = layout?.manual_layout.as_deref()?;
     let at = |mode: &Option<Box<dml::LayoutMode>>, value: &Option<Box<dml::CTDouble>>| {
         let value = value.as_ref().map(|v| v.value).filter(|v| v.is_finite())?.clamp(-4.0, 4.0);
@@ -1486,7 +1576,7 @@ fn count_of(data: &dml::NumericData) -> usize {
 /// A series' values by point index (§21.2.2.150 `pt@idx`): a cache omits
 /// blank cells, so each point goes to its own index and gaps stay `None`.
 /// There are at most `most`.
-fn numeric_values(val: Option<&dml::NumericDataSource>, most: usize) -> Vec<Option<f64>> {
+pub(super) fn numeric_values(val: Option<&dml::NumericDataSource>, most: usize) -> Vec<Option<f64>> {
     let data = val.and_then(|v| v.num_ref.as_ref().and_then(|r| r.num_cache.as_deref()).or(v.num_lit.as_deref()));
     data.map(|data| numbers(data, most)).unwrap_or_default()
 }
