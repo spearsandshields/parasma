@@ -13,6 +13,10 @@ decisions so they read as choices with reasons, not accidents.
   sees the session's PEAK as resident forever. Freed Rust values ARE reused
   internally (dlmalloc, not GC) — the peak matters for hitting the ceiling,
   not as ongoing waste. The only true release is discarding the instance.
+- **Growth is not free.** V8 takes a time for each `memory.grow` that rises with
+  the size of the memory (measured on macOS), and the allocator grows it by
+  64 KiB: 22 s in all to reach 1.7 GB. `src/memory.rs` grows it by 1 MiB more
+  each time, which makes that 0.2 s.
 - **The browser can kill the whole tab before wasm hits any limit.** Its OOM
   judgment counts the entire tab (JS heap, canvases, decoded images, GPU,
   wasm). Nothing inside wasm can prevent that; the layers below only shrink

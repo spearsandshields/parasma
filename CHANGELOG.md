@@ -169,6 +169,8 @@ are held stable regardless.
   a theme 32, as many as a line of a theme has dashes.
 - Documents: a long text takes about a third of the memory that it took, and its pages
   come sooner. What the words of a text have in common is now kept once.
+- Large files open faster in Chrome, the more so the more memory they need. The browser
+  is asked for memory in larger steps.
 - Charts: a small file could use up the memory of the browser through a chart
   that claims to be larger than it is. A series now has at most 1,048,576
   points, one for each row of a sheet, and the series of a chart together four

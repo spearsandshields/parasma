@@ -25,6 +25,8 @@ mod field;
 // What is changed in a package before the parsers read it: tables that nest too deep,
 // and the Strict conformance class. See src/repair/mod.rs.
 mod repair;
+// How the module takes its memory from the browser. See src/memory.rs.
+mod memory;
 // Decompression-bomb guard: every loader meters the package's real inflated
 // size before the first parse. See src/package_limits.rs.
 mod package_limits;
