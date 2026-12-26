@@ -161,7 +161,7 @@ are held stable regardless.
   200,000 objects, and one that lists the same slide thousands of times shows it
   blank once 8 MB of it were read again. A list counts in digits, not letters, past its 2,600th
   item, and the text of a number has at most 255 characters. A section with
-  more than 100 columns has one. A paragraph has at most 256 tab stops, and a
+  more than 100 columns has one. A table shows its first 1,024 columns. A paragraph has at most 256 tab stops, and a
   link's address 8,192 characters. Text in more than 64 comments at once is
   shaded for 64. A picture of more than 268 megapixels shows as a grey box, and
   where the pictures of a file come to more than 536 megapixels, the largest

@@ -26,8 +26,14 @@ pub(crate) const PX_PER_TWIP: f64 = 96.0 / 1440.0;
 /// columns; a span that reaches it covers the columns up to it, and a cell that
 /// starts beyond it has no width. 63 is the most columns Word gives a table it
 /// builds (its Insert Table dialog takes 1 to 63); what Word does on opening a
-/// wider grid is not measured. A stored grid wider than this keeps every column.
+/// wider grid is not measured. A stored grid wider than this keeps its columns, up
+/// to [`MAX_ROW_CELLS`].
 pub(crate) const MAX_GRID_COLUMNS: usize = 63;
+
+/// The most columns of a stored grid, and the most cells of a row, that are read.
+/// DEVIATION, declared: the rest of them is not shown. The columns of a grid cost
+/// each cell that spans them, and a thousand on a page have less than a pixel each.
+pub(crate) const MAX_ROW_CELLS: usize = 1024;
 
 /// A table measurement (§17.4.87 CT_TblWidth), read by its lexical form
 /// first and its type second (§17.18.90).
@@ -243,6 +249,7 @@ pub(crate) struct TableGrid {
 /// grid has no room for (§17.4.14); neither adds columns.
 pub(crate) fn resolve_grid(table: &Table, props: &TableProperties, rows: &[&CTRow], fit: TableFit) -> TableGrid {
     let mut stored: Vec<Option<f64>> = table.tbl_grid.grid_col.iter()
+        .take(MAX_ROW_CELLS)
         .map(|gc| gc.width.as_deref().and_then(|w| w.parse::<i64>().ok()).filter(|w| *w > 0).map(twips_to_px))
         .collect();
     let row_cells: Vec<_> = rows.iter().map(|r| collect_row_cells(r)).collect();

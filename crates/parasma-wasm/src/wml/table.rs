@@ -39,7 +39,7 @@ use crate::wml::paragraph::{
 };
 use crate::wml::render::layout_text_box;
 use crate::wml::turned::{Stand, TextFlow, TurnedText};
-use crate::wml::table_grid::{resolve_grid, tbl_width, CellSlot, RowShape, TableFit, TableGrid, TableHost, TblWidth, PX_PER_TWIP};
+use crate::wml::table_grid::{resolve_grid, tbl_width, CellSlot, RowShape, TableFit, TableGrid, TableHost, TblWidth, MAX_ROW_CELLS, PX_PER_TWIP};
 
 // ─── Table layout cache ─────────────────────────────────────────────────────
 
@@ -1597,13 +1597,12 @@ fn build_table_meta(cache: &TableCache) -> crate::wml::select::TableMeta {
     };
     let rows = cache.rows.iter().enumerate().map(|(r, row)| {
         let cells = row.cells.iter().enumerate().map(|(i, c)| {
-            let last = match c.merge {
-                CellMerge::From { last } => last,
-                _ => r,
+            let (last, end) = match c.merge {
+                CellMerge::From { last } => (last, cache.rows[last].cells.iter()
+                    .find(|below| below.merge == CellMerge::Into { row: r, cell: i })),
+                _ => (r, None),
             };
-            let bottom = cache.rows[last].cells.iter()
-                .find(|below| below.merge == CellMerge::Into { row: r, cell: i })
-                .map_or(&c.border_bottom, |below| &below.border_bottom);
+            let bottom = end.map_or(&c.border_bottom, |below| &below.border_bottom);
             let v_merged_away = matches!(c.merge, CellMerge::Into { .. });
             CellMeta {
                 rowspan: (last - r + 1) as u32,
@@ -2763,7 +2762,7 @@ fn laid_out_rows(table: &ooxml_wml::types::Table) -> Vec<&ooxml_wml::types::CTRo
 }
 
 /// A row's cells, at any depth inside cell-level content controls
-/// (§17.5.2.32) and custom XML (§17.5.1.4).
+/// (§17.5.2.32) and custom XML (§17.5.1.4), up to [`MAX_ROW_CELLS`].
 pub(crate) fn collect_row_cells(row: &ooxml_wml::types::CTRow) -> Vec<&ooxml_wml::types::TableCell> {
     fn collect<'a>(cells: &'a [ooxml_wml::types::CellContent], out: &mut Vec<&'a ooxml_wml::types::TableCell>) {
         use ooxml_wml::types::CellContent as C;
@@ -2782,6 +2781,7 @@ pub(crate) fn collect_row_cells(row: &ooxml_wml::types::CTRow) -> Vec<&ooxml_wml
     }
     let mut out = Vec::new();
     collect(&row.cells, &mut out);
+    out.truncate(MAX_ROW_CELLS);
     out
 }
 

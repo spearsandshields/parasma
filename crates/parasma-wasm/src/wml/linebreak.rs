@@ -498,6 +498,8 @@ pub(crate) fn collect_items(
         b.extend(open_comments.iter().copied());
     });
 
+    // How much text the first `counted` items have.
+    let (mut text_before, mut counted) = (0, 0);
     for pending in &runs_to_process {
         let entry = match pending {
             Pending::Run(e) => e,
@@ -822,7 +824,8 @@ pub(crate) fn collect_items(
             Some(RunContent::Drawing(_) | RunContent::Pict(_) | RunContent::Object(_)) => link_start,
             _ => items.len(),
         };
-        let text_before = items[..before].iter().map(Item::span).sum();
+        text_before += items[counted..before].iter().map(Item::span).sum::<usize>();
+        counted = before;
         for drawing in drawings.iter().filter(|d| !drawing_is_hidden(d)) {
             let anchored = crate::wml::drawing::is_anchored(drawing);
             let extent = |missing| drawing.extent_emu().map_or(missing, |(cx, cy)| (emu_to_px(cx), emu_to_px(cy)));

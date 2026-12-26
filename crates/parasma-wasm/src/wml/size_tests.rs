@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use crate::engine::displaylist::{DrawCmd, RecordingPainter};
 use crate::oracle_tests::{build_docx, load_test_fonts};
+use crate::test_clock::processor_seconds;
 use crate::wml::linebreak::Item;
 use crate::wml::page::PageElement;
 use crate::{LoadedDoc, Viewer};
@@ -143,6 +144,27 @@ fn the_words_of_a_run_share_its_style() {
     assert!(plain[0].color == "#000000" && white.iter().all(|style| style.color == "#FFFFFF"));
     let kept: HashSet<_> = white.iter().map(Rc::as_ptr).collect();
     assert!(kept.len() < 60, "{}", kept.len());
+}
+
+/// Each run looked at all the text before it, and each cell at all of its row.
+#[test]
+fn a_paragraph_of_many_runs_and_a_row_of_many_cells_take_their_time_once() {
+    let runs = "<w:r><w:t>x</w:t></w:r>".repeat(40_000);
+    let columns = r#"<w:gridCol w:w="1"/>"#.repeat(20_000);
+    let row = |cells: usize| format!("<w:tr>{}</w:tr>", "<w:tc><w:p/></w:tc>".repeat(cells));
+    let spanning = r#"<w:tr><w:tc><w:tcPr><w:gridSpan w:val="20000"/></w:tcPr><w:p/></w:tc></w:tr>"#.repeat(2_000);
+    let table = format!("<w:tbl><w:tblGrid>{columns}</w:tblGrid>{}{}{spanning}</w:tbl>", row(20_000), row(1_024));
+    let viewer = open(&format!("<w:p>{runs}</w:p>{table}<w:p/>"), &[]);
+    let start = processor_seconds();
+    viewer.run_layout_native().expect("layout");
+    let took = processor_seconds() - start;
+    assert!(took < 15.0, "{took} s");
+    let pages = viewer.pages.borrow();
+    let widest = pages.iter().flat_map(|p| &p.elements).filter_map(|e| match e {
+        PageElement::TableRow(row) => Some(row.cells.len()),
+        PageElement::Line(_) => None,
+    });
+    assert_eq!(widest.max(), Some(1_024));
 }
 
 #[test]
