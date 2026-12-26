@@ -180,6 +180,9 @@ are held stable regardless.
   A document or a presentation now opens with at most 8 million elements and 256 MB of
   XML, and a workbook with at most 40 million elements of cells, or 8 million others.
   A larger one does not open, and says so.
+- Presentations: a slide with a text of millions of words could hold up the page for
+  minutes. A slide now shows the first 262,144 letters of its texts, and its layout and
+  its master as many.
 - Large files open faster in Chrome, the more so the more memory they need. The browser
   is asked for memory in larger steps.
 - Charts: a small file could use up the memory of the browser through a chart

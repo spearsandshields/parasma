@@ -10,7 +10,7 @@ use crate::engine::text_lines::lay;
 use crate::pml::links::link_at;
 use crate::pml::select::{hit_test, selection_rects, PmlPos, PmlSelection, PmlTarget};
 use crate::pml::table::SlideTable;
-use crate::pml::tree::MAX_OBJECTS;
+use crate::pml::tree::{MAX_LETTERS, MAX_OBJECTS};
 use crate::SearchOpts;
 
 const PX: i64 = 9525;
@@ -144,6 +144,15 @@ fn a_deck_has_so_many_cells_at_most() {
     let grid = r#"<a:gridCol w="1"/>"#.repeat(MAX_OBJECTS);
     let page = deck(&frame((0, 0, 1, 1), &format!("<a:tbl><a:tblGrid>{grid}</a:tblGrid>{rows}</a:tbl>"))).pages().remove(0);
     assert_eq!(page.tables()[0].cells.len(), MAX_OBJECTS - 1, "the table is one, too");
+}
+
+/// Their texts have letters of the slide.
+#[test]
+fn the_cells_of_a_slide_have_so_many_letters_at_most() {
+    let cells = [cell("", &"x".repeat(MAX_LETTERS - 3), ""), cell("", "abcd", ""), cell("", "none", "")];
+    let table = first(&deck(&table("", &[100; 3], &[(40, &cells)])));
+    let texts: Vec<String> = table.cells.iter().map(|cell| cell.paragraphs.iter().flat_map(|p| &p.runs).map(|run| run.text.as_str()).collect()).collect();
+    assert_eq!((texts[0].len(), texts[1].as_str(), texts[2].as_str()), (MAX_LETTERS - 3, "a", ""));
 }
 
 // ─── Fills and lines of cells ───────────────────────────────────────────────

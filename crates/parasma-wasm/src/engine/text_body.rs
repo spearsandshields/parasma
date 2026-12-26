@@ -22,7 +22,7 @@ use super::color::parse_dml_pct;
 use super::counter::{self, CounterStyle};
 use super::fonts::{self, font_slot_class, FontCache, FontSlot, DEFAULT_FONT_FAMILY};
 use super::geom::Insets;
-use super::raw_xml::scan_attr_str;
+use super::raw_xml::{first_chars, scan_attr_str};
 use super::symbol_font::{SymbolFace, SymbolFont};
 use super::units::{emu_to_px, length_px, pt_to_px};
 
@@ -731,6 +731,32 @@ pub(crate) fn faces_of(paragraphs: &[TextParagraph], rules: &BodyRules, chain: &
 /// The 0-based outline level of a paragraph (`pPr@lvl`, §21.1.2.2.7; absent → 0).
 fn outline_level(p: &TextParagraph) -> usize {
     p.p_pr.as_ref().and_then(|pr| pr.lvl).unwrap_or(0).clamp(0, 8) as usize
+}
+
+/// Leaves out what comes after the first `left` letters of `paragraphs`, and takes from
+/// `left` those that they have. Each paragraph and each break counts as one.
+pub(crate) fn keep_letters(paragraphs: &mut Vec<TextParagraph>, left: &mut usize) {
+    paragraphs.retain_mut(|p| {
+        let is_kept = *left > 0;
+        *left = left.saturating_sub(1);
+        p.text_run.retain_mut(|run| {
+            let is_kept = *left > 0;
+            let text = match run {
+                EGTextRun::R(run) => Some(&mut run.t),
+                EGTextRun::Fld(field) => field.t.as_mut(),
+                EGTextRun::Br(_) => {
+                    *left = left.saturating_sub(1);
+                    None
+                }
+            };
+            if let Some(text) = text {
+                text.truncate(first_chars(text, *left).len());
+                *left -= text.chars().count();
+            }
+            is_kept
+        });
+        is_kept
+    });
 }
 
 /// Puts where the links of the runs of `paragraphs` lead (`a:hlinkClick`, §21.1.2.3.5) in the

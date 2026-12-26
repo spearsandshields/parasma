@@ -130,27 +130,19 @@ impl ShapeText {
     fn of_body(mut body: TextBody, link: &dyn Fn(&str) -> Option<Rc<str>>) -> Option<Self> {
         // The first paragraph does not begin after another.
         let mut left = MAX_LETTERS + 1;
+        text_body::keep_letters(&mut body.p, &mut left);
         let mut blank = true;
-        body.p.retain_mut(|p| {
-            let is_kept = left > 0;
-            left = left.saturating_sub(1);
-            p.text_run.retain_mut(|run| {
+        for p in &mut body.p {
+            p.text_run.retain(|run| {
                 let text = match run {
-                    EGTextRun::R(run) => &mut run.t,
-                    EGTextRun::Fld(field) => field.t.get_or_insert_default(),
-                    EGTextRun::Br(_) => {
-                        let is_kept = left > 0;
-                        left = left.saturating_sub(1);
-                        return is_kept;
-                    }
+                    EGTextRun::R(run) => run.t.as_str(),
+                    EGTextRun::Fld(field) => field.t.as_deref().unwrap_or(""),
+                    EGTextRun::Br(_) => return true,
                 };
-                text.truncate(first_chars(text, left).len());
-                left -= text.chars().count();
                 blank &= text.trim().is_empty();
                 !text.is_empty()
             });
-            is_kept
-        });
+        }
         if blank {
             return None;
         }

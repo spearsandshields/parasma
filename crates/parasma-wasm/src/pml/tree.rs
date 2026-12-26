@@ -23,7 +23,7 @@ use crate::engine::raw_shape::{
 };
 use crate::engine::raw_xml::{child, elements, raw_attr, raw_children, understood, xml_local_name};
 use crate::engine::shape::{GroupFill, ShapeProps};
-use crate::engine::text_body::settle_links;
+use crate::engine::text_body::{keep_letters, settle_links};
 use crate::engine::transform::{EmuBox, GroupTransform, Transform};
 use crate::engine::typed_xml::{parse_as, xml_reader};
 
@@ -34,6 +34,11 @@ const REL_DIAGRAM_DRAWING: &str = "http://schemas.microsoft.com/office/2007/rela
 /// The most objects that a deck has, those in groups and diagrams, those of its layouts and
 /// masters and the cells of its tables among them. Declared: those after them are left out.
 pub(super) const MAX_OBJECTS: usize = 200_000;
+
+/// The most letters in the texts of a slide, a layout or a master, those of its tables and
+/// diagrams among them. All of them are laid out before it shows, and this many take half a
+/// second. A slide full of text has 2,000. Declared: those after them are left out.
+pub(super) const MAX_LETTERS: usize = 1 << 18;
 
 /// The most bytes that are read of parts which were read before. A program names a slide or
 /// the drawing of a diagram once, but the names of one that is named thousands of times take
@@ -205,6 +210,8 @@ pub(super) struct Reader<'a, 'b> {
     /// What tells the keys of its pictures from those of other parts, as the ids of
     /// relationships begin anew in each: the number of the slide, or the path of a diagram.
     keys: String,
+    /// How many letters more its texts can have.
+    letters: usize,
     places: Vec<Sp>,
     items: Vec<Item>,
 }
@@ -218,7 +225,7 @@ struct Held {
 impl<'b> Reader<'_, 'b> {
     pub(super) fn of<'a>(files: &'a mut Files<'b>, path: &'a str, slide: Option<usize>) -> Reader<'a, 'b> {
         let keys = slide.map_or_else(|| path.to_string(), |slide| slide.to_string());
-        Reader { rels: files.pkg.rels(path), files, path, slide, keys, places: Vec::new(), items: Vec::new() }
+        Reader { rels: files.pkg.rels(path), files, path, slide, keys, letters: MAX_LETTERS, places: Vec::new(), items: Vec::new() }
     }
 
     /// The slide, the layout or the master `xml`, `None` if it cannot be read as one.
@@ -352,8 +359,9 @@ impl<'b> Reader<'_, 'b> {
         self.links().of(&parse_as(member_click(element)?)?)
     }
 
-    fn body(&self, element: &RawXmlElement) -> Body {
+    fn body(&mut self, element: &RawXmlElement) -> Body {
         let mut p: Vec<TextParagraph> = raw_children(element, "p").filter_map(parse_as).collect();
+        keep_letters(&mut p, &mut self.letters);
         settle_links(&mut p, &|click| self.links().of(click));
         Body { pr: child(element, "bodyPr").and_then(parse_as).unwrap_or_default(), list: child(element, "lstStyle").and_then(parse_as), p }
     }
@@ -410,6 +418,7 @@ impl<'b> Reader<'_, 'b> {
             for cell in &mut row.tc {
                 key_picture(cell.tc_pr.as_mut().and_then(|pr| pr.fill_properties.as_deref_mut()), &mut |id| self.fill_picture(id));
                 if let Some(text) = &mut cell.tx_body {
+                    keep_letters(&mut text.p, &mut self.letters);
                     settle_links(&mut text.p, &|click| self.links().of(click));
                 }
             }
@@ -440,11 +449,12 @@ impl<'b> Reader<'_, 'b> {
         let group = group.inside(at, space_in(space, at), Transform::default())?;
 
         // Its pictures and links are those of its own relationships.
-        let mut reader = Reader { keys: path.clone(), ..Reader::of(self.files, &path, self.slide) };
+        let mut reader = Reader { keys: path.clone(), letters: self.letters, ..Reader::of(self.files, &path, self.slide) };
         let held = Held { group, fill: None };
         shapes.iter().for_each(|shape| reader.object(shape, &held));
-        let items = reader.items;
+        let Reader { items, letters, .. } = reader;
         self.items.extend(items);
+        self.letters = letters;
         Some(())
     }
 }

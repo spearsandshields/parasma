@@ -11,7 +11,7 @@ use crate::engine::fonts::{format_scheme, FontCache, MAX_OF_A_STYLE};
 use crate::engine::shape::{ShapeFill, Spread};
 use crate::pml::deck::{Deck, MAX_SLIDES};
 use crate::pml::shape::{chart_key, slide_of_chart, SlidePage};
-use crate::pml::tree::MAX_OBJECTS;
+use crate::pml::tree::{MAX_LETTERS, MAX_OBJECTS};
 use crate::pml::PmlRenderer;
 
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -492,6 +492,16 @@ fn a_deck_has_so_many_objects_at_most() {
         texts(&deck.slide("slide1", 1, &"<p:pic/>".repeat(others)).slide("slide2", 1, &shape("", "last")).pages()).remove(1)
     };
     assert_eq!([MAX_OBJECTS - 1, MAX_OBJECTS].map(shown), ["last", ""]);
+}
+
+/// A paragraph counts as a letter. The next slide has its own.
+#[test]
+fn a_slide_has_so_many_letters_at_most() {
+    let long = shape("", &"x".repeat(MAX_LETTERS - 4));
+    let deck = Parts::default().presentation(&["slide1", "slide2"], &["slide1", "slide2"]).master(1, "112233", MAP, "");
+    let deck = deck.slide("slide1", 1, &(long + &shape("", "abcd") + &shape("", "none"))).slide("slide2", 1, &shape("", "next"));
+    let shown = texts(&deck.pages());
+    assert_eq!((shown[0].trim_start_matches('x'), shown[1].as_str()), ("ab", "next"));
 }
 
 /// The file of a picture that many slides show is held once.
