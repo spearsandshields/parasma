@@ -15,6 +15,8 @@ use super::index::{attr_bool_on, attr_val, SheetIndex};
 use super::merges::{MergeRegion, Walk};
 use super::fit::whole_of;
 use super::model::{cell_text, col_hidden, CellText, CellValue, ColRun, HAlign, MAX_ADDRESSABLE_ROW};
+use super::sign::Sign;
+use super::table::Signs;
 use super::text::CellString;
 use super::turn::Turn;
 use super::wrap::{extent, mix, room, Ends, Extent, Rulers, FONT_TIME};
@@ -273,6 +275,9 @@ pub(super) fn one_line_px(line: f64) -> f64 {
 /// Of a turned text its length counts, and of one with its letters below each other
 /// their number, for a number or a truth value too ([`Turn::height`]).
 ///
+/// The label of a pivot table has less room for its sign. Declared: a row is as high on paper,
+/// where the signs do not show unless the file asks for it.
+///
 /// `time` is how many bytes of such text there is time to read ([`extent`]). After that a text
 /// is taken to be in the font of its cell.
 pub(super) fn row_heights(
@@ -290,6 +295,7 @@ pub(super) fn row_heights(
     let mut ends = index.raisers.iter().filter_map(|raiser| raiser.text_at).skip(1);
     let mut fitted: Vec<(u32, f64)> = Vec::new();
     let step = LazyCell::new(|| formats.indent_px(fonts, &faces));
+    let mut signs = Signs::new(&index.tables);
     for raiser in &index.raisers {
         let format = formats.get(raiser.format);
         let held = raiser.text_at.and_then(|at| {
@@ -320,7 +326,8 @@ pub(super) fn row_heights(
         let least = if turn.is_none() && formats.is_large(raiser.format) { rulers.of(&format.font).1.px_of(0..0) } else { 0.0 };
         let extent = held.filter(|_| format.wrap || turn.is_some()).map_or(one_line, |(value, text)| {
             let wraps = format.wrap && value.side() == HAlign::Left;
-            let column = index.col_px(raiser.col.into(), mdw);
+            let col = raiser.col.into();
+            let column = index.col_px(col, mdw) - signs.at(raiser.row, col).map_or(0.0, Sign::room);
             let ends = match turn {
                 None => Ends::At(room(column - indent)),
                 Some(Turn::Stacked) => Ends::Letter { columns: wraps },

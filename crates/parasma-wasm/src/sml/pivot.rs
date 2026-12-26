@@ -8,15 +8,14 @@
 //! marks some of them in the sheet, is not read. Declared: a field that is sorted has no other
 //! sign on its button.
 //!
-//! Declared, as not drawn: the plus and minus signs in front of the items that have others
-//! inside (`@showDrill`), so that a label is not moved to the right for one, and the frames of
-//! the classic layout (`@gridDropZones`). Labels are not repeated on each printed page
-//! (`@itemPrintTitles`, `@fieldPrintTitles`).
+//! Declared, as not drawn: the frames of the classic layout (`@gridDropZones`). Labels are not
+//! repeated on each printed page (`@itemPrintTitles`, `@fieldPrintTitles`).
 
 use super::filter::{Button, Filter};
 use super::index::{attr_bool, attr_bool_on, attr_val, next_tag, tag_name};
 use super::merges::{parse_merge_ref, MergeRegion};
 use super::model::MAX_ADDRESSABLE_COL;
+use super::sign::Sign;
 use super::table::Element::{self, *};
 use super::table::{Spot, Spotter};
 
@@ -43,14 +42,19 @@ struct Line {
     last: u8,
 }
 
-/// A field on rows.
+/// A field on rows or on columns.
 #[derive(Debug, PartialEq)]
-struct RowField {
-    /// The column with its items.
-    col: u32,
+struct AxisField {
+    /// The column with its items, or for one on columns the row.
+    place: u32,
     /// Whether an item has a row of its own above those inside it. In the tabular form it shares
     /// the row of the first of them.
     outline: bool,
+    /// How many fields before it have their items in the same place, if one of all that do has
+    /// signs.
+    level: Option<u8>,
+    /// Whether its items have a sign.
+    has_signs: bool,
 }
 
 /// A pivot table without its page fields.
@@ -63,7 +67,11 @@ pub(super) struct Pivot {
     first_items: u32,
     rows: Vec<Line>,
     cols: Vec<Line>,
-    row_fields: Vec<RowField>,
+    row_fields: Vec<AxisField>,
+    column_fields: Vec<AxisField>,
+    /// Whether the signs are on paper too (§18.10.1.73 `@printDrill`). Declared, not seen in
+    /// Excel: the labels have no room for them there if they are not.
+    pub(super) prints_signs: bool,
     // What it shows of its style (§18.10.1.74).
     row_headers: bool,
     column_headers: bool,
@@ -91,7 +99,7 @@ pub(super) struct PageColumn {
 /// A field of the source (§18.10.1.69).
 #[derive(Clone, Copy)]
 struct Field {
-    /// As [`RowField`] has it.
+    /// As [`AxisField`] has it.
     outline: bool,
     /// Whether its items share a column with those of the field after it.
     compact: bool,
@@ -127,6 +135,24 @@ impl Fields {
         }
         (places, buttons)
     }
+
+    /// The fields of an axis with the `places` of their items. An item has a sign if another
+    /// field is inside its own. Declared: that of the values is none, as their rows and columns
+    /// stay where all else is closed. Neither has an item of it a sign (guessed, not seen in
+    /// Excel).
+    fn axis(&self, axis: &[i32], places: impl Iterator<Item = u32>, shows_signs: bool) -> Vec<AxisField> {
+        let is_other = |field: &i32| *field >= 0;
+        let innermost = axis.iter().rposition(is_other).filter(|_| shows_signs).unwrap_or(0);
+        let mut of_axis: Vec<AxisField> = (0..).zip(axis).zip(places).map(|((n, field), place)| {
+            AxisField { place, outline: self.get(*field).outline, level: None, has_signs: n < innermost && is_other(field) }
+        }).collect();
+        for alike in of_axis.chunk_by_mut(|one, next| one.place == next.place) {
+            if alike.iter().any(|field| field.has_signs) {
+                (0..).zip(alike).for_each(|(n, field)| field.level = Some(n));
+            }
+        }
+        of_axis
+    }
 }
 
 impl PivotPart {
@@ -140,7 +166,7 @@ impl PivotPart {
         // one item is chosen.
         let (mut row_fields, mut column_fields, mut page_fields) = (Vec::new(), Vec::new(), Vec::new());
         let (mut page_rows, mut page_cols, mut over_then_down) = (0, 0, false);
-        let mut show_headers = true;
+        let (mut show_headers, mut signs) = (true, (true, false));
         let (mut from, mut in_extensions, mut on_rows) = (0, 0u32, false);
         while let Some((start, end)) = next_tag(xml, from) {
             from = end + 1;
@@ -158,6 +184,7 @@ impl PivotPart {
                 ((b"pivotTableDefinition", _), _) => {
                     over_then_down = attr_bool_on(tag, "pageOverThenDown");
                     show_headers = attr_bool(tag, "showHeaders", true);
+                    signs = (attr_bool(tag, "showDrill", true), attr_bool_on(tag, "printDrill"));
                     let outline = attr_bool_on(tag, "outlineData");
                     fields.values = Field { outline, compact: outline && attr_bool(tag, "compactData", true), button: None };
                 }
@@ -172,6 +199,8 @@ impl PivotPart {
                         rows: Vec::new(),
                         cols: Vec::new(),
                         row_fields: Vec::new(),
+                        column_fields: Vec::new(),
+                        prints_signs: signs.1,
                         row_headers: false,
                         column_headers: false,
                         row_stripes: false,
@@ -214,8 +243,9 @@ impl PivotPart {
         let (cells, mut pivot) = pivot?;
         let (places, mut row_buttons) = fields.columns(&row_fields);
         let (_, mut column_buttons) = fields.columns(&column_fields);
-        let row_field = |(place, &field): (u32, &i32)| RowField { col: cells.min_col + place, outline: fields.get(field).outline };
-        pivot.row_fields = places.into_iter().zip(&row_fields).map(row_field).collect();
+        pivot.row_fields = fields.axis(&row_fields, places.into_iter().map(|place| cells.min_col + place), signs.0);
+        // Those on columns have a row each, whatever their form.
+        pivot.column_fields = fields.axis(&column_fields, pivot.first_items.., signs.0);
 
         // The captions of the row fields are in the last row of the header, and those of the
         // column fields above the first items.
@@ -328,6 +358,25 @@ impl Pivot {
         self.row_fields.iter().any(|field| !field.outline)
     }
 
+    /// What is before the label in a cell, if it has that of an item and the "drill indicators are
+    /// displayed" (§18.10.1.73 `@showDrill`). Subtotals and totals have nothing there, as seen in
+    /// Excel for Mac. Declared, not seen: nor has a label that is repeated in each row of its item.
+    ///
+    /// An item is closed if the line after it is in no item inside it. In public files these are
+    /// those that Excel marks so (§18.10.1.45 `@sd`).
+    pub(super) fn sign(&self, row: u32, col: u32) -> Option<Sign> {
+        let (lines, line, fields, place) = match (row.checked_sub(self.first_row), col.checked_sub(self.first_col)) {
+            (Some(line), None) => (&self.rows, line, &self.row_fields, col),
+            (None, Some(line)) => (&self.cols, line, &self.column_fields, row),
+            _ => return None,
+        };
+        let [this, next] = [0, 1].map(|after| lines.get((line + after) as usize));
+        let Line { first, last, .. } = *this.filter(|line| line.kind == Kind::Item)?;
+        let (n, field) = (first..=last).filter_map(|n| Some((n, fields.get(usize::from(n))?))).find(|(_, field)| field.place == place)?;
+        let is_open = n < last || next.is_some_and(|next| next.first > n);
+        Some(Sign { level: field.level?, is_open: Some(is_open).filter(|_| field.has_signs) })
+    }
+
     /// What the style looks at in a cell of the pivot table, which has the cells `cells`, on a
     /// sheet whose rows `hidden` do not show. The stripes of the style have these `sizes`.
     ///
@@ -387,7 +436,7 @@ impl Pivot {
         }
 
         if let [Some(line), next] = [0, 1].map(|after| self.rows.get((row + after).checked_sub(self.first_row)? as usize)) {
-            let from = |field: u8| self.row_fields.get(usize::from(field)).map_or(min_col, |field| field.col);
+            let from = |field: u8| self.row_fields.get(usize::from(field)).map_or(min_col, |field| field.place);
             let subheading = |field: u8| level([FirstRowSubheading, SecondRowSubheading, ThirdRowSubheading], field);
             match line.kind {
                 Kind::Grand => at.range(TotalRow, (row, row), cols),

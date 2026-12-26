@@ -49,6 +49,7 @@ mod seam_tests;
 mod slant_tests;
 mod wrap_tests;
 mod shape_text_tests;
+mod sign_tests;
 mod size_tests;
 mod tab_tests;
 mod table_tests;

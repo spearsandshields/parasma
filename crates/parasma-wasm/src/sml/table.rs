@@ -1,6 +1,7 @@
 //! The tables of a sheet (§18.5.1.2) and which cells each part of their styles is for. Its pivot
 //! tables ([`pivot`](super::pivot)) are among them, as their styles are of the same kind.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::engine::opc;
@@ -9,8 +10,9 @@ use super::filter::{Filter, Filters};
 use super::heights::RowHeights;
 use super::index::{attr_bool_on, attr_val, next_tag, tag_name, SheetIndex};
 use super::look::Dxf;
-use super::merges::{parse_merge_ref, MergeRegion};
+use super::merges::{by_first_row, parse_merge_ref, MergeRegion, Walk};
 use super::pivot::{page_spot, PageColumn, Pivot, PivotPart};
+use super::sign::Sign;
 use super::table_styles::TableStyles;
 use super::WorkbookPart;
 
@@ -292,6 +294,14 @@ impl Tables {
         &self.list[usize::from(number)].style
     }
 
+    /// What is before the label in a cell of the one with this number, on the grid or on `paper`.
+    pub(super) fn sign(&self, number: u16, (row, col): (u32, u32), paper: bool) -> Option<Sign> {
+        match &self.list[usize::from(number)].of {
+            Of::PivotTable(pivot) if !paper || pivot.prints_signs => pivot.sign(row, col),
+            _ => None,
+        }
+    }
+
     /// The cells of each pivot table that has no gridlines in it.
     pub(super) fn without_gridlines(&self) -> impl Iterator<Item = MergeRegion> + '_ {
         self.list.iter().filter(|area| matches!(&area.of, Of::PivotTable(pivot) if !pivot.has_gridlines())).map(|area| area.cells)
@@ -305,6 +315,30 @@ impl Tables {
             Of::Table(table) if !table.column_stripes && col != *min_col && col != *max_col => max_col - 1,
             _ => col,
         }
+    }
+}
+
+/// Finds what is before the labels of a sheet on the grid, for one row after the other from the
+/// top. A sheet can have very many labels and very many pivot tables, so no cell asks each of these.
+pub(super) struct Signs<'a> {
+    tables: &'a Tables,
+    /// The numbers of the pivot tables by their first cells.
+    numbers: HashMap<(u32, u32), u16>,
+    walk: Walk,
+}
+
+impl<'a> Signs<'a> {
+    pub(super) fn new(tables: &'a Tables) -> Self {
+        let pivots = (0..).zip(&tables.list).filter(|(_, area)| matches!(area.of, Of::PivotTable(_)));
+        let mut areas: Vec<(MergeRegion, u16)> = pivots.map(|(number, area)| (area.cells, number)).collect();
+        by_first_row(&mut areas);
+        let numbers = areas.iter().map(|(cells, number)| (cells.first(), *number)).collect();
+        Signs { tables, numbers, walk: Walk::new(areas.into_iter().map(|(cells, _)| cells).collect()) }
+    }
+
+    pub(super) fn at(&mut self, row: u32, col: u32) -> Option<Sign> {
+        let first = self.walk.over(row, col)?.first();
+        self.tables.sign(self.numbers[&first], (row, col), false)
     }
 }
 

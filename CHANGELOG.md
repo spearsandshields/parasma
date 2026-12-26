@@ -137,8 +137,10 @@ are held stable regardless.
     form. Its stripes go on evenly where rows are hidden.
   - All 84 styles that are built into Excel show, and those that a workbook defines itself.
   - Gridlines run through it in the tabular form only, as in Excel.
-  - The plus and minus signs in front of its items do not show, and neither does a pivot
-    table that Excel has yet to fill.
+  - A small box with a minus or a plus stands in front of each item that has others
+    inside, and the labels are moved to the right for it. A click selects the cell and
+    does not open or close anything. In print the boxes show only if the file asks for it.
+  - A pivot table that Excel has yet to fill does not show.
 - Spreadsheets: the header cells of a table with a filter, those of a sheet's own filter
   and the captions of the fields of a pivot table show a small button, with another sign
   where a filter is set. It says that there is a filter and does nothing. It is on the

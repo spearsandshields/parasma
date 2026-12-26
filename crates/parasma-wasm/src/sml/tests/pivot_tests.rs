@@ -42,9 +42,9 @@ const ELEMENTS: [(char, &str); 25] = [
     ('T', "totalRow"),
 ];
 
-const COMPACT: &str = "";
-const OUTLINE: &str = r#" compact="0""#;
-const TABULAR: &str = r#" compact="0" outline="0""#;
+pub(super) const COMPACT: &str = "";
+pub(super) const OUTLINE: &str = r#" compact="0""#;
+pub(super) const TABULAR: &str = r#" compact="0" outline="0""#;
 const ALL: &str = r#"showRowHeaders="1" showColHeaders="1" showLastColumn="1""#;
 
 /// The lines of one axis: `i` for an item, `s` for a subtotal, `b` for a blank line and `g` for
@@ -60,7 +60,7 @@ fn lines(name: &str, lines: &str) -> String {
 
 /// The part of a pivot table: its place, the form of all its fields, the fields of each axis with
 /// its lines, and what follows them. Field -2 is that of the values.
-fn pivot(location: &str, form: &str, rows: (&[i32], &str), cols: (&[i32], &str), more: &str) -> String {
+pub(super) fn pivot(location: &str, form: &str, rows: (&[i32], &str), cols: (&[i32], &str), more: &str) -> String {
     let axis = |name: &str, (of, items): (&[i32], &str)| {
         let of: String = of.iter().map(|field| format!(r#"<field x="{field}"/>"#)).collect();
         format!("<{name}Fields>{of}</{name}Fields>{}", lines(&format!("{name}Items"), items))

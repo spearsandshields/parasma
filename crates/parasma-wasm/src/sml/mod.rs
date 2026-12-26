@@ -55,6 +55,7 @@ mod scale;
 pub(crate) mod select;
 pub(crate) mod shim;
 mod shape_text;
+mod sign;
 mod slant;
 mod spread;
 mod table;

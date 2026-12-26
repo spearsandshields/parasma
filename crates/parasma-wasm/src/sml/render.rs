@@ -44,6 +44,7 @@ use super::look::Looks;
 use super::merges::MergeRegion;
 use super::model::{CellValue, HAlign, SheetFont};
 use super::objects::{in_view, PageObject, Shape, Shown};
+use super::sign::{PlacedSign, Sign};
 use super::slant;
 use super::turn::{self, Bed, Turn, MOST_SLANTED};
 use super::wrap::{self, Ends, Line, Rulers, SHORT_TEXT};
@@ -261,8 +262,8 @@ fn paint_objects(p: &dyn Painter, objects: &[Shown], origin: (f64, f64), charts:
 const MOST_GRADIENTS: usize = 4096;
 
 /// Paint the cell layer of a sheet page — fills (§18.8.20) over the
-/// gridlines, data bars (§18.3.1.28) and then per-edge borders (§18.8.4) over the
-/// fills, then per-cell styled
+/// gridlines, data bars (§18.3.1.28), icons and the signs of pivot tables over the
+/// fills, then per-edge borders (§18.8.4), then per-cell styled
 /// text with Excel overflow/clip semantics (§18 general alignment). Shared by
 /// the paged [`paint_sheet_page`] and the virtualised [`paint_grid_viewport`];
 /// the only per-caller difference is the content origin.
@@ -381,6 +382,7 @@ fn paint_cells(
     slanted.iter().for_each(|cells| cells.paint_fills(p, (origin_x, origin_y)));
     paint_bars(p, page, cells, view, (origin_x, origin_y));
     icons::paint_icons(p, cells, view, (origin_x, origin_y));
+    texts.iter().filter_map(|text| text.sign).for_each(|sign| sign.paint(p));
 
     // ── Cell BORDERS (§18.8.4) — paint OVER the fills ────────────────────────
     diagonals.extend(slanted.iter().flat_map(slant::Slanted::diagonals));
@@ -515,6 +517,10 @@ pub(super) fn visible_blanks(page: &SheetPage, view: Rect) -> Vec<Alike> {
     shown
 }
 
+/// How far the middle of a digit is above the line that it stands on, in parts of the size of its
+/// font.
+const DIGIT_MIDDLE: f64 = 0.375;
+
 /// The text of a cell and where it is drawn (absolute page coordinates).
 struct PlacedText<'a> {
     cell: &'a PageCell,
@@ -544,6 +550,8 @@ struct PlacedText<'a> {
     /// row: between the cells that it runs over, as seen in Excel for Mac. Nothing for others,
     /// and for one whose cell slants, which does that itself.
     clears: (f64, f64),
+    /// The box before it, if it is the label of an item of a pivot table.
+    sign: Option<PlacedSign>,
 }
 
 impl PlacedText<'_> {
@@ -653,6 +661,10 @@ fn place_texts<'a>(
         // has the rest, and is in the middle of that if it is centred.
         let icon = icons::place(cell);
         let taken = icon.map_or(0.0, |(x, _, size)| x + size - cell.x);
+        let free = (origin_x + cell.x + taken, origin_y + cell.y, cell.w - taken, cell.h);
+        // A sign moves the text on like an indent. A turned one stands beside it as beside an icon.
+        let moved = cell.sign.map_or(0.0, Sign::room);
+        let (taken, moved) = if format.turn.is_some() { (taken + moved, 0.0) } else { (taken, moved) };
         let (start, across) = (cell.x + taken, cell.text_w - taken);
         let stays = slanted.is_none() && (wraps || shrinks || fills || icon.is_some() || format.turn.is_some() || !is_text && !centered);
         let end = cell.x + cell.text_w;
@@ -710,7 +722,7 @@ fn place_texts<'a>(
         let (clip_x0, clip_x1) = if turned.is_some() { (0.0, across) } else { (clip_x0, clip_x1) };
         // Where the text may stand, less the inset.
         let [before, after] = format.indents(align, || *step);
-        let (from, mut width) = (start + before, across - before - after);
+        let (from, mut width) = (start + before + moved, across - before - moved - after);
         let inside = width - 2.0 * CELL_TEXT_INSET_PX;
         let has_parts = format.num_fmt.as_ref().is_some_and(|f| f.has_parts);
         // A line whose parts have places of their own, if the format asks for that.
@@ -858,6 +870,8 @@ fn place_texts<'a>(
             Style { font: css, color: color.unwrap_or(&font.color), drop, rules }
         });
         let styles: Vec<_> = styles.collect();
+        // Where the text begins that the box of a sign is before, and the middle of its digits.
+        let mut begins = (on_page.0 + CELL_TEXT_INSET_PX, on_page.1 + on_page.3 / 2.0);
         let mut placed: Vec<PlacedLine> = Vec::new();
         let mut rules = Vec::new();
         for (column, from, width) in columns {
@@ -875,14 +889,7 @@ fn place_texts<'a>(
                 cut = Cut::AtCell;
             }
             let (left, inside) = (origin_x + from + CELL_TEXT_INSET_PX, width - 2.0 * CELL_TEXT_INSET_PX);
-            for (n, line) in lines.iter().enumerate() {
-                let (top, (above, below)) = stands(n);
-                let line_h = above + below;
-                let shows = |from: f64, to: f64| top < to && top + line_h > from;
-                let empty = line.text.is_empty();
-                if by_line && (empty || !shows(0.0, bed.h) || !shows(bed.view.y0 - bed.y, bed.view.y1 - bed.y)) {
-                    continue;
-                }
+            let start_of = |line: &Line| {
                 let x = match align {
                     HAlign::Left => left,
                     // Seen in Excel for Mac: the beginning shows.
@@ -892,7 +899,21 @@ fn place_texts<'a>(
                 };
                 // A number can need the margin of its cell.
                 let moves = stays && !by_line && !shrinks && (turned.is_none() || !is_text);
-                let x = if moves { x.min(box_x + bed.w - 1.0 - line.advance).max(box_x + taken + 1.0) } else { x };
+                if moves { x.min(box_x + bed.w - 1.0 - line.advance).max(box_x + taken + 1.0) } else { x }
+            };
+            if let Some(line) = lines.first().filter(|_| format.turn.is_none()) {
+                let (top, (above, _)) = stands(0);
+                begins = (start_of(line), box_y + top + above - DIGIT_MIDDLE * pt_to_px(ruler.font_pt));
+            }
+            for (n, line) in lines.iter().enumerate() {
+                let (top, (above, below)) = stands(n);
+                let line_h = above + below;
+                let shows = |from: f64, to: f64| top < to && top + line_h > from;
+                let empty = line.text.is_empty();
+                if by_line && (empty || !shows(0.0, bed.h) || !shows(bed.view.y0 - bed.y, bed.view.y1 - bed.y)) {
+                    continue;
+                }
+                let x = start_of(line);
                 if x < box_x - 0.01 || x + line.advance > box_x + bed.w + 0.01 {
                     cut = if stays { Cut::AtCell } else { Cut::Spill(origin_x + clip_x0, origin_x + clip_x1) };
                 }
@@ -922,7 +943,8 @@ fn place_texts<'a>(
                 }
             }
         }
-        texts.push(PlacedText { cell, turn: bed.turn, styles, lines: placed, rules, cut, clears });
+        let sign = cell.sign.and_then(|sign| PlacedSign::new(sign, begins, free));
+        texts.push(PlacedText { cell, turn: bed.turn, styles, lines: placed, rules, cut, clears, sign });
     }
     texts
 }
