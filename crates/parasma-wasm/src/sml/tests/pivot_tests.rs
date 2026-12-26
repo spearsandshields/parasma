@@ -1,10 +1,15 @@
 //! Pivot tables (§18.10.1.73): which cells each element of their style shows in, in each form
 //! that a pivot table can have.
 
-use super::look_tests::{views, NS};
+use std::collections::HashMap;
+
+use crate::engine::displaylist::RecordingPainter;
+use crate::sml::SmlRenderer;
+
+use super::look_tests::{drawn, views, Drawn, NS};
 use super::rule_tests::{ground, PAPER, YELLOW};
 use super::table_tests::{edges, open_related, table, FAR, LIGHT, PALE};
-use super::{calibri_font_cache, SmlRenderer};
+use super::calibri_font_cache;
 
 /// The elements that a style can have for a pivot table (§18.18.77), each with the letter that
 /// stands for it here. The later goes over the earlier (§18.8.41).
@@ -333,4 +338,67 @@ fn a_pivot_table_has_the_look_of_its_built_in_style() {
         let r = open(STRONG, &sheet, &[("pivotTable", &named(name))]);
         assert_eq!(seen(&r, 10, 5), ["....."; 10], "{name}");
     }
+}
+
+const GRIDLINE: &str = "#d4d4d4";
+
+/// The cells from column A to H in the rows from the first to the last of `rows`: `|` where a
+/// gridline shows at the left of one, `_` above it, `+` for both and a dot for none.
+fn gridlines(view: &Drawn, rows: (u32, u32)) -> Vec<String> {
+    let cell = |col, row| match edges(view, col, row).map(|color| color == GRIDLINE) {
+        [true, true] => '+',
+        [true, false] => '_',
+        [false, true] => '|',
+        [false, false] => '.',
+    };
+    (rows.0..=rows.1).map(|row| (1..=8).map(|col| cell(col, row)).collect()).collect()
+}
+
+/// A pivot table without a style at C4:F6, with a page field above it, in a sheet that prints
+/// its gridlines.
+fn plain(view: &str, rows: &str, after: &str) -> SmlRenderer {
+    let at = r#"ref="C4:F6" firstHeaderRow="1" firstDataRow="1" firstDataCol="1" rowPageCount="1" colPageCount="1""#;
+    let part = pivot(at, COMPACT, (&[0], "i01 g"), (&[], "i00"), r#"<pageFields><pageField fld="4" hier="-1"/></pageFields>"#);
+    let sheet = format!(r#"{view}<sheetData><row r="1"><c r="A1"/></row>{rows}<row r="14"><c r="I14"/></row></sheetData>{after}<printOptions gridLines="1"/>"#);
+    open("", &sheet, &[("pivotTable", &part)])
+}
+
+/// As in the pictures of the built-in styles (§18.18.77): they end at its edges, and are round
+/// its page fields.
+#[test]
+fn no_gridlines_are_inside_a_pivot_table() {
+    let inside = ["++++++++", "+++___++", "++|...++", "++|...++", "++++++++"];
+    let row = |cell: &str| format!(r#"<row r="5"><c r="{cell}" t="str"><v>as long as two of the cells are</v></c></row>"#);
+    let cases = [
+        ("no cells", plain("", "", ""), inside),
+        ("a text that runs over the next cell", plain("", &row("C5"), ""), inside),
+        ("merged cells", plain("", "", r#"<mergeCells><mergeCell ref="D5:E6"/></mergeCells>"#), inside),
+        // The edge goes from under it.
+        ("a text from the left", plain("", &row("B5"), ""), ["++++++++", "+++___++", "++....++", "++|...++", "++++++++"]),
+    ];
+    for (name, r, expected) in cases {
+        for view in views(&r, &calibri_font_cache()) {
+            assert_eq!(gridlines(&view, (3, 7)), expected, "{name}");
+        }
+    }
+    let none = plain(r#"<sheetViews><sheetView showGridLines="0" workbookViewId="0"/></sheetViews>"#, "", "");
+    assert_eq!(gridlines(&views(&none, &calibri_font_cache())[0], (3, 7)), ["|......."; 5], "only the edge of the headings");
+}
+
+/// Where the edges do not show, no line is in their place.
+#[test]
+fn a_pivot_table_that_begins_out_of_view_has_no_gridline_there() {
+    let fc = calibri_font_cache();
+    let scrolled = |r: &SmlRenderer, (x, y): (f64, f64)| {
+        let rec = RecordingPainter::new();
+        r.paint_grid_into(&rec, 0, x, y, 1200.0, 600.0, 1.0, &fc, &HashMap::new(), None, None, None).expect("grid");
+        drawn(rec.take(), r.ensure_geom(0, &fc).expect("a grid").geom.gutters())
+    };
+    // D5 is the first cell in view, and lies under the edges of the headings.
+    let view = scrolled(&plain("", "", ""), (3.0 * 61.0, 4.0 * 20.0));
+    assert_eq!(gridlines(&view, (1, 3)), ["+__+++++", "|..+++++", "++++++++"]);
+    // Rows 1 to 4 stay, and the next one in view is row 6, below the line that parts them.
+    let frozen = r#"<sheetViews><sheetView workbookViewId="0"><pane ySplit="4" topLeftCell="A5" state="frozen"/></sheetView></sheetViews>"#;
+    let view = scrolled(&plain(frozen, "", ""), (0.0, 20.0));
+    assert_eq!(gridlines(&view, (3, 6)), ["++++++++", "+++___++", "|||...||", "++++++++"]);
 }

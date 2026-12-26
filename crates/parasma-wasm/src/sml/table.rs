@@ -292,6 +292,11 @@ impl Tables {
         &self.list[usize::from(number)].style
     }
 
+    /// The cells of each pivot table, without its page fields.
+    pub(super) fn pivot_tables(&self) -> impl Iterator<Item = MergeRegion> + '_ {
+        self.list.iter().filter(|area| matches!(area.of, Of::PivotTable(_))).map(|area| area.cells)
+    }
+
     /// The last column up to which the cells of a row after column `col` of an area are at
     /// the same [`Spot`] as the one there. Of a pivot table that is not looked for.
     pub(super) fn alike_to(&self, number: u16, col: u32) -> u32 {

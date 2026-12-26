@@ -136,6 +136,7 @@ are held stable regardless.
     colours, their lines and their bold text, in the compact, the outline and the tabular
     form.
   - All 84 styles that are built into Excel show, and those that a workbook defines itself.
+  - No gridlines run through it.
   - The plus and minus signs in front of its items do not show, and neither does a pivot
     table that Excel has yet to fill.
 - Spreadsheets: the header cells of a table with a filter, and those of a sheet's own

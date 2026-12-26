@@ -16,7 +16,7 @@
 
 use std::cell::{Cell, LazyCell};
 use std::collections::HashMap;
-use std::iter::once;
+use std::iter::{empty, once};
 use std::ops::Range;
 
 use ooxml_sml::types::HorizontalAlignment;
@@ -41,6 +41,7 @@ use super::format::{CellBorders, VAlign};
 use super::grid::{col_letters, gutter_dims, visible_bands, visible_cells, PageCell, SheetPage};
 use super::icons;
 use super::look::Looks;
+use super::merges::MergeRegion;
 use super::model::{CellValue, HAlign, SheetFont};
 use super::objects::{in_view, PageObject, Shape, Shown};
 use super::slant;
@@ -275,9 +276,9 @@ const MOST_GRADIENTS: usize = 4096;
 /// beneath it and a border overpaints the fill edge.
 ///
 /// Before all of them, the gridlines go from under the text that runs over the
-/// cells next to it, and so do the borders that it crosses ([`Edges::open`]). The
-/// fills of those cells and the other borders are drawn after that, and the text
-/// over them.
+/// cells next to it, and so do the borders that it crosses ([`Edges::open`]), and the
+/// gridlines go from inside the pivot tables. The fills of those cells and the other
+/// borders are drawn after that, and the text over them.
 #[allow(clippy::too_many_arguments)]
 fn paint_cells(
     p: &dyn Painter,
@@ -295,6 +296,7 @@ fn paint_cells(
     let slanted_blanks = slant::blanks(page, view);
     let slanted = slant::slanted(page, view, cells, &slanted_blanks);
     let (mut edges, mut diagonals) = visible_edges(page, view, &blanks);
+    let mut cleared = Vec::new();
     for text in &texts {
         let (Some(first), Some(last)) = (text.lines.first(), text.lines.last()) else { continue };
         let (cell, x, y) = (text.cell, origin_x + text.cell.x, origin_y + text.cell.y);
@@ -313,9 +315,14 @@ fn paint_cells(
         if page.view.grid_lines && (shared || matches!(text.cut, Cut::Spill(..))) && x1 > x0 {
             p.set_fill_style_str(PAGE_BG);
             fill_box(p, (x0, y, x1 - x0, cell.h));
+            cleared.push((x0, y, x1, y + cell.h));
             // The gridlines round the text stay.
             paint_grid_lines(p, &mut once(x).filter(|x| *x == x0), &mut once(y), (x0, y, x1, y + cell.h));
         }
+    }
+
+    if page.view.grid_lines {
+        paint_pivot_ground(p, page, view, (origin_x, origin_y), &cleared);
     }
 
     if !slanted.is_empty() {
@@ -1158,6 +1165,34 @@ pub(super) fn paint_grid_lines(
     }
     for y in ys {
         p.fill_on_pixels(x0, y, x1, y, 1.0, 1.0);
+    }
+}
+
+/// No gridline is inside a pivot table, as in the pictures of §18.18.77. Those at its left and
+/// its top stay, but for where one of `texts` runs over them, whose boxes are given by two
+/// corners each. Declared: a pivot table without a style is no other in that (not seen in Excel).
+fn paint_pivot_ground(p: &dyn Painter, page: &SheetPage, view: Rect, (ox, oy): (f64, f64), texts: &[(f64, f64, f64, f64)]) {
+    // What shows of the bands from number `from` to `to`, where the first of all has number
+    // `first`: its two ends, and whether the first of them is at its start.
+    let shown = |rails: &[f64], bands: (usize, usize), first: u32, (from, to): (u32, u32)| {
+        let place = |number: u32| (number.saturating_sub(first) as usize).clamp(bands.0, bands.1);
+        let (start, end) = (place(from), place(to + 1));
+        (start < end).then(|| (rails[start], rails[end], first + start as u32 == from))
+    };
+    let Some(&first_row) = page.row_numbers.first() else { return };
+    let (cols, rows) = (visible_bands(&page.col_rails, view.x0, view.x1), visible_bands(&page.row_rails, view.y0, view.y1));
+    for MergeRegion { min_row, min_col, max_row, max_col } in page.tables.pivot_tables() {
+        let Some((x0, x1, has_left)) = shown(&page.col_rails, cols, page.first_col, (min_col, max_col)) else { continue };
+        let Some((y0, y1, has_top)) = shown(&page.row_rails, rows, first_row, (min_row, max_row)) else { continue };
+        let (x0, y0, x1, y1) = (ox + x0, oy + y0, ox + x1, oy + y1);
+        p.set_fill_style_str(PAGE_BG);
+        fill_box(p, (x0, y0, x1 - x0, y1 - y0));
+        paint_grid_lines(p, &mut once(x0).filter(|_| has_left), &mut empty(), (x0, y0, x1, y1));
+        p.set_fill_style_str(PAGE_BG);
+        for (_, top, _, foot) in texts.iter().filter(|text| has_left && text.0 < x0 && x0 < text.2 && y0 <= text.1 && text.1 < y1) {
+            p.fill_on_pixels(x0, *top, x0, *foot, 1.0, 0.0);
+        }
+        paint_grid_lines(p, &mut empty(), &mut once(y0).filter(|_| has_top), (x0, y0, x1, y1));
     }
 }
 
