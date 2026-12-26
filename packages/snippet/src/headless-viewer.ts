@@ -261,6 +261,7 @@ export async function createHeadlessViewer(
     pageCount: () => dom.pageCount(),
     pageSize: (idx) => viewer.pageSize(idx),
     renderPage: (idx, canvas) => viewer.renderPage(idx, canvas),
+    picturesSettled: () => viewer.picturesSettled(),
     onProgress: (done, total) => emit("printProgress", { done, total }),
   });
   /** Fonts still arriving would print fallback glyphs — wait (bounded). */

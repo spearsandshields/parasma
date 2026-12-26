@@ -3,7 +3,8 @@ import { createPrintPipeline, type PrintPorts } from "./print";
 
 /**
  * Orchestration only (node env, fake ports): ranges, sequential order, the
- * canvas-release memory model, exact progress, supersede/cancel. The DOM
+ * wait for pictures, the canvas-release memory model, exact progress,
+ * supersede/cancel. The DOM
  * ports (toBlob, iframe presentation) are thin platform calls exercised by
  * the real-browser smoke, not unit-tested here.
  */
@@ -14,7 +15,7 @@ function makePorts(pages = 3) {
   const progress: Array<[number, number]> = [];
   let presented: Blob[] | null = null;
   let parked: (() => void) | null = null;
-  let armed = false;
+  let held: (() => void) | null = null;
   const ports: PrintPorts = {
     pageCount: () => pages,
     pageSize: async (idx) => {
@@ -23,11 +24,13 @@ function makePorts(pages = 3) {
     },
     renderPage: async (idx, canvas) => {
       calls.push(`render:${idx}@${canvas.width}x${canvas.height}`);
-      if (armed) {
-        armed = false;
-        await new Promise<void>((r) => (parked = r));
+      if (held) {
+        const tell = held;
+        held = null;
+        await new Promise<void>((r) => ((parked = r), tell()));
       }
     },
+    picturesSettled: async () => 0,
     createCanvas: () => {
       const c = { width: 0, height: 0, getContext: () => null } as unknown as HTMLCanvasElement;
       canvases.push(c as unknown as { width: number; height: number });
@@ -44,7 +47,8 @@ function makePorts(pages = 3) {
     onProgress: (d, t) => progress.push([d, t]),
   };
   return { ports, calls, canvases, progress, presented: () => presented,
-    holdNextRender: () => { armed = true; }, release: () => parked?.() };
+    /** Resolves once the next render has begun, which then stands until `release`. */
+    holdNextRender: () => new Promise<void>((r) => (held = r)), release: () => parked?.() };
 }
 
 describe("print pipeline (orchestration)", () => {
@@ -75,12 +79,43 @@ describe("print pipeline (orchestration)", () => {
     expect(f.progress.at(-1)).toEqual([4, 4]);
   });
 
+  it("a picture that is made only once a page needs it is on the paper", async () => {
+    const f = makePorts(3);
+    // The second page has such a picture. A canvas is cleared when it gets a size.
+    let there = false;
+    let asked = false;
+    const paper: string[] = [];
+    await createPrintPipeline({
+      ...f.ports,
+      createCanvas: () => {
+        let drawn = "";
+        return {
+          set width(_: number) { drawn = ""; },
+          height: 0,
+          getContext: () => null,
+          draw: (what: string) => void (drawn += what),
+          seen: () => drawn,
+        } as unknown as HTMLCanvasElement;
+      },
+      renderPage: async (idx, canvas) => {
+        asked ||= idx === 1;
+        (canvas as unknown as { draw(what: string): void }).draw(idx !== 1 ? "text " : there ? "text picture " : "text box ");
+      },
+      picturesSettled: async () => Number((there = asked)),
+      rasterize: async (canvas) => {
+        paper.push((canvas as unknown as { seen(): string }).seen());
+        return new Blob(["x"]);
+      },
+    }).print();
+    expect(paper).toEqual(["text ", "text picture ", "text "]);
+  });
+
   it("supersede: a second print() aborts the first — no present, no further progress", async () => {
     const f = makePorts(3);
     const pipe = createPrintPipeline(f.ports);
-    f.holdNextRender(); // park run #1 inside page 0's render
+    const held = f.holdNextRender(); // park run #1 inside page 0's render
     const first = pipe.print();
-    await Promise.resolve();
+    await held;
     const second = pipe.print({ to: 1 }); // supersedes
     f.release(); // run #1 resumes, sees itself superseded, bails
     await first;
@@ -92,9 +127,9 @@ describe("print pipeline (orchestration)", () => {
   it("cancel() aborts without presenting; empty document rejects", async () => {
     const f = makePorts(2);
     const pipe = createPrintPipeline(f.ports);
-    f.holdNextRender();
+    const held = f.holdNextRender();
     const run = pipe.print();
-    await Promise.resolve();
+    await held;
     pipe.cancel();
     f.release();
     await run;

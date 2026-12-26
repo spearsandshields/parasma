@@ -1122,6 +1122,11 @@ export class Viewer {
    * would otherwise always return `[]` once decode finishes.
    */
   #imageRefsSnapshot: Array<{ relId: string; mime: string; byteLength: number }> = [];
+  /** The pictures on their way ({@link picturesSettled}): the decoding of those of a load, and
+   *  each raster of a metafile. */
+  #picturesComing = new Set<Promise<void>>();
+  /** How many pictures have come since the viewer was made. */
+  #picturesCome = 0;
   #loadGeneration = 0;
   /**
    * Session-level set of font faces already fully loaded into BOTH the WASM
@@ -2460,7 +2465,7 @@ export class Viewer {
     }
     const wanted = planEmfRaster(entry, reqPxW, reqPxH);
     const plan = wanted && planEmfRaster(entry, reqPxW, reqPxH, this.#emfRoom(key, wanted.pxW * wanted.pxH));
-    if (plan) void this.#rasterizeEmf(key, plan.pxW, plan.pxH);
+    if (plan) this.#picturesComeWith(this.#rasterizeEmf(key, plan.pxW, plan.pxH));
   }
 
   /**
@@ -2568,6 +2573,7 @@ export class Viewer {
     entry.pxW = pxW;
     entry.pxH = pxH;
     entry.complete = completeAtStart;
+    this.#picturesCome++;
     this.#emit("imageReady", key);
 
     // Landing-time completeness recheck (belt) + arrival flag (suspenders): a
@@ -2576,7 +2582,7 @@ export class Viewer {
       entry.pendingReraster || (!completeAtStart && (!this.#localPaint || this.#emfBlitsComplete(rel)));
     entry.pendingReraster = false;
     if (followUp && entry.inFlightPxW === 0) {
-      void this.#rasterizeEmf(key, pxW, pxH);
+      this.#picturesComeWith(this.#rasterizeEmf(key, pxW, pxH));
     }
   }
 
@@ -4021,21 +4027,23 @@ export class Viewer {
     if (this.#engine.capabilities.inProcessDoc) {
       // VERBATIM today — synchronous, reads the LOCAL wasm in the SAME tick (no
       // added microtask), then runs the SAME ingest.
-      this.#ingestAndDecodeImages(this.#wasm.imageRefs() as ImageRef[], gen);
+      this.#picturesComeWith(this.#ingestAndDecodeImages(this.#wasm.imageRefs() as ImageRef[], gen));
     } else {
       // WORKER mode: the doc lives in the worker's wasm, so
       // its local `#wasm.imageRefs()` is EMPTY. Fetch the real bytes over the
       // facade RPC (Transferable ArrayBuffers), then run the SAME ingest. The
       // ingest populates `#imageBitmaps` + emits `imageReady`, and the existing
       // mode-agnostic invalidate→replay swaps each placeholder for the real image.
-      void Promise.resolve(this.#engine.imageRefs())
-        .then((refs: ImageRef[]) => {
-          // STALE guard AFTER the await (load-bearing): a superseded load must
-          // not ingest late-arriving bytes into the new document's caches.
-          if (this.#destroyed || this.#loadGeneration !== gen) return;
-          this.#ingestAndDecodeImages(refs, gen);
-        })
-        .catch((err: unknown) => console.warn("[parasma] worker imageRefs RPC failed:", err));
+      this.#picturesComeWith(
+        Promise.resolve(this.#engine.imageRefs())
+          .then((refs: ImageRef[]) => {
+            // STALE guard AFTER the await (load-bearing): a superseded load must
+            // not ingest late-arriving bytes into the new document's caches.
+            if (this.#destroyed || this.#loadGeneration !== gen) return;
+            return this.#ingestAndDecodeImages(refs, gen);
+          })
+          .catch((err: unknown) => console.warn("[parasma] worker imageRefs RPC failed:", err)),
+      );
     }
   }
 
@@ -4044,9 +4052,9 @@ export class Viewer {
    * the originals in `#imageBytes`), then repaint via `imageReady`. The EXTRACTED
    * body shared by BOTH the in-process and worker arms of
    * {@link #decodeImagesInBackground} — identical decode/cache/repaint regardless
-   * of where the bytes came from.
+   * of where the bytes came from. Resolves when each is decoded or has failed.
    */
-  #ingestAndDecodeImages(refs: ImageRef[], gen: number): void {
+  #ingestAndDecodeImages(refs: ImageRef[], gen: number): Promise<void> {
     // Capture a diagnostic snapshot NOW, before any decode settles and triggers
     // `clearImageBytes()` (which empties the WASM-side `self.images`). Without
     // this snapshot, `imageRefDiagnostics()` could only ever report a non-empty
@@ -4066,7 +4074,7 @@ export class Viewer {
         byteLength: r.bytes?.byteLength ?? 0,
       };
     });
-    if (!refs || refs.length === 0) return;
+    if (!refs || refs.length === 0) return Promise.resolve();
 
     // `gen` is the owning load's generation (claimed at load() entry) — reading
     // `#loadGeneration` here would mis-tag a superseded load's decodes with the
@@ -4081,7 +4089,7 @@ export class Viewer {
       if (same) same.push(ref);
       else named.set(ref.bytes, [ref]);
     }
-    void decodePictures(
+    return decodePictures(
       Array.from(named.values(), ([first]) => first!),
       (picture, bitmap) => {
         if (stale()) {
@@ -4102,6 +4110,27 @@ export class Viewer {
     });
   }
 
+  /** Counts `work` among what {@link picturesSettled} waits for, until it is done. */
+  #picturesComeWith(work: Promise<void>): void {
+    const coming: Promise<void> = work.finally(() => void this.#picturesComing.delete(coming));
+    this.#picturesComing.add(coming);
+  }
+
+  /**
+   * Waits for the pictures that are on their way, and says how many have come so far, in all
+   * documents of this viewer. A load decodes those of the document after it has resolved, and a
+   * metafile (EMF, WMF) is drawn once a paint has found it missing or too small. Each gives an
+   * `imageReady` when it is there, for a screen that paints again and again. This is for what
+   * is painted once, such as a page for the printer: call it, paint, call it again, and paint
+   * anew if the number is another one. A picture that cannot be read does not count, and is
+   * not waited for any longer than it takes to find that out. `@public`
+   */
+  async picturesSettled(): Promise<number> {
+    this.#assertAlive();
+    while (this.#picturesComing.size > 0) await Promise.allSettled(this.#picturesComing);
+    return this.#picturesCome;
+  }
+
   /** Keep the decoded `bitmap` of the image `relId`, and repaint. */
   #ingestBitmap(relId: string, bitmap: ImageBitmap): void {
     // Retain the bitmap UNCONDITIONALLY (replay + clipboard read it); feed
@@ -4109,6 +4138,7 @@ export class Viewer {
     // local wasm to paint into).
     this.#imageBitmaps.set(relId, bitmap);
     if (this.#localPaint) this.#localPaint.setImageBitmap(relId, bitmap);
+    this.#picturesCome++;
     this.#emit("imageReady", relId);
     // EMF raster cache — a DIB blit ("emf:{rel}:{n}"; the pic keys are
     // "emf-pic:" and never match this colon-disciplined prefix) arriving
@@ -4124,7 +4154,7 @@ export class Viewer {
       if (entry) {
         if (entry.inFlightPxW > 0) entry.pendingReraster = true;
         else if (!entry.complete && entry.pxW > 0) {
-          void this.#rasterizeEmf(`emf-pic:${rel}`, entry.pxW, entry.pxH);
+          this.#picturesComeWith(this.#rasterizeEmf(`emf-pic:${rel}`, entry.pxW, entry.pxH));
         }
       }
     }

@@ -58,6 +58,9 @@ are held stable regardless.
   A flavor for the clipboard has it as `shown()`. The `index` of an `ObjectRef` says which one
   it is where a page shows the same picture several times; it was always 0. A stand-in for the
   viewer that a test gives to `clipboardPlugin` needs `pictureAsShown()` now.
+- `picturesSettled()` of `@parasma/core` waits for the pictures that are being decoded or drawn,
+  and says how many have come so far. An app that paints a page only once, to print or to save
+  it, asks before and after, and paints the page again if the number is another one.
 
 ### Fixed
 
@@ -604,6 +607,9 @@ are held stable regardless.
   nothing. The viewer said "Copy failed". A picture that the document gives other colours, such
   as grey or two tones, is copied in them, cut and turned as it is shown. It was copied as its
   file has it.
+- Print waits for the pictures of each page. An EMF or WMF picture on a page that was not on
+  the screen before came out as a grey box, and so could any picture right after a document
+  was opened.
 - The viewer is at rest while nobody uses it. The picture for loading went on moving, unseen,
   behind every open document, and the browser computed it anew in every frame.
 - Presentations: links on shapes, pictures and words work, those to a web or mail address

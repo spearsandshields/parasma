@@ -39,6 +39,8 @@ export interface PrintPorts {
   pageCount(): number;
   pageSize(idx: number): Promise<{ widthPx: number; heightPx: number }>;
   renderPage(idx: number, canvas: HTMLCanvasElement): Promise<void>;
+  /** Waits for the pictures that are on their way, and says how many have come so far. */
+  picturesSettled(): Promise<number>;
   createCanvas(): HTMLCanvasElement;
   rasterize(canvas: HTMLCanvasElement, type: string, quality?: number): Promise<Blob>;
   present(pages: Blob[], firstSize: { widthPx: number; heightPx: number }): Promise<void>;
@@ -72,17 +74,25 @@ export function createPrintPipeline(ports: PrintPorts): PrintPipeline {
       const size = await ports.pageSize(idx);
       firstSize ??= size;
       const canvas = ports.createCanvas();
-      canvas.width = Math.max(1, Math.round(size.widthPx * scale));
-      canvas.height = Math.max(1, Math.round(size.heightPx * scale));
-      const ctx = canvas.getContext("2d", { alpha: false });
-      if (ctx) {
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        // renderPage draws in layout px; pre-scale so the full page fills the
-        // print-resolution backing (the base-layer adapter's exact pattern).
-        ctx.scale(canvas.width / size.widthPx, canvas.height / size.heightPx);
-      }
-      await ports.renderPage(idx, canvas);
+      const paint = async (): Promise<void> => {
+        // This also clears what a paint before it has drawn and set.
+        canvas.width = Math.max(1, Math.round(size.widthPx * scale));
+        canvas.height = Math.max(1, Math.round(size.heightPx * scale));
+        const ctx = canvas.getContext("2d", { alpha: false });
+        if (ctx) {
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          // renderPage draws in layout px; pre-scale so the full page fills the
+          // print-resolution backing (the base-layer adapter's exact pattern).
+          ctx.scale(canvas.width / size.widthPx, canvas.height / size.heightPx);
+        }
+        await ports.renderPage(idx, canvas);
+      };
+      const come = await ports.picturesSettled();
+      await paint();
+      // Only a paint finds the metafiles of a page that was never on the screen, and it has
+      // grey boxes in their place. Paper has no second look.
+      if (seq === mySeq && (await ports.picturesSettled()) !== come) await paint();
       if (seq !== mySeq) return; // superseded/cancelled: no present, no spool
       pages.push(await ports.rasterize(canvas, type, quality));
       // Release the raster NOW — this line is the memory model.

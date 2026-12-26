@@ -483,6 +483,53 @@ describe("worker-mode grid paint (record + replay, NOT unsupported)", () => {
     }
   });
 
+  it.each(["the page", "a worker"])("says when the pictures of a page are there, in %s", async (where) => {
+    const later = <T>(what: T) => new Promise<T>((done) => setTimeout(() => done(what), 5));
+    vi.stubGlobal("createImageBitmap", () => later({ width: 4, height: 3, close() {} }));
+    vi.stubGlobal("OffscreenCanvas", class {
+      constructor(public width: number, public height: number) {}
+      getContext = () => ({});
+      transferToImageBitmap = () => ({ width: this.width, height: this.height, close() {} });
+    });
+    const document = new Uint8Array([1, 2, 3]);
+    let canDraw = true;
+    const there = new Set<string>();
+    const wasm = Object.assign(new FakeWasm(), {
+      renderPage: () => undefined,
+      renderPageDisplayList: () => ({ opcodes: new Float64Array([34, 0, 0, 0, 80, 100]), strings: ["emf-pic:drawing"] }),
+      takeEmfPaintRequests: () => [{ key: "emf-pic:drawing", dw: 80, dh: 100 }],
+      renderEmfToCanvas: () => canDraw,
+      rasterizeEmf: (_key: string, width: number, height: number) => (canDraw ? { width, height, close() {} } : null),
+    });
+    // A bitmap comes from a worker as it is, not as a copy.
+    const worker = new MockTransport(wasm);
+    const request = worker.request.bind(worker);
+    worker.request = (method, args) => (method === "rasterizeEmf" ? later(wasm.rasterizeEmf(...(args as [string, number, number]))) : request(method, args));
+    const viewer = where === "the page" ? inProcViewer(wasm) : workerViewer(worker, new FakeWasm());
+    viewer.on("imageReady", (key) => void there.add(key));
+    try {
+      await viewer.load(document);
+      expect([...there]).toEqual([]);
+      // Its photo is decoded after the load, and the drawing made after the paint.
+      expect(await viewer.picturesSettled()).toBe(1);
+      expect([...there]).toEqual(["rId1"]);
+      await viewer.renderPage(0, fakeCanvas());
+      expect(await viewer.picturesSettled()).toBe(2);
+      expect([...there]).toEqual(["rId1", "emf-pic:drawing"]);
+      // Now the page has all.
+      await viewer.renderPage(0, fakeCanvas());
+      expect(await viewer.picturesSettled()).toBe(2);
+      // One that cannot be drawn does not hold anybody up.
+      canDraw = false;
+      await viewer.load(document);
+      expect(await viewer.picturesSettled()).toBe(3);
+      await viewer.renderPage(0, fakeCanvas());
+      expect(await viewer.picturesSettled()).toBe(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("recordGridViewport round-trips both arms; a non-SML wasm returns an empty list", async () => {
     // InProcess arm forwards to the wasm export.
     const w = new FakeWasm();
