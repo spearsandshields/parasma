@@ -116,8 +116,8 @@ impl PmlSelection {
 // ─── Text-box geometry for a target ─────────────────────────────────────────
 
 /// The paragraphs of `target`, where they are laid, and where they land then: the text of
-/// a shape turns, that of a cell does not. `None` if there is no such target or it has no
-/// text.
+/// a shape turns, and that of a cell can stand on its end. `None` if there is no such target
+/// or it has no text.
 fn target_text(page: &SlidePage, target: PmlTarget) -> Option<(&[BodyParagraph], &Room, Mat)> {
     let (paragraphs, room, turn) = match target {
         PmlTarget::Shape(at) => match page.objects.get(at)? {
@@ -125,7 +125,7 @@ fn target_text(page: &SlidePage, target: PmlTarget) -> Option<(&[BodyParagraph],
             _ => return None,
         },
         PmlTarget::TableCell { table, cell } => match page.objects.get(table)? {
-            SlideObject::Table(table) => table.cells.get(cell).map(|cell| (&cell.paragraphs, &cell.room, Mat::IDENTITY))?,
+            SlideObject::Table(table) => table.cells.get(cell).map(|cell| (&cell.paragraphs, &cell.room, cell.turn))?,
             _ => return None,
         },
     };
@@ -206,7 +206,7 @@ fn on_top(page: &SlidePage, x: f64, y: f64) -> Option<OnTop<'_>> {
                 let Some(cell) = table.cell_at(x, y) else { continue };
                 let on_it = &table.cells[cell];
                 let has_text = !on_it.paragraphs.is_empty();
-                (has_text.then_some(PmlTarget::TableCell { table: at, cell }), true, has_text && in_box(on_it.covers, x, y), on_it.fill_hex.is_some())
+                (has_text.then_some(PmlTarget::TableCell { table: at, cell }), true, has_text && on_it.turn.contains(on_it.covers, x, y), on_it.fill.is_some() || table.behind.fill.is_some())
             }
             _ => continue,
         };

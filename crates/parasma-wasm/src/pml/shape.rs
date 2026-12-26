@@ -35,7 +35,8 @@ use crate::engine::units::{emu_to_px, EMU_PER_PX};
 
 use super::deck::Slide;
 use super::inherit::{of_cell, rules, Under, EM_LINE};
-use super::table::{build_slide_table, SlideTable, TableStyles};
+use super::table::{build_slide_table, SlideTable};
+use super::table_styles::TableStyles;
 use super::tree::{Item, Pic, Sp, What};
 
 /// One slide laid out as a print page.
@@ -59,7 +60,7 @@ pub(crate) enum SlideObject {
     Shape(Box<SlideShape>),
     Picture(Box<SlidePicture>),
     Line(Box<SlideConnector>),
-    Table(SlideTable),
+    Table(Box<SlideTable>),
     Chart(Box<SlideChart>),
 }
 
@@ -319,7 +320,7 @@ pub(super) fn build_object(item: &Item, slide: &Slide, size: (i64, i64), table_s
         What::Table(table, at) => {
             let ((x, y, _, _), _) = group.place(*at, Transform::default());
             let corner = [x, y].map(|px| (px * EMU_PER_PX).round() as i64);
-            SlideObject::Table(build_slide_table(table, corner.into(), table_styles, slide, font_cache))
+            SlideObject::Table(Box::new(build_slide_table(table, corner.into(), table_styles, slide, font_cache)))
         }
         What::Chart(key, at, turn) => {
             let frame = px_box(group.apply_box(at.off_x, at.off_y, at.ext_cx, at.ext_cy));
@@ -344,7 +345,7 @@ pub(super) fn faces(items: &[Item], slide: &Slide, add: &mut dyn FnMut(String)) 
             }
             What::Table(table, _) => {
                 for text in table.tr.iter().flat_map(|row| &row.tc).filter_map(|cell| cell.tx_body.as_deref()) {
-                    faces_of(&text.p, &rules(None, slide), &of_cell(text, slide), &slide.theme, &mut *add);
+                    faces_of(&text.p, &rules(None, slide), &of_cell(text, std::iter::empty(), slide), &slide.theme, &mut *add);
                 }
             }
             _ => {}
@@ -484,13 +485,4 @@ fn build_slide_connector(c: &Sp, group: GroupTransform, slide: &Slide) -> Option
         tail_arrow,
         shadow: shape_shadow(spr, c.style.as_ref(), format, &scheme, Transform { rot, ..Transform::default() }),
     })
-}
-
-/// The CSS colour a line's fill draws it in, through the slide theme (see
-/// [`crate::engine::shape::line_fill_css`]).
-pub(crate) fn line_fill_hex(
-    fill: Option<&ooxml_dml::types::EGLineFillProperties>,
-    theme: &BodyTheme,
-) -> Option<String> {
-    crate::engine::shape::line_fill_css(fill, &|v| resolve_scheme_color(v, theme))
 }

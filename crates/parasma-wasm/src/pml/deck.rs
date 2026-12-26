@@ -9,7 +9,7 @@ use ooxml_dml::types::{CTStyleMatrix, CTTextListStyle};
 use ooxml_pml::types::CTSlideMasterTextStyles;
 use ooxml_xml::RawXmlElement;
 
-use super::table::{parse_table_styles, TableStyles};
+use super::table_styles::TableStyles;
 use super::tree::{each_element, Bg, Files, Item, Part, Reader, Sp};
 use super::{DEFAULT_SLD_CX_EMU, DEFAULT_SLD_CY_EMU, REL_SLIDE};
 use crate::engine::fonts::{format_scheme, theme_colors};
@@ -125,7 +125,7 @@ impl Deck {
             files.slides.entry(part.clone()).or_insert(place);
         }
         let table_styles = files.pkg.related(&path, REL_TABLE_STYLES).into_iter().next().unwrap_or_else(|| "ppt/tableStyles.xml".to_string());
-        let table_styles = files.pkg.read_part_string(&table_styles).map(|xml| parse_table_styles(&xml)).unwrap_or_default();
+        let table_styles = files.pkg.read_part_string(&table_styles).map(|xml| TableStyles::read(&xml)).unwrap_or_default();
 
         let mut unread = Vec::new();
         let slides = slides.iter().enumerate().map(|(place, path)| {

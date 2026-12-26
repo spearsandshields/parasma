@@ -1,325 +1,47 @@
-//! Slide table layout (DrawingML `a:tbl` inside a `p:graphicFrame`).
-//! Web-sys-free so the geometry is natively unit-testable: the renderer
-//! ([`super::PmlRenderer`]) captures each table's DML [`CTTable`] paired with its
-//! containing graphicFrame `a:xfrm` box at load, and [`build_slide_table`] turns
-//! that into a fixed-position [`SlideTable`] draw list; `mod.rs::render_page_clipped`
-//! paints it through `engine::paint`.
+//! A table on a slide (`a:tbl`, §21.1.3.13, in a `p:graphicFrame`, §19.3.1.21): where its cells
+//! and their texts stand, and the lines between them. What its style says of a cell is in
+//! [`super::table_styles`].
 //!
-//! Spec grounding (ECMA-376 Part 1, DrawingML):
-//!  - §21.1.3.13  `a:tbl` — the table (grid + rows + cells).
-//!  - §21.1.3.14  `a:tblGrid` / §21.1.3.2 `a:gridCol@w` — column widths (EMU).
-//!  - §21.1.3.18  `a:tr@h` — row height (EMU); §21.1.3.16 `a:tc` — a cell.
-//!  - §21.1.3.17  `a:tcPr` — cell properties: `lnL/R/T/B` borders
-//!    (§20.1.2.2.24 LineProperties), `solidFill`, `marL/R/T/B`,
-//!    `anchor`. §20.1.2.2.43 `a:txBody` — the cell text (the SAME
-//!    DML TextBody as a shape, so the slide text painter is reused).
-//!  - §19.3.1.16  `p:graphicFrame/p:xfrm` — the table's position/size on the
-//!    slide (the frame box; tables are absolutely positioned — no
-//!    flow, no pagination).
+//! The frame says where its upper left corner is. Its columns are as wide as `a:gridCol` says
+//! (§21.1.3.2), and its rows at least as high as `a:tr@h` does (§21.1.3.18): a row grows until the
+//! text of its cells has room, and those below it move down, as in PowerPoint.
 //!
-//! Floor (honest, recognizable):
-//!  - Column x-rails = `gridCol@w` prefix sums; row y-rails = `tr@h` prefix sums;
-//!    origin = the graphicFrame `xfrm` off. Per-cell solid fill + 4-edge borders
-//!    (dash captured AND painted — §20.1.10.48, via the shared
-//!    `stroke_dashed` painter) + cell text via the shared
-//!    `engine::text_body`, inset by `tcPr` margins.
-//!  - MERGES: `gridSpan` widens the spanning cell across its columns and
-//!    `rowSpan` grows it down its rows (§21.1.3.16); the `hMerge`/`vMerge`
-//!    continuation cells are skipped so the grown box fills their gap. A table
-//!    missing the strict-required `gridCol@w` / `tr@h` is dropped whole at
-//!    parse time ([`super::tree`]) — the
-//!    strict-attribute tolerance: dropped, not repaired.
-//!
-//! TABLE STYLES (§21.1.3): `<a:tblPr>` carries the part flags
-//! (`firstRow`/`firstCol`/`lastRow`/`lastCol`/`bandRow`/`bandCol`) + a
-//! `<a:tableStyleId>` GUID into `ppt/tableStyles.xml` (the OPC part, parsed
-//! once per deck — [`parse_table_styles`]). A
-//! matched `<a:tblStyle>` is a set of PARTS (`wholeTbl`, `band1H`/`band2H` row
-//! bands, `band1V`/`band2V` col bands, `firstRow`/`lastRow`/`firstCol`/`lastCol`,
-//! `nw/ne/sw/seCell` corners). Per cell we pick the parts that apply by
-//! row/col position + the tblPr flags + banding parity, then LAYER them in the
-//! §21.1.3 precedence ([`resolve_cell_style`]) so the resolved fill / text colour
-//! / bold / borders become the cell's DEFAULTS. An explicit `tcPr` solidFill /
-//! `ln` / run colour STILL wins (a cell with its own fill keeps that fill;
-//! explicit run text keeps its own colour) — the override precedence. A built-in
-//! GUID not present in the part leaves the table unstyled (the built-in style
-//! table is out of scope). Banding / first-row / etc. apply only when their
-//! tblPr flag is set. Scheme colours resolve through the shared [`BodyTheme`]
-//! schemeClr machinery (tint/lumMod/shade transforms included).
+//! Declared: a table without `gridCol@w` or `tr@h`, which the schema asks for, is not read. A
+//! text whose letters run past the side of its cell is not cut off there (`tcPr@horzOverflow`).
 
-#![cfg_attr(not(test), allow(dead_code))]
+use std::ops::Range;
+use std::rc::Rc;
 
+use ooxml_dml::types::{CTTable, CTTableCell, CTTableCellProperties, CTTextBodyProperties, LineProperties, STTextVerticalType};
+
+use crate::engine::border::EdgeSide;
 use crate::engine::fonts::FontCache;
-use crate::engine::shape::{line_dash, line_width_px, ShapeOutline};
 use crate::engine::geom::Insets;
-use crate::engine::text_body::{color_choice_css, read_paragraphs, solid_fill_hex, text_anchor, BodyParagraph, BodyRules, BodyTheme, CellTextDefaults, WrapMode};
+use crate::engine::shape::{explicit_fill, themed_line, SchemeColor, ShapeFill, ShapeOutline, ShapePaint};
+use crate::engine::text_body::{read_blank_too, resolve_scheme_color, text_anchor, text_quarter, BodyParagraph, Quarter, VAnchor, WrapMode};
 use crate::engine::text_lines::{lay, Room};
-use crate::engine::transform::Xywh;
-use crate::engine::typed_xml::{read_element, xml_reader};
-use crate::engine::units::emu_to_px;
-
-use ooxml_dml::types::{CTTable, CTTableStyleList};
+use crate::engine::transform::{Mat, Transform, Xywh};
+use crate::engine::units::{emu_to_px, EMU_PER_PX};
 
 use super::deck::Slide;
 use super::inherit::{of_cell, rules, EM_LINE};
-use super::shape::line_fill_hex;
+use super::table_styles::{CellStyle, Look, Says, Side, TableStyles, PARTS};
 
-/// Default cell text inset (EMU) when `tcPr` omits a `marL/R/T/B` (§21.1.3.17 —
-/// PowerPoint's defaults are 0.1in L/R = 91440 EMU, 0.05in T/B = 45720 EMU).
+/// The margins of a cell that names none, EMU: 0.1 inch at its sides, 0.05 inch above and below
+/// (`tcPr@marL/@marR/@marT/@marB`, §21.1.3.17).
 const DEFAULT_MAR_LR_EMU: i64 = 91_440;
 const DEFAULT_MAR_TB_EMU: i64 = 45_720;
 
-/// The deck's parsed table-style table (`ppt/tableStyles.xml`, §21.1.3.11),
-/// self-parsed once per presentation in `PmlRenderer::from_pptx` and threaded
-/// into [`build_slide_table`]. Empty when the part is absent / unparsable — every
-/// table then renders unstyled (the plain hairline grid). Wrapped so a table
-/// whose `tableStyleId` matches no `tblStyle` here (a built-in GUID not written
-/// into the part) also falls back to unstyled.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct TableStyles {
-    /// styleId GUID (verbatim, incl. braces) → the parsed `<a:tblStyle>`.
-    by_id: std::collections::HashMap<String, ooxml_dml::types::CTTableStyle>,
-}
-
-impl TableStyles {
-    /// Look up the `<a:tblStyle>` for a `<a:tableStyleId>` GUID (verbatim match,
-    /// braces included — both are written the same by PowerPoint). `None` when the
-    /// GUID is absent (a built-in style not in the part) → the caller renders the
-    /// table unstyled.
-    fn get(&self, id: &str) -> Option<&ooxml_dml::types::CTTableStyle> {
-        self.by_id.get(id)
-    }
-}
-
-/// Parse `ppt/tableStyles.xml` into a [`TableStyles`] lookup. Parses the whole `<a:tblStyleLst>` via the fork's
-/// `CTTableStyleList::from_xml`, then keys each `<a:tblStyle>` by its `styleId`.
-/// A parse miss / absent part yields an empty table (every table unstyled). The
-/// `xmlns:a` namespace prefix is irrelevant — the fork parser keys on
-/// `local_name()`.
-pub(crate) fn parse_table_styles(xml: &str) -> TableStyles {
-    let mut reader = xml_reader(xml.as_bytes());
-    reader.config_mut().check_end_names = false;
-    let list: Option<CTTableStyleList> = read_element(reader, b"tblStyleLst");
-    let by_id = list.into_iter().flat_map(|l| l.tbl_style).map(|s| (s.style_id.clone(), s)).collect();
-    TableStyles { by_id }
-}
-
-/// The `<a:tblPr>` part-application flags (§21.1.3.15) — which conditional table-
-/// style parts the deck enabled. Banding/first-row/etc. parts apply ONLY when
-/// their flag is set (an unset flag suppresses that part even if the style
-/// defines it). Read off `CTTableProperties`; all default `false` (no `tblPr` →
-/// every flag off → only `wholeTbl` applies).
-#[derive(Debug, Clone, Copy, Default)]
-struct TblPrFlags {
-    first_row: bool,
-    first_col: bool,
-    last_row: bool,
-    last_col: bool,
-    band_row: bool,
-    band_col: bool,
-}
-
-impl TblPrFlags {
-    fn from_tbl_pr(pr: Option<&ooxml_dml::types::CTTableProperties>) -> Self {
-        match pr {
-            None => Self::default(),
-            Some(p) => Self {
-                first_row: p.first_row.unwrap_or(false),
-                first_col: p.first_col.unwrap_or(false),
-                last_row: p.last_row.unwrap_or(false),
-                last_col: p.last_col.unwrap_or(false),
-                band_row: p.band_row.unwrap_or(false),
-                band_col: p.band_col.unwrap_or(false),
-            },
-        }
-    }
-}
-
-/// A cell's resolved table-style defaults: the fill, text colour + bold, and the
-/// four edge borders the layered style parts produced. These become the cell's
-/// DEFAULTS — an explicit `tcPr` fill / `ln` / run colour overrides them.
-#[derive(Debug, Clone, Default)]
-struct ResolvedCellStyle {
-    fill: Option<String>,
-    text: CellTextDefaults,
-    border_l: Option<ShapeOutline>,
-    border_r: Option<ShapeOutline>,
-    border_t: Option<ShapeOutline>,
-    border_b: Option<ShapeOutline>,
-}
-
-/// Layer the table-style parts that apply to cell `(r, c)` (0-based) of an
-/// `nrows × ncols` grid, in the DrawingML §21.1.3 precedence (LATER wins):
-///   `wholeTbl` → `band1H`/`band2H` → `band1V`/`band2V` → `lastCol` → `firstCol`
-///            → `lastRow` → `firstRow` → `se/sw/ne/nwCell` (corners — strongest).
-/// The first/last EDGE parts sit ABOVE the bands (matching PowerPoint), so a
-/// banded body cell that is ALSO the first column/row takes the SOLID edge fill
-/// (PowerPoint paints such a first column solid over the body band).
-/// A part contributes only when its tblPr flag is set ([`TblPrFlags`]); banding
-/// excludes the first/last row (H) and first/last col (V) and alternates by
-/// parity (band1 = the FIRST banded slot). Each part's `tcStyle` fill /
-/// `tcTxStyle` colour+bold / `tcBdr` borders overlay the accumulator (a `None`
-/// in a later part leaves the earlier value — overlay, not replace).
-fn resolve_cell_style(
-    style: &ooxml_dml::types::CTTableStyle,
-    flags: &TblPrFlags,
-    r: usize,
-    c: usize,
-    nrows: usize,
-    ncols: usize,
-    theme: &BodyTheme,
-) -> ResolvedCellStyle {
-    let mut acc = ResolvedCellStyle::default();
-
-    let is_first_row = flags.first_row && r == 0;
-    let is_last_row = flags.last_row && r + 1 == nrows;
-    let is_first_col = flags.first_col && c == 0;
-    let is_last_col = flags.last_col && c + 1 == ncols;
-
-    // Body region for banding = rows/cols NOT consumed by first/last. band1 is the
-    // FIRST banded slot in that region (parity on the in-body index).
-    let row_band = if flags.band_row && !is_first_row && !is_last_row {
-        let first_excl = if flags.first_row { 1 } else { 0 };
-        Some((r - first_excl).is_multiple_of(2)) // true → band1H, false → band2H
-    } else {
-        None
-    };
-    let col_band = if flags.band_col && !is_first_col && !is_last_col {
-        let first_excl = if flags.first_col { 1 } else { 0 };
-        Some((c - first_excl).is_multiple_of(2)) // true → band1V, false → band2V
-    } else {
-        None
-    };
-
-    // Precedence order (weakest → strongest); `overlay_part` no-ops on `None`.
-    // The DrawingML schema / PowerPoint order: wholeTbl → row bands → col bands →
-    // lastCol → firstCol → lastRow → firstRow → corners. The row/col EDGE parts
-    // (first/last) sit ABOVE the bands, so a banded body cell that is ALSO the
-    // first column takes the SOLID firstCol fill (PowerPoint paints such a first
-    // column solid over the body band — bands lose to firstCol/firstRow).
-    overlay_part(&mut acc, style.whole_tbl.as_deref(), theme);
-    if let Some(b1) = row_band {
-        let part = if b1 { &style.band1_h } else { &style.band2_h };
-        overlay_part(&mut acc, part.as_deref(), theme);
-    }
-    if let Some(b1) = col_band {
-        let part = if b1 { &style.band1_v } else { &style.band2_v };
-        overlay_part(&mut acc, part.as_deref(), theme);
-    }
-    if is_last_col {
-        overlay_part(&mut acc, style.last_col.as_deref(), theme);
-    }
-    if is_first_col {
-        overlay_part(&mut acc, style.first_col.as_deref(), theme);
-    }
-    if is_last_row {
-        overlay_part(&mut acc, style.last_row.as_deref(), theme);
-    }
-    if is_first_row {
-        overlay_part(&mut acc, style.first_row.as_deref(), theme);
-    }
-    // Corners (strongest): the four grid corners when BOTH their row+col flags hit.
-    if is_first_row && is_first_col {
-        overlay_part(&mut acc, style.nw_cell.as_deref(), theme);
-    }
-    if is_first_row && is_last_col {
-        overlay_part(&mut acc, style.ne_cell.as_deref(), theme);
-    }
-    if is_last_row && is_first_col {
-        overlay_part(&mut acc, style.sw_cell.as_deref(), theme);
-    }
-    if is_last_row && is_last_col {
-        overlay_part(&mut acc, style.se_cell.as_deref(), theme);
-    }
-
-    acc
-}
-
-/// Overlay one `<a:tblStylePr>`-style PART (`wholeTbl`/`band1H`/…) onto the
-/// accumulator: its `tcStyle/fill/solidFill`, `tcTxStyle` colour+bold, and the
-/// four `tcBdr` edge lines each replace the accumulator's value WHEN PRESENT (a
-/// missing sub-element leaves the earlier value — overlay, not reset).
-fn overlay_part(
-    acc: &mut ResolvedCellStyle,
-    part: Option<&ooxml_dml::types::CTTablePartStyle>,
-    theme: &BodyTheme,
-) {
-    let Some(part) = part else {
-        return;
-    };
-
-    // Fill: tcStyle/fill is an EGThemeableFillStyle::Fill(CTFillProperties) — its
-    // inner `fill_properties` is the SAME EGFillProperties the shared
-    // `solid_fill_hex` consumes (solidFill → schemeClr/srgbClr → #rrggbb).
-    if let Some(tc_style) = part.tc_style.as_deref() {
-        if let Some(fill) = part_fill_hex(tc_style.themeable_fill_style.as_deref(), theme) {
-            acc.fill = Some(fill);
-        }
-        // Borders: each tcBdr edge is a CTThemeableLineStyle with an `ln` whose
-        // line fill → ShapeOutline (the same width/colour logic as a cell
-        // edge). A part edge present → it replaces that edge's accumulator value.
-        if let Some(bdr) = tc_style.tc_bdr.as_deref() {
-            if let Some(o) = themeable_line_outline(bdr.left.as_deref(), theme) {
-                acc.border_l = Some(o);
-            }
-            if let Some(o) = themeable_line_outline(bdr.right.as_deref(), theme) {
-                acc.border_r = Some(o);
-            }
-            if let Some(o) = themeable_line_outline(bdr.top.as_deref(), theme) {
-                acc.border_t = Some(o);
-            }
-            if let Some(o) = themeable_line_outline(bdr.bottom.as_deref(), theme) {
-                acc.border_b = Some(o);
-            }
-        }
-    }
-
-    // Text colour + bold: tcTxStyle/color_choice → #rrggbb; @b="on" → bold.
-    if let Some(tx) = part.tc_tx_style.as_deref() {
-        if let Some(hex) = color_choice_css(tx.color_choice.as_deref(), theme) {
-            acc.text.color = Some(hex);
-        }
-        use ooxml_dml::types::STOnOffStyleType;
-        match tx.b {
-            Some(STOnOffStyleType::On) => acc.text.bold = true,
-            Some(STOnOffStyleType::Off) => acc.text.bold = false,
-            _ => {} // Def / absent → leave the accumulator's bold
-        }
-    }
-}
-
-/// Resolve a table-style part's `tcStyle/fill` to `#rrggbb`. The part fill is an
-/// `EGThemeableFillStyle::Fill(CTFillProperties)`; its inner `fill_properties` is
-/// the standard `EGFillProperties` (solidFill → scheme/srgb), so the shared
-/// [`solid_fill_hex`] does the resolve (incl. tint/lumMod/shade transforms). A
-/// `fillRef` (style-matrix indirection) is out of scope → `None`.
-fn part_fill_hex(
-    fill: Option<&ooxml_dml::types::EGThemeableFillStyle>,
-    theme: &BodyTheme,
-) -> Option<String> {
-    use ooxml_dml::types::EGThemeableFillStyle;
-    match fill? {
-        EGThemeableFillStyle::Fill(cf) => solid_fill_hex(cf.fill_properties.as_deref(), theme),
-        EGThemeableFillStyle::FillRef(_) => None,
-    }
-}
-
-/// Convert a `CTThemeableLineStyle` (a tcBdr edge) with an `ln` into a
-/// [`ShapeOutline`] — its `ln` is a standard `LineProperties`, reused through the
-/// existing [`line_to_outline`]. An `lnRef` (style-matrix) or a no-fill line →
-/// `None` (no border on that edge).
-fn themeable_line_outline(
-    edge: Option<&ooxml_dml::types::CTThemeableLineStyle>,
-    theme: &BodyTheme,
-) -> Option<ShapeOutline> {
-    line_to_outline(edge?.line.as_deref(), theme)
-}
-
-/// One table laid out as a fixed grid of cell boxes (the draw list). Painted as
-/// one ordered item among the slide's shapes (after the placeholder shapes).
+/// A table in its place on the slide.
 #[derive(Debug, Clone)]
 pub(crate) struct SlideTable {
+    /// The box that its cells take, px.
+    pub frame: Xywh,
+    /// What is drawn there under them.
+    pub behind: ShapePaint,
     pub cells: Vec<TableCell>,
+    /// The lines between and round the cells, and across them, which lie over all their fills.
+    pub lines: Vec<TableLine>,
 }
 
 impl SlideTable {
@@ -329,361 +51,328 @@ impl SlideTable {
     }
 }
 
-/// One laid-out table cell: its pixel box, optional solid fill, four optional
-/// solid borders, and the inset text paragraphs. Cells that are merge
-/// continuations (`hMerge`/`vMerge`) are skipped at build time (the spanning
-/// cell's grown box covers them) so they contribute no box.
+/// A cell, or several that are merged into one: its box, its fill and its text.
 #[derive(Debug, Clone)]
 pub(crate) struct TableCell {
     pub x: f64,
     pub y: f64,
     pub w: f64,
     pub h: f64,
-    pub fill_hex: Option<String>,
-    pub border_l: Option<ShapeOutline>,
-    pub border_r: Option<ShapeOutline>,
-    pub border_t: Option<ShapeOutline>,
-    pub border_b: Option<ShapeOutline>,
-    /// Where its text is laid, and what the lines of that cover.
+    pub fill: Option<ShapeFill>,
+    /// Where its text is laid, upright, and what the lines of that cover.
     pub room: Room,
     pub covers: Xywh,
+    /// Where its text lands: on its end where the cell says so.
+    pub turn: Mat,
     pub paragraphs: Vec<BodyParagraph>,
 }
 
-/// Build the [`SlideTable`] draw list from the table `t` in a frame whose corner is `at`, EMU.
+impl TableCell {
+    pub(crate) fn frame(&self) -> Xywh {
+        (self.x, self.y, self.w, self.h)
+    }
+}
+
+/// A straight line of a table, px.
+#[derive(Debug, Clone)]
+pub(crate) struct TableLine {
+    pub from: (f64, f64),
+    pub to: (f64, f64),
+    /// The side of a cell that it is on, for one of parallel strokes.
+    pub side: EdgeSide,
+    pub line: Rc<ShapeOutline>,
+}
+
+impl TableLine {
+    /// The box that it is drawn in. Parallel strokes take at least five pixels.
+    pub(super) fn bounds(&self) -> Xywh {
+        let ((x0, y0), (x1, y1)) = (self.from, self.to);
+        let reach = self.line.width_px.max(5.0);
+        (x0.min(x1) - reach, y0.min(y1) - reach, (x1 - x0).abs() + 2.0 * reach, (y1 - y0).abs() + 2.0 * reach)
+    }
+}
+
+/// The table `t` in a frame whose corner is `at`, EMU.
+pub(super) fn build_slide_table(t: &CTTable, at: (i64, i64), styles: &TableStyles, slide: &Slide, fonts: &FontCache) -> SlideTable {
+    let pr = t.tbl_pr.as_deref();
+    let scheme: SchemeColor = &|v| resolve_scheme_color(v, &slide.theme);
+    let look = Look::of(pr, styles, (t.tr.len(), t.tbl_grid.grid_col.len()), slide.layout.master.format.as_deref(), scheme);
+
+    // Where its columns begin, and where the last one ends. Guessed: in a table that runs from
+    // right to left (`tblPr@rtl`) all is mirrored, the sides that lines name as well.
+    let mut columns = vec![0];
+    let mut wide = 0_i64;
+    for column in &t.tbl_grid.grid_col {
+        wide = wide.saturating_add(emu(&column.width));
+        columns.push(wide);
+    }
+    let is_rtl = pr.and_then(|pr| pr.rtl).unwrap_or(false);
+    let x = |col: usize| emu_to_px(at.0.saturating_add(if is_rtl { wide - columns[col] } else { columns[col] }));
+
+    let mut claims = Vec::new();
+    let drafts: Vec<Draft> = spans(t).into_iter().map(|span| {
+        let style = look.cell((span.rows.clone(), span.cols.clone()));
+        claim_edges(&span, &style, scheme, &mut claims);
+        let own = span.cell.tc_pr.as_deref();
+        let across = |line: Option<&LineProperties>, side| own_line(line, scheme).or_else(|| Some(style.line(side)?.1)).flatten();
+        let (near, far) = (x(span.cols.start), x(span.cols.end));
+        let (stands, wide) = (Stands::of(own), (far - near).abs());
+        let (text, is_blank) = span.cell.tx_body.as_deref().map_or((Vec::new(), true), |text| {
+            read_blank_too(&text.p, &rules(None, slide), &of_cell(text, style.text(), slide), &slide.theme, fonts)
+        });
+        Draft {
+            left: near.min(far),
+            wide,
+            high: stands.height(&text, wide, fonts),
+            stands,
+            fill: match own.and_then(|own| own.fill_properties.as_deref()) {
+                Some(fill) => explicit_fill(fill, scheme),
+                None => style.fill(),
+            },
+            falling: across(own.and_then(|own| own.ln_tl_to_br.as_deref()), Side::Falling),
+            rising: across(own.and_then(|own| own.ln_bl_to_tr.as_deref()), Side::Rising),
+            text: if is_blank { Vec::new() } else { text },
+            rows: span.rows,
+        }
+    }).collect();
+
+    // Where its rows begin, and where the last one ends. Guessed: what a cell over several rows
+    // lacks goes to the last of them.
+    let mut ending = vec![Vec::new(); t.tr.len()];
+    for cell in &drafts {
+        ending[cell.rows.end - 1].push(cell);
+    }
+    let mut rows = vec![at.1];
+    for (row, tr) in t.tr.iter().enumerate() {
+        let least = rows[row].saturating_add(emu(&tr.height));
+        rows.push(ending[row].iter().map(|cell| rows[cell.rows.start].saturating_add(cell.high)).fold(least, i64::max));
+    }
+    let y = |row: usize| emu_to_px(rows[row]);
+
+    let mut lines: Vec<TableLine> = settle(claims).into_iter().filter_map(|Claim { is_upright, rail, along, line, .. }| {
+        Some(match is_upright {
+            true => TableLine { from: (x(rail), y(along.start)), to: (x(rail), y(along.end)), side: EdgeSide::Left, line: line? },
+            false => TableLine { from: (x(along.start), y(rail)), to: (x(along.end), y(rail)), side: EdgeSide::Top, line: line? },
+        })
+    }).collect();
+    let cells = drafts.into_iter().map(|Draft { rows, left: x, wide: w, stands, fill, falling, rising, text, .. }| {
+        let (top, foot) = (y(rows.start), y(rows.end));
+        let across = [(falling, (x, top), (x + w, foot)), (rising, (x, foot), (x + w, top))];
+        lines.extend(across.into_iter().filter_map(|(line, from, to)| Some(TableLine { from, to, side: EdgeSide::Top, line: line? })));
+        let (room, turn) = stands.room((x, top, w, foot - top));
+        TableCell { x, y: top, w, h: foot - top, fill, covers: lay(&text, &room, fonts).covered, room, turn, paragraphs: text }
+    });
+    let cells = cells.collect();
+    let frame = (x(0).min(x(columns.len() - 1)), y(0), emu_to_px(wide), y(t.tr.len()) - y(0));
+    SlideTable { frame, behind: look.behind(), cells, lines }
+}
+
+/// A length in EMU (`ST_Coordinate`, §20.1.10.16), 0 for one that is below that or no number.
+fn emu(own: &str) -> i64 {
+    own.trim().parse().unwrap_or(0).max(0)
+}
+
+/// A cell in its columns, before the rows have their places.
+struct Draft {
+    rows: Range<usize>,
+    left: f64,
+    wide: f64,
+    /// How high its text needs it to be, EMU.
+    high: i64,
+    stands: Stands,
+    fill: Option<ShapeFill>,
+    falling: Option<Rc<ShapeOutline>>,
+    rising: Option<Rc<ShapeOutline>>,
+    text: Vec<BodyParagraph>,
+}
+
+// ─── Merged cells ──────────────────────────────────────────────────────────────
+
+/// The rows and columns that a cell takes, those of the cells that are merged into it among them.
+struct Span<'t> {
+    rows: Range<usize>,
+    cols: Range<usize>,
+    cell: &'t CTTableCell,
+    /// The cells in the last place of its first row and in the first place of its last row.
+    right: &'t CTTableCell,
+    foot: &'t CTTableCell,
+}
+
+/// The cells of `t` (§21.1.3.16), but for those that are merged into the one before them
+/// (`@hMerge`) or above them (`@vMerge`).
 ///
-/// Geometry: column x-rails are the prefix sums of `gridCol@w` offset by the
-/// frame's x; row y-rails the prefix sums of `tr@h` offset by its y
-/// (EMU → px). Each cell's box is `[col_x[c], col_x[c+1]) × [row_y[r], row_y[r+1])`.
-/// A cell that is a horizontal/vertical merge continuation is skipped.
-pub(super) fn build_slide_table(
-    t: &CTTable,
-    at: (i64, i64),
-    styles: &TableStyles,
-    slide: &Slide,
-    font_cache: &FontCache,
-) -> SlideTable {
-    use ooxml_dml::TableExt;
-    let theme = &*slide.theme;
-
-    // Table styles: resolve the `<a:tblPr>` flags + the matched `<a:tblStyle>`
-    // once for the whole table. A missing/empty tableStyleId, an empty style
-    // table, or a GUID not in the part → `None` (every cell renders unstyled, the
-    // plain hairline grid). `nrows`/`ncols` drive last-row/last-col detection.
-    let tbl_pr = t.tbl_pr.as_deref();
-    let flags = TblPrFlags::from_tbl_pr(tbl_pr);
-    let style = tbl_pr
-        .and_then(|pr| pr.table_style_id.as_deref())
-        .filter(|id| !id.is_empty())
-        .and_then(|id| styles.get(id));
-    let nrows = t.rows().len();
-    let ncols = t.tbl_grid.grid_col.len();
-
-    // Column x-rails (EMU) — prefix sums of gridCol@w, origin at the frame off.
-    let mut col_x = Vec::with_capacity(t.tbl_grid.grid_col.len() + 1);
-    let mut acc = at.0;
-    col_x.push(acc);
-    for gc in &t.tbl_grid.grid_col {
-        acc += parse_coord(&gc.width);
-        col_x.push(acc);
-    }
-
-    // Row y-rails (EMU) — prefix sums of tr@h, origin at the frame off.
-    let mut row_y = Vec::with_capacity(t.rows().len() + 1);
-    let mut accy = at.1;
-    row_y.push(accy);
-    for tr in t.rows() {
-        accy += parse_coord(&tr.height);
-        row_y.push(accy);
-    }
-
-    let mut cells = Vec::new();
-    for (r, tr) in t.rows().iter().enumerate() {
-        // Walk the cells in document order, advancing a column cursor by each
-        // cell's gridSpan so an un-merged grid still lands in the right columns.
-        let mut c = 0usize;
-        for tc in &tr.tc {
-            let span = tc.grid_span.map(|s| s.max(1) as usize).unwrap_or(1);
-            let col_start = c;
-            let col_end = (c + span).min(t.tbl_grid.grid_col.len());
-            c = col_end;
-
-            // Skip merge continuations: an hMerge/vMerge
-            // cell is the tail of a span and draws nothing of its own.
-            let is_merge_cont = tc.h_merge.unwrap_or(false) || tc.v_merge.unwrap_or(false);
-            if is_merge_cont {
+/// These marks say what is merged, as the numbers `@gridSpan` and `@rowSpan` say it once more.
+/// But a cell stands after all the columns that a `@gridSpan` before it takes, for files that
+/// leave the cells out that are merged. A mark that has nothing to be merged into is a cell of
+/// its own, and those that stand past the last column are left out.
+fn spans(t: &CTTable) -> Vec<Span<'_>> {
+    let width = t.tbl_grid.grid_col.len();
+    let mut spans: Vec<Span> = Vec::new();
+    // The columns of the cells of the row above, and which of `spans` each belongs to.
+    let mut above: Vec<(Range<usize>, usize)> = Vec::new();
+    for (row, tr) in t.tr.iter().enumerate() {
+        let mut here: Vec<(Range<usize>, usize)> = Vec::new();
+        let mut upper = above.iter().peekable();
+        let mut next = 0;
+        for cell in &tr.tc {
+            let into = here.last_mut().filter(|_| cell.h_merge.unwrap_or(false));
+            if let Some((cols, n)) = into {
+                next += 1;
+                cols.end = cols.end.max(next).min(width);
+                if spans[*n].rows.start == row {
+                    (spans[*n].cols.end, spans[*n].right) = (cols.end, cell);
+                }
                 continue;
             }
-
-            // The cell box spans [col_start, col_end) horizontally (gridSpan)
-            // and [r, r + rowSpan) vertically (§21.1.3.16 tc@rowSpan: the
-            // spanning cell's box grows down its covered rows; the vMerge
-            // continuation cells were already skipped above, so the grown box
-            // fills the gap they leave).
-            let rspan = tc.row_span.map(|s| s.max(1) as usize).unwrap_or(1);
-            let row_end = (r + rspan).min(t.rows().len());
-            let (Some(&x0), Some(&x1)) = (col_x.get(col_start), col_x.get(col_end)) else {
-                continue;
-            };
-            let (Some(&y0), Some(&y1)) = (row_y.get(r), row_y.get(row_end.max(r + 1))) else {
-                continue;
-            };
-
-            let x = emu_to_px(x0);
-            let y = emu_to_px(y0);
-            let w = emu_to_px(x1) - x;
-            let h = emu_to_px(y1) - y;
-
-            // Table styles: resolve the layered style for THIS cell position
-            // (col_start = the gridSpan's first column drives band/first/last-col
-            // parity), then apply the EXPLICIT `tcPr` over it (explicit fill / ln /
-            // run colour wins — a cell with its own fill + any explicit run text).
-            let resolved = style.map(|s| {
-                resolve_cell_style(s, &flags, r, col_start, nrows, ncols, theme)
-            });
-            let rs = resolved.as_ref();
-
-            // Fill: explicit tcPr solidFill wins; else the style fill.
-            let fill_hex = cell_fill(tc, theme).or_else(|| rs.and_then(|s| s.fill.clone()));
-            // Borders: an explicit tcPr edge wins per-edge; else the style edge.
-            let (e_l, e_r, e_t, e_b) = cell_borders(tc, theme);
-            let border_l = e_l.or_else(|| rs.and_then(|s| s.border_l.clone()));
-            let border_r = e_r.or_else(|| rs.and_then(|s| s.border_r.clone()));
-            let border_t = e_t.or_else(|| rs.and_then(|s| s.border_t.clone()));
-            let border_b = e_b.or_else(|| rs.and_then(|s| s.border_b.clone()));
-            // Text: thread the style's resolved colour + bold as the run DEFAULTS
-            // (an explicit `rPr` colour/bold still wins inside the builder).
-            let rules = BodyRules { cell: rs.map(|s| &s.text), ..rules(None, slide) };
-            let paragraphs = tc
-                .tx_body
-                .as_deref()
-                .map(|text| read_paragraphs(&text.p, &rules, &of_cell(text, slide), theme, font_cache))
-                .unwrap_or_default();
-
-            // Its text always wraps. Declared: one that is too high begins at the top, as its
-            // row does not grow with it, which it does in PowerPoint.
-            let Insets { left, top, right, bottom } = cell_margins(tc);
-            let room = Room {
-                frame: (x + left, y + top, (w - left - right).max(0.0), (h - top - bottom).max(0.0)),
-                anchor: text_anchor(tc.tc_pr.as_deref().and_then(|pr| pr.anchor)),
-                is_centred: tc.tc_pr.as_deref().and_then(|pr| pr.anchor_ctr).unwrap_or(false),
-                wrap: WrapMode::Square,
-                em_line: Some(EM_LINE),
-                keeps_outer: false,
-                keeps_top: true,
-                foot: f64::INFINITY,
-            };
-            cells.push(TableCell {
-                x,
-                y,
-                w,
-                h,
-                fill_hex,
-                border_l,
-                border_r,
-                border_t,
-                border_b,
-                covers: lay(&paragraphs, &room, font_cache).covered,
-                paragraphs,
-                room,
-            });
+            let from = here.last().map_or(0, |(cols, _)| cols.end.max(next));
+            if from >= width {
+                break;
+            }
+            next = from + 1;
+            let across = usize::try_from(cell.grid_span.unwrap_or(1)).unwrap_or(1).max(1);
+            let cols = from..from.saturating_add(across).min(width);
+            while upper.next_if(|(cols, _)| cols.end <= from).is_some() {}
+            let into = upper.peek().filter(|(cols, _)| cell.v_merge.unwrap_or(false) && cols.start <= from);
+            let n = into.map_or(spans.len(), |(_, n)| *n);
+            match spans.get_mut(n) {
+                Some(span) => (span.rows.end, span.foot) = (row + 1, cell),
+                None => spans.push(Span { rows: row..row + 1, cols: cols.clone(), cell, right: cell, foot: cell }),
+            }
+            here.push((cols, n));
         }
+        above = here;
     }
-
-    SlideTable { cells }
+    spans
 }
 
-/// Parse an `STCoordinate` (a String EMU value) to i64. A non-numeric / absent
-/// value (the fork keeps these as raw strings) yields 0 so a malformed single
-/// dimension degrades to a zero-width column/row rather than panicking. (A
-/// table missing the strict-required `@w`/`@h` never reaches here — it fails the
-/// fork's `parse_as::<CTTable>()` and is dropped whole, #63.)
-fn parse_coord(s: &str) -> i64 {
-    s.trim().parse::<i64>().unwrap_or(0)
+// ─── Lines ─────────────────────────────────────────────────────────────────────
+
+/// What the cell on one side of an edge says of it.
+///
+/// Where the cells on both sides do, the stronger one has it, and of two that are as strong the
+/// one that comes later in the file. Guessed, as the standard names no order: what a cell says
+/// itself (`tcPr/lnL`, `lnR`, `lnT` and `lnB`) goes over what its style says, a line of its own
+/// over that there is none, and of the parts of a style the one that wins in a cell as well.
+struct Claim {
+    is_upright: bool,
+    /// Which edge it is: how many columns or rows are before it.
+    rail: usize,
+    /// Whether the edge is where the cell begins.
+    is_after: bool,
+    /// The rows or columns that it runs along.
+    along: Range<usize>,
+    strength: usize,
+    line: Option<Rc<ShapeOutline>>,
 }
 
-/// A cell's solid fill (`tcPr/solidFill/srgbClr`) as `#rrggbb`, if present.
-/// Reuses the shared DML fill→srgbClr extraction. Theme/gradient deferred.
-fn cell_fill(tc: &ooxml_dml::types::CTTableCell, theme: &BodyTheme) -> Option<String> {
-    let pr = tc.tc_pr.as_deref()?;
-    solid_fill_hex(pr.fill_properties.as_deref(), theme)
+/// What `own` says of a line. One without a fill says nothing.
+fn own_line(own: Option<&LineProperties>, scheme: SchemeColor) -> Says<Rc<ShapeOutline>> {
+    let own = own.filter(|own| own.line_fill_properties.is_some())?;
+    Some(themed_line(Some(own), None, None, scheme).map(|line| Rc::new(line.outline)))
 }
 
-/// The four edge borders of a cell (`tcPr/lnL,lnR,lnT,lnB`, §20.1.2.2.24) as
-/// optional outlines (colour + width-px + dash), read by [`line_to_outline`]
-/// as a shape outline is. A `noFill` / theme line, or an absent edge, returns
-/// `None` for that edge.
-fn cell_borders(
-    tc: &ooxml_dml::types::CTTableCell,
-    theme: &BodyTheme,
-) -> (
-    Option<ShapeOutline>,
-    Option<ShapeOutline>,
-    Option<ShapeOutline>,
-    Option<ShapeOutline>,
-) {
-    let Some(pr) = tc.tc_pr.as_deref() else {
-        return (None, None, None, None);
+/// Adds what the cell in `span` says of its four edges. Of merged cells the one at the edge
+/// says it, else the first.
+fn claim_edges(span: &Span, style: &CellStyle, scheme: SchemeColor, claims: &mut Vec<Claim>) {
+    let Span { rows, cols, cell, right, foot } = span;
+    let mut claim = |side, at_edge: &CTTableCell, own: fn(&CTTableCellProperties) -> Option<&LineProperties>| {
+        let own = [at_edge, cell].into_iter().find_map(|cell| own_line(own(cell.tc_pr.as_deref()?), scheme));
+        let said = own.map(|line| (PARTS + usize::from(line.is_some()), line)).or_else(|| style.line(side));
+        let (is_upright, rail, is_after, along) = match side {
+            Side::Left => (true, cols.start, true, rows),
+            Side::Right => (true, cols.end, false, rows),
+            Side::Top => (false, rows.start, true, cols),
+            _ => (false, rows.end, false, cols),
+        };
+        claims.extend(said.map(|(strength, line)| Claim { is_upright, rail, is_after, along: along.clone(), strength, line }));
     };
-    (
-        line_to_outline(pr.ln_l.as_deref(), theme),
-        line_to_outline(pr.ln_r.as_deref(), theme),
-        line_to_outline(pr.ln_t.as_deref(), theme),
-        line_to_outline(pr.ln_b.as_deref(), theme),
-    )
+    claim(Side::Left, cell, |pr| pr.ln_l.as_deref());
+    claim(Side::Right, right, |pr| pr.ln_r.as_deref());
+    claim(Side::Top, cell, |pr| pr.ln_t.as_deref());
+    claim(Side::Bottom, foot, |pr| pr.ln_b.as_deref());
 }
 
-/// Convert a `LineProperties` (a cell edge or any DML line) into a
-/// [`ShapeOutline`]: the colour of its fill ([`line_fill_hex`]) and its width
-/// and dash, read as a shape outline's are (`line_width_px`, `line_dash`).
-/// A line with no fill drawn here returns `None` (no border drawn).
-fn line_to_outline(
-    ln: Option<&ooxml_dml::types::LineProperties>,
-    theme: &BodyTheme,
-) -> Option<ShapeOutline> {
-    let ln = ln?;
-    let color = line_fill_hex(ln.line_fill_properties.as_deref(), theme)?;
-    let width_px = line_width_px(ln.width);
-    let dash = line_dash(ln.line_dash_properties.as_deref());
-    Some(ShapeOutline { color, width_px, dash, ..Default::default() })
-}
-
-/// The margins of a cell (`tcPr@marL/@marR/@marT/@marB`, §21.1.3.17); one that is absent or no
-/// number is its default.
-fn cell_margins(tc: &ooxml_dml::types::CTTableCell) -> Insets {
-    let pr = tc.tc_pr.as_deref();
-    let px = |own: Option<&String>, default| emu_to_px(own.and_then(|own| own.trim().parse().ok()).unwrap_or(default));
-    Insets {
-        left: px(pr.and_then(|pr| pr.mar_l.as_ref()), DEFAULT_MAR_LR_EMU),
-        top: px(pr.and_then(|pr| pr.mar_t.as_ref()), DEFAULT_MAR_TB_EMU),
-        right: px(pr.and_then(|pr| pr.mar_r.as_ref()), DEFAULT_MAR_LR_EMU),
-        bottom: px(pr.and_then(|pr| pr.mar_b.as_ref()), DEFAULT_MAR_TB_EMU),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A `gridCol@w` prefix-sum rail check via a built table (geometry pin).
-    #[test]
-    fn col_and_row_rails_are_prefix_sums() {
-        // 2 columns (w 1000000, 2000000), 2 rows (h 500000, 700000), frame off
-        // at (100000, 200000). Cell (0,0) box = off..off+col0, off..off+row0.
-        let table = build_test_table(&[1_000_000, 2_000_000], &[(500_000, 2), (700_000, 2)]);
-        let st = build_slide_table(&table, (100_000, 200_000), &TableStyles::default(), &Slide::default(), &FontCache::new());
-        assert_eq!(st.cells.len(), 4, "2×2 un-merged grid → 4 cells");
-
-        // Cell (0,0): x = off_x, y = off_y, w = col0, h = row0.
-        let c00 = &st.cells[0];
-        assert_eq!(c00.x, emu_to_px(100_000));
-        assert_eq!(c00.y, emu_to_px(200_000));
-        assert_eq!(c00.w, emu_to_px(1_000_000));
-        assert_eq!(c00.h, emu_to_px(500_000));
-
-        // Cell (1,1) is the 4th in row-major order: x = off_x+col0,
-        // y = off_y+row0, w = col1, h = row1.
-        let c11 = &st.cells[3];
-        assert_eq!(c11.x, emu_to_px(100_000 + 1_000_000));
-        assert_eq!(c11.y, emu_to_px(200_000 + 500_000));
-        assert_eq!(c11.w, emu_to_px(2_000_000));
-        assert_eq!(c11.h, emu_to_px(700_000));
-    }
-
-    /// The text inset box is the cell box inset by the default margins when tcPr
-    /// omits them.
-    #[test]
-    fn default_margins_inset_the_text_box() {
-        let table = build_test_table(&[1_000_000], &[(500_000, 1)]);
-        let st = build_slide_table(&table, (0, 0), &TableStyles::default(), &Slide::default(), &FontCache::new());
-        let c = &st.cells[0];
-        assert_eq!(c.room.frame.0, c.x + emu_to_px(DEFAULT_MAR_LR_EMU));
-        assert_eq!(c.room.frame.1, c.y + emu_to_px(DEFAULT_MAR_TB_EMU));
-        assert_eq!(
-            c.room.frame.2,
-            c.w - emu_to_px(DEFAULT_MAR_LR_EMU) - emu_to_px(DEFAULT_MAR_LR_EMU)
-        );
-    }
-
-    /// An hMerge continuation cell contributes no box (the span covers it).
-    #[test]
-    fn merge_continuation_cell_is_skipped() {
-        // One row, two columns. The second cell is an hMerge continuation of the
-        // first (which gridSpans 2). The grid renders ONE box (the spanning cell)
-        // — the continuation is skipped.
-        let mut table = build_test_table(&[1_000_000, 1_000_000], &[(500_000, 2)]);
-        table.tr[0].tc[0].grid_span = Some(2);
-        table.tr[0].tc[1].h_merge = Some(true);
-        let st = build_slide_table(&table, (0, 0), &TableStyles::default(), &Slide::default(), &FontCache::new());
-        assert_eq!(st.cells.len(), 1, "only the spanning cell draws a box");
-        // The spanning cell covers both columns.
-        assert_eq!(st.cells[0].w, emu_to_px(2_000_000));
-    }
-
-    /// A `rowSpan=N` cell's box grows down its covered rows (§21.1.3.16);
-    /// the vMerge continuation below it is skipped, so the grown box fills the
-    /// gap and the cell count shrinks accordingly.
-    #[test]
-    fn rowspan_grows_the_spanning_cell_box() {
-        // One column, two rows (500k + 700k EMU). The top cell rowSpans 2; the
-        // bottom cell is its vMerge continuation.
-        let mut table = build_test_table(&[1_000_000], &[(500_000, 1), (700_000, 1)]);
-        table.tr[0].tc[0].row_span = Some(2);
-        table.tr[1].tc[0].v_merge = Some(true);
-        let st = build_slide_table(&table, (0, 0), &TableStyles::default(), &Slide::default(), &FontCache::new());
-        assert_eq!(st.cells.len(), 1, "only the spanning cell draws a box");
-        assert_eq!(
-            st.cells[0].h,
-            emu_to_px(1_200_000),
-            "rowSpan=2 grows the box over both rows"
-        );
-        // A rowSpan overshooting the grid clamps to the last row rail.
-        let mut table = build_test_table(&[1_000_000], &[(500_000, 1)]);
-        table.tr[0].tc[0].row_span = Some(9);
-        let st = build_slide_table(&table, (0, 0), &TableStyles::default(), &Slide::default(), &FontCache::new());
-        assert_eq!(st.cells[0].h, emu_to_px(500_000), "overshoot clamps to the grid");
-    }
-
-    // ── test table builder ──────────────────────────────────────────────────
-
-    /// Build a bare `CTTable` with the given column widths (EMU) and rows
-    /// `(height_emu, cell_count)`. Cells carry no tcPr/txBody (the geometry
-    /// tests pin rails/boxes, not fills/text).
-    fn build_test_table(col_w: &[i64], rows: &[(i64, usize)]) -> CTTable {
-        use ooxml_dml::types::{CTTableCell, CTTableCol, CTTableGrid, CTTableRow};
-        // NOTE: the transitive ooxml-dml feature set (extra-attrs/extra-children/
-        // dml-extensions are armed via the workspace + the pml feature) makes the
-        // roundtrip/ext-list fields present on these generated structs. parasma-
-        // wasm has no matching cfg flags of its own, so we initialize the fields
-        // unconditionally here — the simplest correct construction for the test
-        // builder. (These structs derive no `Default`, so there is no `..` base.)
-        let grid_col = col_w
-            .iter()
-            .map(|w| CTTableCol {
-                width: w.to_string(),
-                ext_lst: None,
-                extra_attrs: Default::default(),
-                extra_children: Vec::new(),
-            })
-            .collect();
-        let tr = rows
-            .iter()
-            .map(|(h, n)| CTTableRow {
-                height: h.to_string(),
-                tc: (0..*n).map(|_| CTTableCell::default()).collect(),
-                ext_lst: None,
-                extra_attrs: Default::default(),
-                extra_children: Vec::new(),
-            })
-            .collect();
-        CTTable {
-            tbl_pr: None,
-            tbl_grid: Box::new(CTTableGrid {
-                grid_col,
-                extra_children: Vec::new(),
-            }),
-            tr,
-            extra_children: Vec::new(),
+/// The lines that are drawn: for each piece of an edge that of the stronger cell. Pieces that go
+/// on in the same line are one, so that its dashes do as well.
+fn settle(mut claims: Vec<Claim>) -> Vec<Claim> {
+    claims.sort_by_key(|claim| (claim.is_upright, claim.rail, claim.is_after, claim.along.start));
+    let mut settled: Vec<Claim> = Vec::new();
+    for edge in claims.chunk_by(|a, b| (a.is_upright, a.rail) == (b.is_upright, b.rail)) {
+        let (before, after) = edge.split_at(edge.partition_point(|claim| !claim.is_after));
+        let mut sides = [before, after];
+        let mut ends: Vec<usize> = edge.iter().flat_map(|claim| [claim.along.start, claim.along.end]).collect();
+        ends.sort_unstable();
+        ends.dedup();
+        for piece in ends.windows(2) {
+            let &[from, to] = piece else { continue };
+            let here = sides.iter_mut().filter_map(|side| {
+                *side = &side[side.iter().take_while(|claim| claim.along.end <= from).count()..];
+                side.first().filter(|claim| claim.along.start <= from)
+            });
+            let Some(Claim { is_upright, rail, line: Some(line), .. }) = here.max_by_key(|claim| claim.strength) else { continue };
+            match settled.last_mut() {
+                Some(last) if (last.is_upright, last.rail, last.along.end) == (*is_upright, *rail, from) && last.line.as_ref() == Some(line) => last.along.end = to,
+                _ => settled.push(Claim { is_upright: *is_upright, rail: *rail, is_after: true, along: from..to, strength: 0, line: Some(line.clone()) }),
+            }
         }
+    }
+    settled
+}
+
+// ─── The text of a cell ────────────────────────────────────────────────────────
+
+/// How the text of a cell stands in it (`a:tcPr`, §21.1.3.17).
+struct Stands {
+    margins: Insets,
+    anchor: VAnchor,
+    is_centred: bool,
+    on_end: Option<Quarter>,
+}
+
+impl Stands {
+    fn of(pr: Option<&CTTableCellProperties>) -> Self {
+        let px = |own: Option<&String>, default| emu_to_px(own.and_then(|own| own.trim().parse().ok()).unwrap_or(default));
+        // Declared, as for shapes: East Asian and stacked vertical text runs across its cell.
+        let vert = pr.and_then(|pr| pr.vert).filter(|vert| matches!(vert, STTextVerticalType::Vert | STTextVerticalType::Vert270));
+        Stands {
+            margins: Insets {
+                left: px(pr.and_then(|pr| pr.mar_l.as_ref()), DEFAULT_MAR_LR_EMU),
+                top: px(pr.and_then(|pr| pr.mar_t.as_ref()), DEFAULT_MAR_TB_EMU),
+                right: px(pr.and_then(|pr| pr.mar_r.as_ref()), DEFAULT_MAR_LR_EMU),
+                bottom: px(pr.and_then(|pr| pr.mar_b.as_ref()), DEFAULT_MAR_TB_EMU),
+            },
+            anchor: text_anchor(pr.and_then(|pr| pr.anchor)),
+            is_centred: pr.and_then(|pr| pr.anchor_ctr).unwrap_or(false),
+            on_end: text_quarter(&CTTextBodyProperties { vert, ..Default::default() }),
+        }
+    }
+
+    /// The room for it, upright, in a cell with the box `frame`, and how it lands there.
+    fn room(&self, frame: Xywh) -> (Room, Mat) {
+        let (quarter, stood): Quarter = self.on_end.unwrap_or((0, |margins| margins));
+        let turn = Transform::of(Some(quarter), false, false);
+        let (x, y, w, h) = turn.bounds(frame);
+        let Insets { left, top, right, bottom } = stood(self.margins);
+        let room = Room {
+            frame: (x + left, y + top, (w - left - right).max(0.0), (h - top - bottom).max(0.0)),
+            anchor: self.anchor,
+            is_centred: self.is_centred,
+            wrap: WrapMode::Square,
+            em_line: Some(EM_LINE),
+            keeps_outer: false,
+            keeps_top: true,
+            foot: f64::INFINITY,
+        };
+        (room, turn.matrix(frame))
+    }
+
+    /// How high a cell of the width `wide` has to be for `text`, EMU. Guessed: a text on its end
+    /// asks for nothing.
+    fn height(&self, text: &[BodyParagraph], wide: f64, fonts: &FontCache) -> i64 {
+        if text.is_empty() || self.on_end.is_some() {
+            return 0;
+        }
+        let lines = lay(text, &self.room((0.0, 0.0, wide, 0.0)).0, fonts).covered.3;
+        ((lines + self.margins.top + self.margins.bottom) * EMU_PER_PX).round() as i64
     }
 }

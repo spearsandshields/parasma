@@ -197,7 +197,7 @@ fn a_chart_has_the_theme_of_its_slide() {
 
 /// `deck` with the format scheme `styles` in its first theme, whose relationship `p` is a
 /// picture.
-fn styled(mut deck: Parts, styles: &str) -> Parts {
+pub(super) fn styled(mut deck: Parts, styles: &str) -> Parts {
     let theme = "ppt/theme/theme1.xml";
     let at = deck.0.iter().position(|(name, _)| name == theme).expect("a theme");
     let xml = deck.0.remove(at).1.replace("</a:themeElements>", &format!("<a:fmtScheme>{styles}</a:fmtScheme></a:themeElements>"));
@@ -207,7 +207,7 @@ fn styled(mut deck: Parts, styles: &str) -> Parts {
 
 /// Three fills, three lines, two effects and four fills for backgrounds, in the colour of
 /// the reference.
-const STYLES: &str = r#"<a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:gradFill><a:gsLst><a:gs pos="0"><a:schemeClr val="phClr"/></a:gs><a:gs pos="100000"><a:srgbClr val="00FF00"/></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill><a:blipFill><a:blip r:embed="p"/><a:tile/></a:blipFill></a:fillStyleLst><a:lnStyleLst><a:ln w="9525"/><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="38100"/></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst><a:outerShdw dist="9525" dir="0"><a:schemeClr val="phClr"/></a:outerShdw></a:effectLst></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:gradFill><a:gsLst><a:gs pos="0"><a:schemeClr val="phClr"/></a:gs><a:gs pos="100000"><a:srgbClr val="00FF00"/></a:gs></a:gsLst><a:path path="circle"><a:fillToRect l="100000" t="100000"/></a:path></a:gradFill><a:blipFill><a:blip r:embed="p"/></a:blipFill><a:blipFill><a:blip r:embed="p"><a:duotone><a:schemeClr val="phClr"/><a:srgbClr val="FFFFFF"/></a:duotone></a:blip></a:blipFill></a:bgFillStyleLst>"#;
+pub(super) const STYLES: &str = r#"<a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:gradFill><a:gsLst><a:gs pos="0"><a:schemeClr val="phClr"/></a:gs><a:gs pos="100000"><a:srgbClr val="00FF00"/></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill><a:blipFill><a:blip r:embed="p"/><a:tile/></a:blipFill></a:fillStyleLst><a:lnStyleLst><a:ln w="9525"/><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="38100"/></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst><a:outerShdw dist="9525" dir="0"><a:schemeClr val="phClr"/></a:outerShdw></a:effectLst></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:gradFill><a:gsLst><a:gs pos="0"><a:schemeClr val="phClr"/></a:gs><a:gs pos="100000"><a:srgbClr val="00FF00"/></a:gs></a:gsLst><a:path path="circle"><a:fillToRect l="100000" t="100000"/></a:path></a:gradFill><a:blipFill><a:blip r:embed="p"/></a:blipFill><a:blipFill><a:blip r:embed="p"><a:duotone><a:schemeClr val="phClr"/><a:srgbClr val="FFFFFF"/></a:duotone></a:blip></a:blipFill></a:bgFillStyleLst>"#;
 
 /// `p:bg` with the fill `idx` of the theme in the colour `color`.
 fn by_reference(idx: u32, color: &str) -> String {

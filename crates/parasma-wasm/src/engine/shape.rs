@@ -18,9 +18,10 @@ use wasm_bindgen::JsValue;
 use ooxml_dml::types::{
     BlipFillProperties, CTLineEndProperties, CTRelativeRect, CTShapeProperties, CTStyleMatrix,
     CTStyleMatrixReference, EGColorChoice, EGEffectProperties, EGFillProperties,
-    EGLineFillProperties, STSchemeColorVal, ShapeStyle,
+    EGLineFillProperties, LineProperties, STCompoundLine, STSchemeColorVal, ShapeStyle,
 };
 
+use crate::engine::border::{stroke_styled, EdgeSide, LineStyle};
 use crate::engine::effect::{self, OuterShadow};
 use crate::engine::geom::{
     open_path_ends, preset_outline, trace_filled, trace_path, trace_stroked, Insets, Outline, PathCmd, PathEnd, PictureShape, ShapePath,
@@ -503,7 +504,7 @@ pub(crate) fn explicit_fill(fill: &EGFillProperties, scheme: SchemeColor) -> Opt
     use EGFillProperties as F;
     match fill {
         F::SolidFill(sf) => color_css(sf.color_choice.as_deref(), scheme).map(ShapeFill::Solid),
-        F::GradFill(gf) => gradient_shape_fill(gf, scheme),
+        F::GradFill(gf) => gradient_shape_fill(gf, MAX_STOPS, scheme),
         F::PattFill(pf) => pattern_shape_fill(pf, scheme),
         F::BlipFill(bf) => picture_fill(bf).map(ShapeFill::Picture),
         F::NoFill(_) | F::GrpFill(_) => None,
@@ -594,8 +595,10 @@ const MAX_STOPS: usize = 256;
 /// a resolvable colour, sorted by pos; the `a:lin@ang` angle (60000ths of a
 /// degree clockwise from 3-o'clock), 45° when absent, or the point that an
 /// `a:path` runs from. One stop degrades to a solid; zero resolvable stops → `None`.
-fn gradient_shape_fill(
+/// Stops after the first `most` are left out.
+pub(crate) fn gradient_shape_fill(
     gf: &ooxml_dml::types::GradientFill,
+    most: usize,
     scheme: SchemeColor,
 ) -> Option<ShapeFill> {
     use crate::engine::color::parse_dml_pct;
@@ -605,7 +608,7 @@ fn gradient_shape_fill(
         .as_ref()?
         .gs
         .iter()
-        .take(MAX_STOPS)
+        .take(most)
         .filter_map(|g| {
             let pos = parse_dml_pct(&g.pos)?.clamp(0.0, 1.0);
             Some((pos, color_css(g.color_choice.as_deref(), scheme)?))
@@ -753,9 +756,19 @@ pub(crate) fn shape_line<'a>(
     format: Option<&'a CTStyleMatrix>,
     scheme: SchemeColor,
 ) -> Option<ShapeLine<'a>> {
+    themed_line(sp_pr.line.as_deref(), style.map(|s| s.ln_ref.as_ref()), format, scheme)
+}
+
+/// The same for a line `own` and a reference to a theme line, of which either can be missing,
+/// as an edge in a table style has one of the two (§20.1.4.2.28).
+pub(crate) fn themed_line<'a>(
+    own: Option<&'a LineProperties>,
+    reference: Option<&CTStyleMatrixReference>,
+    format: Option<&'a CTStyleMatrix>,
+    scheme: SchemeColor,
+) -> Option<ShapeLine<'a>> {
     use EGLineFillProperties::NoFill;
-    let own = sp_pr.line.as_deref();
-    let reference = style.map(|s| s.ln_ref.as_ref()).filter(|r| r.idx != 0);
+    let reference = reference.filter(|r| r.idx != 0);
     let theme = reference.and_then(|r| format?.ln_style_lst.line.get(r.idx as usize - 1));
 
     let style_color = |r: &CTStyleMatrixReference| match theme.and_then(|l| l.line_fill_properties.as_deref()) {
@@ -776,11 +789,47 @@ pub(crate) fn shape_line<'a>(
             color,
             width_px: line_width_px(width),
             dash: line_dash(lines().find_map(|l| l.line_dash_properties.as_deref())),
-            ..Default::default()
+            style: compound(lines().find_map(|l| l.cmpd)),
         },
         head: lines().find_map(|l| l.head_end.as_deref()),
         tail: lines().find_map(|l| l.tail_end.as_deref()),
     })
+}
+
+/// The parallel strokes of a line (`a:ln@cmpd`, §20.1.10.15). Declared: only the edges of cells
+/// are drawn in them ([`stroke_edge`]), and the outline of a shape is one stroke as wide as all.
+fn compound(kind: Option<STCompoundLine>) -> LineStyle {
+    match kind {
+        Some(STCompoundLine::Dbl) => LineStyle::Double,
+        Some(STCompoundLine::ThickThin) => LineStyle::ThickThinSmallGap,
+        Some(STCompoundLine::ThinThick) => LineStyle::ThinThickSmallGap,
+        Some(STCompoundLine::Tri) => LineStyle::ThinThickThinSmallGap,
+        Some(STCompoundLine::Sng) | None => LineStyle::Single,
+    }
+}
+
+/// Strokes `line` from `from` to `to` as the edge of a box on its side `side`: dashed, or in the
+/// parallel strokes that it has.
+///
+/// Guessed: how wide these are and how far apart, by their share of the whole width, which is
+/// that of [`stroke_styled`]. Declared: they are not dashed.
+pub(crate) fn stroke_edge(p: &dyn Painter, line: &ShapeOutline, side: EdgeSide, from: (f64, f64), to: (f64, f64)) {
+    let strokes = match line.style {
+        LineStyle::Double => 3.0,
+        LineStyle::ThickThinSmallGap | LineStyle::ThinThickSmallGap => 1.5,
+        LineStyle::ThinThickThinSmallGap => 2.0,
+        _ => {
+            p.set_stroke_style_str(&line.color);
+            p.set_line_width(line.width_px);
+            return stroke_dashed(p, line, || {
+                p.begin_path();
+                p.move_to(from.0, from.1);
+                p.line_to(to.0, to.1);
+                p.stroke();
+            });
+        }
+    };
+    stroke_styled(p, &ShapeOutline { width_px: line.width_px / strokes, dash: None, ..line.clone() }, side, from, to);
 }
 
 /// The width of the line style `idx` (1 and up) of the theme Office 2013 and
@@ -880,7 +929,11 @@ pub(crate) fn shape_shadow(
     if let Some(own) = sp_pr.effect_properties.as_deref() {
         return outer_shadow(own, scheme, turn);
     }
-    let r = &style?.effect_ref;
+    style_shadow(&style?.effect_ref, format, scheme, turn)
+}
+
+/// The shadow of the effect style that `r` names.
+pub(crate) fn style_shadow(r: &CTStyleMatrixReference, format: Option<&CTStyleMatrix>, scheme: SchemeColor, turn: Transform) -> Option<OuterShadow> {
     let theme = format?.effect_style_lst.effect_style.get((r.idx as usize).checked_sub(1)?)?;
     outer_shadow(theme.effect_properties.as_deref()?, &with_placeholder(r, scheme), turn)
 }

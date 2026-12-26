@@ -427,6 +427,17 @@ are held stable regardless.
   tones of a colour shows as that colour.
 - Presentations: the fonts of the text in tables are loaded, so it no longer stands in
   another font than the same text in a shape.
+- Presentations: a table looks as its style says, also where the file only names one that
+  PowerPoint has built in, as decks that other programs write do. Such a table had no
+  colours and no lines. The background of a table, the lines between its cells, the fonts
+  and the theme colours of its style are there as well. Not yet: the built-in styles other
+  than Medium Style 2, Light Style 2, Themed Style 1 and 2 and the table grid, which stay
+  plain where the file does not define them.
+- Presentations: a row of a table is as high as its text needs, and those below it move
+  down. The text ran over them. A cell after merged ones stands in its own column. A cell
+  can have a gradient, a pattern or a picture, diagonal and double lines, and a text that
+  runs up or down, and one that says it has no fill or no line has none. A table that runs
+  from right to left has its first column at the right.
 - Presentations: a text looks as the layout and the master of its slide say where it says
   nothing itself. Its colour, its alignment, italic letters and where it stands in its box
   came out plain before, and so did the fill and the outline of the placeholder that it is

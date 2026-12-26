@@ -33,7 +33,7 @@ fn line(at: (i64, i64, i64, i64), turn: &str) -> String {
     format!(r#"<p:cxnSp><p:spPr>{}<a:prstGeom prst="line"/><a:ln w="9525"><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:ln></p:spPr></p:cxnSp>"#, xfrm("a", at, turn))
 }
 
-fn frame(at: (i64, i64, i64, i64), data: &str) -> String {
+pub(super) fn frame(at: (i64, i64, i64, i64), data: &str) -> String {
     format!(r#"<p:graphicFrame>{}<a:graphic><a:graphicData>{data}</a:graphicData></a:graphic></p:graphicFrame>"#, xfrm("p", at, ""))
 }
 
@@ -64,7 +64,7 @@ fn deck_with((name, picture): (&str, &str), xml: &str) -> Parts {
         .part("ppt/charts/chart1.xml", CHART_PART, &[])
 }
 
-fn deck(objects: &str) -> Parts {
+pub(super) fn deck(objects: &str) -> Parts {
     deck_with(("image1.png", "a picture"), &slide(objects, ""))
 }
 
@@ -92,7 +92,7 @@ pub(super) fn marks(cmds: &[DrawCmd]) -> Vec<String> {
     out
 }
 
-const PICTURE: &str = "pml::0::i";
+pub(super) const PICTURE: &str = "pml::0::i";
 
 // ─── Order ──────────────────────────────────────────────────────────────────
 

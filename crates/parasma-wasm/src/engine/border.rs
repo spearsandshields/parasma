@@ -7,14 +7,15 @@
 //! `ShapeOutline`) with drifting field names. The [`Edge`] struct unifies the
 //! data; each format draws it its own way: WML in the line styles of Word
 //! ([`stroke_styled`]), SML on whole device pixels (`sml/edges.rs`), and PML as
-//! strokes with the `<a:ln>` dash.
+//! strokes with the `<a:ln>` dash, or the parallel ones of its `@cmpd`
+//! (`shape::stroke_edge`).
 
 /// One drawable box edge: a colour + its width in pixels (`stroke_styled` draws
 /// one thinner than a pixel a pixel wide), plus an optional dash
 /// pattern (an on/off array already scaled in units the caller understands —
 /// PML and SML populate it; WML leaves it `None`), and the line style WML
 /// borders draw in (`stroke_styled` composes it), of which SML has
-/// `Single` and `Double`.
+/// `Single` and `Double` and PML those of `ST_CompoundLine` (§20.1.10.15).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Edge {
     pub color: String,

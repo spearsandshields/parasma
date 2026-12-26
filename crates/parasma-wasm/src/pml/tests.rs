@@ -21,6 +21,7 @@ mod artwork_tests;
 mod deck_tests;
 mod link_tests;
 mod object_tests;
+mod table_tests;
 mod text_tests;
 
 use std::io::{Cursor, Write};
@@ -2120,6 +2121,14 @@ fn a_translucent_table_cell_fill_paints_translucent() {
 
 // ─── Slide tables (DML a:tbl in a p:graphicFrame) ───────────────────────────
 
+/// The colour of a cell that is filled with one.
+fn solid(cell: &super::table::TableCell) -> Option<&str> {
+    match &cell.fill {
+        Some(ShapeFill::Solid(css)) => Some(css),
+        _ => None,
+    }
+}
+
 // A slide with one p:graphicFrame holding a 2×2 DML table (§21.1.3). The frame
 // xfrm positions the table at (914400, 1828800); the grid has two 2438400-EMU
 // columns and two 685800-EMU rows. The header row's first cell carries a solid
@@ -2219,11 +2228,11 @@ fn table_cell_fill_borders_and_text() {
     let cells = &pages[0].tables()[0].cells;
 
     let header = &cells[0];
-    assert_eq!(header.fill_hex.as_deref(), Some("#ddeeff"), "header cell solid fill");
-    let b = header.border_t.as_ref().expect("header top border");
-    assert_eq!(b.color, "#333333", "border colour from lnT solidFill srgbClr");
-    assert_eq!(b.width_px, emu_to_px(12_700), "border width lnT@w EMU → px");
-    assert!(header.border_l.is_some() && header.border_r.is_some() && header.border_b.is_some());
+    assert_eq!(solid(header), Some("#ddeeff"), "header cell solid fill");
+    // No other cell says anything of its edges, so the lines are the four of this one.
+    let lines = &pages[0].tables()[0].lines;
+    assert_eq!(lines.len(), 4);
+    assert!(lines.iter().all(|line| line.line.color == "#333333" && line.line.width_px == emu_to_px(12_700)));
 
     // Cell text reuses the slide text painter: one paragraph, one bold run.
     assert_eq!(header.paragraphs.len(), 1, "header has one paragraph");
@@ -2234,8 +2243,7 @@ fn table_cell_fill_borders_and_text() {
 
     // A non-header cell has no fill / no borders but does carry text.
     let plain = &cells[1];
-    assert!(plain.fill_hex.is_none(), "Score cell no explicit fill");
-    assert!(plain.border_t.is_none(), "Score cell no explicit border");
+    assert!(plain.fill.is_none(), "Score cell no explicit fill");
     assert_eq!(plain.paragraphs[0].runs[0].text, "Score");
 
     // Body cells carry the data text.
@@ -2251,9 +2259,7 @@ fn table_cell_fill_borders_and_text() {
 #[test]
 fn dashed_cell_border_carries_the_dash_array() {
     // A `tcPr/lnB/prstDash val="dash"` cell border carries the canonical
-    // dash array on its ShapeOutline (§20.1.10.48) — the SAME `dash` field the
-    // shape-outline/connector painters feed `apply_line_dash`, which
-    // `paint_cell_edges` applies (an earlier version captured it but painted solid).
+    // dash array on its ShapeOutline (§20.1.10.48), as shape outlines and connectors do.
     const DASHED_TABLE_SLIDE: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
   <p:cSld><p:spTree>
@@ -2292,9 +2298,7 @@ fn dashed_cell_border_carries_the_dash_array() {
     ]);
     let renderer = PmlRenderer::from_pptx(bytes).expect("dashed table pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
-    let cell = &pages[0].tables()[0].cells[0];
-    let b = cell.border_b.as_ref().expect("bottom border present");
-    let dash = b.dash.as_ref().expect("prstDash val=\"dash\" → a dash array");
+    let dash = pages[0].tables()[0].lines[0].line.dash.as_ref().expect("prstDash val=\"dash\" → a dash array");
     assert_eq!(
         dash.as_slice(),
         crate::engine::pattern::preset_dash("dash").unwrap().as_slice(),
@@ -2357,8 +2361,9 @@ fn combined_gridspan_rowspan_dash_deck() {
     // 2438400 EMU / 9525 = 256 px wide (both cols); 685800 / 9525 = 72 px tall (both rows).
     assert!((c.w - 256.0).abs() < 0.5, "gridSpan=2 spans both column rails: {}", c.w);
     assert!((c.h - 72.0).abs() < 0.5, "rowSpan=2 spans both row rails: {}", c.h);
-    let b = c.border_b.as_ref().expect("bottom border present");
-    assert!(b.dash.is_some(), "the dashed border survives on the grown cell");
+    let lines = &pages[0].tables()[0].lines;
+    assert_eq!(lines.iter().map(|line| (line.from, line.to)).collect::<Vec<_>>(), [((96.0, 168.0), (352.0, 168.0))]);
+    assert!(lines[0].line.dash.is_some(), "the dashed border survives on the grown cell");
 }
 
 #[test]
@@ -2425,7 +2430,7 @@ fn generated_tables_fixture_loads_from_disk() {
     assert_eq!(cells.len(), 9, "3×3 grid → 9 cell boxes");
     // The header row carries the deep-blue fill (#1e3a8a) + bold white text.
     let header = &cells[0];
-    assert_eq!(header.fill_hex.as_deref(), Some("#1e3a8a"));
+    assert_eq!(solid(header), Some("#1e3a8a"));
     assert_eq!(header.paragraphs[0].runs[0].text, "Region");
     assert!(header.paragraphs[0].runs[0].bold);
     // The body data cells carry their text.
@@ -2541,8 +2546,8 @@ fn table_style_resolves_green_header_first_col_banding_and_white_bold_text() {
     // cells are row-major: [0]=(0,0) [1]=(0,1) [2]=(1,0) [3]=(1,1) [4]=(2,0) [5]=(2,1).
     let h0 = &cells[0]; // header (firstRow ∩ firstCol → green)
     let h1 = &cells[1]; // header (firstRow → green)
-    assert_eq!(h0.fill_hex.as_deref(), Some("#70ad47"), "header firstRow/firstCol → accent6 green");
-    assert_eq!(h1.fill_hex.as_deref(), Some("#70ad47"), "header firstRow → accent6 green");
+    assert_eq!(solid(h0), Some("#70ad47"), "header firstRow/firstCol → accent6 green");
+    assert_eq!(solid(h1), Some("#70ad47"), "header firstRow → accent6 green");
     // Header text is bare — it must resolve WHITE + bold from the firstRow style.
     let r0 = &h0.paragraphs[0].runs[0];
     assert_eq!(r0.color, "#ffffff", "header text resolves white (lt1) from tcTxStyle");
@@ -2551,9 +2556,9 @@ fn table_style_resolves_green_header_first_col_banding_and_white_bold_text() {
     // Body row1: col0 is firstCol → solid green; col1 is the EXPLICIT orange cell.
     let b_c0 = &cells[2]; // (1,0) firstCol
     let b_c1 = &cells[3]; // (1,1) explicit orange
-    assert_eq!(b_c0.fill_hex.as_deref(), Some("#70ad47"), "firstCol body cell → accent6 green");
+    assert_eq!(solid(b_c0), Some("#70ad47"), "firstCol body cell → accent6 green");
     assert_eq!(
-        b_c1.fill_hex.as_deref(),
+        solid(b_c1),
         Some("#f0a030"),
         "explicit tcPr solidFill overrides the band fill (stays orange)"
     );
@@ -2563,8 +2568,8 @@ fn table_style_resolves_green_header_first_col_banding_and_white_bold_text() {
 
     // Last row: firstCol corner (2,0) is green (firstCol+lastRow both green); the
     // (2,1) cell is lastRow → green.
-    assert_eq!(cells[4].fill_hex.as_deref(), Some("#70ad47"), "lastRow firstCol corner green");
-    assert_eq!(cells[5].fill_hex.as_deref(), Some("#70ad47"), "lastRow cell green");
+    assert_eq!(solid(&cells[4]), Some("#70ad47"), "lastRow firstCol corner green");
+    assert_eq!(solid(&cells[5]), Some("#70ad47"), "lastRow cell green");
 }
 
 /// Banded rows take the style's tinted accent (§20.1.2.3.34: tint keeps that
@@ -2593,12 +2598,12 @@ fn table_style_bands_are_pale_tints_of_the_accent() {
     ]);
     let pages = PmlRenderer::from_pptx(pptx).expect("pptx loads").build_pages_for_test(&FontCache::new());
     let cells = &pages[0].tables()[0].cells;
-    assert_eq!(cells[0].fill_hex.as_deref(), Some("#70ad47"), "header: accent 6");
+    assert_eq!(solid(&cells[0]), Some("#70ad47"), "header: accent 6");
     // Row 1 is the first body row: band1H, accent 6 at tint 40 %.
-    assert_eq!(cells[2].fill_hex.as_deref(), Some("#D5E3CF"));
-    assert_eq!(cells[3].fill_hex.as_deref(), Some("#D5E3CF"));
+    assert_eq!(solid(&cells[2]), Some("#D5E3CF"));
+    assert_eq!(solid(&cells[3]), Some("#D5E3CF"));
     // Row 2 is band2H, which has no fill: the whole table's tint 20 % shows.
-    assert_eq!(cells[4].fill_hex.as_deref(), Some("#EBF1E9"));
+    assert_eq!(solid(&cells[4]), Some("#EBF1E9"));
 }
 
 #[test]
@@ -2610,8 +2615,8 @@ fn table_with_no_style_part_renders_unstyled() {
     let renderer = PmlRenderer::from_pptx(table_pptx()).expect("table pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let cells = &pages[0].tables()[0].cells;
-    assert_eq!(cells[0].fill_hex.as_deref(), Some("#ddeeff"), "explicit fill unchanged");
-    assert!(cells[1].fill_hex.is_none(), "no style part → plain cell stays fill-less");
+    assert_eq!(solid(&cells[0]), Some("#ddeeff"), "explicit fill unchanged");
+    assert!(cells[1].fill.is_none(), "no style part → plain cell stays fill-less");
 }
 
 // ─── Bullets ────────────────────────────────────────────────────────────────

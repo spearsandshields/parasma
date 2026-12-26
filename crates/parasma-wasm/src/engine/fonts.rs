@@ -359,8 +359,8 @@ pub(crate) fn theme_colors(xml: &str) -> HashMap<String, String> {
     colors
 }
 
-/// The most colours of a gradient and the most dashes of a line that a style of a theme
-/// has. Declared: those after them are left out, as each shape with the style has a copy.
+/// The most colours of a gradient and the most dashes of a line that a style of a theme or of
+/// tables has. Declared: those after them are left out, as all that have the style draw them.
 pub(crate) const MAX_OF_A_STYLE: usize = 32;
 
 /// The `a:fmtScheme` of a theme part (§20.1.4.1.14), `None` when it has none

@@ -7255,7 +7255,7 @@ impl Viewer {
         for object in &page.objects {
             match object {
                 pml::shape::SlideObject::Shape(sh) => find(sh.text_transform.bounds(sh.room.frame), &sh.paragraphs),
-                pml::shape::SlideObject::Table(table) => table.cells.iter().for_each(|cell| find(cell.room.frame, &cell.paragraphs)),
+                pml::shape::SlideObject::Table(table) => table.cells.iter().for_each(|cell| find(cell.turn.bounds(cell.room.frame), &cell.paragraphs)),
                 _ => {}
             }
         }

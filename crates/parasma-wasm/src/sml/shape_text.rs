@@ -36,7 +36,7 @@ pub(crate) const MAX_LETTERS: usize = MAX_CELL_CHARS;
 /// How a text on a sheet is read. One that names no size has 11 points, as seen in Excel.
 /// Declared: one that is to shrink to its box does not, and a field with the number of a slide
 /// shows what it had when the file was saved.
-const RULES: BodyRules = BodyRules { default_pt: 11.0, cell: None, shows_links: false, scale: None, tighter: 0.0, number: None };
+const RULES: BodyRules = BodyRules { default_pt: 11.0, shows_links: false, scale: None, tighter: 0.0, number: None };
 
 /// The theme part `xml` as the texts of a workbook use it. A workbook has no colour
 /// mapping of its own, so that the names of text and background are the first four slots.
@@ -177,7 +177,7 @@ impl ShapeText {
     /// the Normal style.
     fn chain(&self, style: Option<&ShapeStyle>) -> TextStyleChain<'_> {
         let own = self.body.lst_style.as_deref().map(Cow::Borrowed);
-        TextStyleChain { layers: own.into_iter().chain(style.map(|style| Cow::Owned(text_body::named_by(style)))).collect() }
+        TextStyleChain { layers: own.into_iter().chain(style.map(|style| Cow::Owned(text_body::named_by(&style.font_ref)))).collect() }
     }
 
     /// Hands `add` the name of each face that its letters ask for.

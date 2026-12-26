@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 
-use ooxml_dml::types::{CTTextBodyProperties, EGTextAutofit, ShapeStyle, TextBody};
+use ooxml_dml::types::{CTTextBodyProperties, CTTextListStyle, EGTextAutofit, ShapeStyle, TextBody};
 
 use super::deck::{Layout, Slide};
 use super::tree::{Ph, Sp};
@@ -133,7 +133,7 @@ impl<'a> Under<'a> {
     /// which the two differ have their own font and size in the style of the presentation.
     pub(super) fn text(&self, sp: &'a Sp, slide: &'a Slide) -> TextStyleChain<'a> {
         let lists = std::iter::once(sp).chain(self.each()).filter_map(|sp| sp.body.as_ref()?.list.as_ref()).map(Cow::Borrowed);
-        let named = self.style(sp).map(|style| Cow::Owned(named_by(style)));
+        let named = self.style(sp).map(|style| Cow::Owned(named_by(&style.font_ref)));
         let styles = &slide.layout.master.text;
         let of_master = sp.ph.as_ref().and_then(|ph| match Role::of(ph) {
             Role::Title => styles.title_style.as_deref(),
@@ -144,10 +144,11 @@ impl<'a> Under<'a> {
     }
 }
 
-/// The list styles that the text of a cell takes from: its own, then those of the presentation,
-/// as in a shape. What the style of the table says goes over them ([`BodyRules::cell`]).
-pub(super) fn of_cell<'a>(text: &'a TextBody, slide: &'a Slide) -> TextStyleChain<'a> {
-    TextStyleChain { layers: [text.lst_style.as_deref(), slide.default_text.as_deref()].into_iter().flatten().map(Cow::Borrowed).collect() }
+/// The list styles that the text of a cell takes from: its own, those that the style of its
+/// table has for it, and those of the presentation, as in a shape. Guessed: in this order.
+pub(super) fn of_cell<'a>(text: &'a TextBody, styled: impl Iterator<Item = &'a CTTextListStyle>, slide: &'a Slide) -> TextStyleChain<'a> {
+    let layers = text.lst_style.as_deref().into_iter().chain(styled).chain(slide.default_text.as_deref());
+    TextStyleChain { layers: layers.map(Cow::Borrowed).collect() }
 }
 
 /// How high a line is by the size of its largest letters. As measured in PowerPoint for Arial,
@@ -166,7 +167,6 @@ pub(super) fn rules<'a>(body: Option<&CTTextBodyProperties>, slide: &'a Slide) -
     let part = |of: Option<&String>| parse_dml_pct(of?);
     BodyRules {
         default_pt: DEFAULT_PT,
-        cell: None,
         shows_links: true,
         scale: part(fit.and_then(|fit| fit.font_scale.as_ref())).map(|scale| scale.clamp(0.01, 1.0)),
         tighter: part(fit.and_then(|fit| fit.ln_spc_reduction.as_ref())).unwrap_or(0.0).clamp(0.0, 0.9),

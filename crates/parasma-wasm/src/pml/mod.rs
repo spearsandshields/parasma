@@ -38,6 +38,7 @@ pub(crate) mod links;
 pub(crate) mod select;
 pub(crate) mod shape;
 pub(crate) mod table;
+mod table_styles;
 mod tree;
 
 #[cfg(test)]
@@ -54,7 +55,7 @@ use crate::engine::fonts::FontCache;
 use crate::engine::geom::trace_path;
 use crate::engine::images::{draw_picture, ImageBytes, PartBytes};
 use crate::engine::paint::Painter;
-use crate::engine::shape::{set_shape_fill_style, stroke_dashed, ShapeFill, ShapePaint, AT_SHAPE};
+use crate::engine::shape::{set_shape_fill_style, stroke_dashed, stroke_edge, ShapeFill, ShapePaint, AT_SHAPE};
 use crate::engine::text_body;
 use crate::engine::text_lines::{count_places, lay, paint_text, BodyHighlight};
 use crate::engine::transform::Xywh;
@@ -84,7 +85,7 @@ pub(crate) struct PmlRenderer {
     /// The parts of the charts by their keys ([`shape::chart_key`]).
     chart_xml: Vec<(String, PartBytes)>,
     /// The table styles that the presentation has (§21.1.3.11).
-    table_styles: table::TableStyles,
+    table_styles: table_styles::TableStyles,
     artwork: artwork::Artwork,
 }
 
@@ -138,10 +139,10 @@ impl PmlRenderer {
     }
 
     /// The fonts that the deck asks for, by the names that it has for them: those of its
-    /// texts ([`shape::faces`]) and the two for Latin text of each theme. JS loads them,
-    /// or fonts that stand in for them, before the layout.
+    /// texts ([`shape::faces`]) and table styles, and the two for Latin text of each theme. JS
+    /// loads them, or fonts that stand in for them, before the layout.
     pub(crate) fn font_families(&self) -> Vec<String> {
-        let mut set: HashSet<String> = HashSet::new();
+        let mut set: HashSet<String> = self.table_styles.faces().map(str::to_owned).collect();
         // The slides of a template share its fonts.
         let mut templates = HashSet::new();
         for slide in &self.slides {
@@ -345,22 +346,24 @@ impl PmlRenderer {
                 paint_line(p, line);
                 Ok(0)
             }
-            // Each cell for itself: its fill, its edges, then its text, which can be larger
-            // than the cell.
+            // The fills of all cells, then the lines, which lie half on the cell on either side,
+            // then the texts, which can be larger than their cells.
             SlideObject::Table(table) => {
+                table.behind.paint_fill(p, table.frame);
+                for cell in table.cells.iter().filter(|cell| cell.fill.is_some() && shows(cell.frame())) {
+                    ShapePaint { fill: cell.fill.clone(), ..Default::default() }.paint_fill(p, cell.frame());
+                }
+                for line in table.lines.iter().filter(|line| shows(line.bounds())) {
+                    stroke_edge(p, &line.line, line.side, line.from, line.to);
+                }
                 let mut matched = 0;
                 for cell in &table.cells {
-                    if !shows((cell.x, cell.y, cell.w, cell.h)) && !shows(cell.covers) {
+                    if !shows(cell.frame()) && !shows(cell.turn.bounds(cell.covers)) {
                         matched += count_places(&cell.paragraphs, search);
                         continue;
                     }
-                    if let Some(fill) = &cell.fill_hex {
-                        p.set_fill_style_str(fill);
-                        p.fill_rect(cell.x, cell.y, cell.w, cell.h);
-                    }
-                    paint_cell_edges(p, cell);
                     let laid = lay(&cell.paragraphs, &cell.room, fonts);
-                    matched += paint_text(p, &laid, fonts, search, matched_so_far + matched)?;
+                    matched += cell.turn.paint(p, || paint_text(p, &laid, fonts, search, matched_so_far + matched))?;
                 }
                 Ok(matched)
             }
@@ -423,30 +426,4 @@ fn paint_line(p: &dyn Painter, line: &SlideConnector) {
         p.restore();
         Ok(())
     });
-}
-
-/// Stroke a table cell's four edge borders (each an optional line). A border
-/// line is drawn ON the cell edge (the cell box is the grid line, not an
-/// inset). Mirrors the shape-outline stroke discipline, INCLUDING the dash
-/// (`tcPr/lnX/prstDash` §20.1.10.48 is honoured, not painted solid — via the
-/// same `stroke_dashed` the shape outlines and connectors use).
-fn paint_cell_edges(p: &dyn Painter, cell: &table::TableCell) {
-    let (x0, y0, x1, y1) = (cell.x, cell.y, cell.x + cell.w, cell.y + cell.h);
-    let edges = [
-        (&cell.border_t, (x0, y0), (x1, y0)),
-        (&cell.border_b, (x0, y1), (x1, y1)),
-        (&cell.border_l, (x0, y0), (x0, y1)),
-        (&cell.border_r, (x1, y0), (x1, y1)),
-    ];
-    for (edge, from, to) in edges {
-        let Some(o) = edge else { continue };
-        p.set_stroke_style_str(&o.color);
-        p.set_line_width(o.width_px);
-        stroke_dashed(p, o, || {
-            p.begin_path();
-            p.move_to(from.0, from.1);
-            p.line_to(to.0, to.1);
-            p.stroke();
-        });
-    }
 }

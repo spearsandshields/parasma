@@ -14,9 +14,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use ooxml_dml::types::{
-    CTHyperlink, CTTextBodyProperties, CTTextField, CTTextListStyle, CTTextSpacing, EGFillProperties, EGTextBullet, EGTextBulletColor, EGTextBulletSize,
+    CTFontReference, CTHyperlink, CTTextBodyProperties, CTTextField, CTTextListStyle, CTTextSpacing, EGFillProperties, EGTextBullet, EGTextBulletColor, EGTextBulletSize,
     EGTextBulletTypeface, EGTextRun, STFontCollectionIndex, STSchemeColorVal, STTextAlignType, STTextAnchoringType, STTextCapsType, STTextVerticalType,
-    STTextWrappingType, ShapeStyle, SolidColorFill,
+    STTextWrappingType, SolidColorFill,
     TextCharacterProperties, TextFont, TextParagraph, TextParagraphProperties,
 };
 
@@ -181,10 +181,9 @@ fn level_of(list: &CTTextListStyle, level: usize) -> Option<&TextParagraphProper
     [lvl1p_pr, lvl2p_pr, lvl3p_pr, lvl4p_pr, lvl5p_pr, lvl6p_pr, lvl7p_pr, lvl8p_pr, lvl9p_pr][level.min(8)].as_deref()
 }
 
-/// The fonts and the colour that the style of a shape names for its text (`a:fontRef`,
-/// §20.1.4.1.17), as a list style.
-pub(crate) fn named_by(style: &ShapeStyle) -> CTTextListStyle {
-    let font = &*style.font_ref;
+/// The fonts and the colour that the style of a shape or of a table names for a text
+/// (`a:fontRef`, §20.1.4.1.17), as a list style.
+pub(crate) fn named_by(font: &CTFontReference) -> CTTextListStyle {
     let faces = match font.idx {
         STFontCollectionIndex::Major => ["+mj-lt", "+mj-ea", "+mj-cs"].map(Some),
         STFontCollectionIndex::Minor => ["+mn-lt", "+mn-ea", "+mn-cs"].map(Some),
@@ -523,8 +522,6 @@ type RunProps<'a> = Option<&'a TextCharacterProperties>;
 pub(crate) struct BodyRules<'a> {
     /// The size of a run that neither it nor a list style names, points.
     pub default_pt: f64,
-    /// What a cell gets from the style of its table.
-    pub cell: Option<&'a CellTextDefaults>,
     /// Whether links have the colour that the theme has for them, and a line under them.
     pub shows_links: bool,
     /// How much smaller its letters are than the file has them, to fit in their box
@@ -622,17 +619,6 @@ fn outline_level(p: &TextParagraph) -> usize {
     p.p_pr.as_ref().and_then(|pr| pr.lvl).unwrap_or(0).clamp(0, 8) as usize
 }
 
-/// Resolved table-style text defaults for a cell (§21.1.3 `tcTxStyle`): the
-/// `#rrggbb` colour and bold flag a run inherits when its `rPr` sets neither.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct CellTextDefaults {
-    /// Resolved `tcTxStyle` colour (`schemeClr`/`srgbClr` → `#rrggbb`), or `None`
-    /// when the part set no colour (then that of the text applies).
-    pub color: Option<String>,
-    /// `tcTxStyle@b="on"` → a run with no explicit `rPr@b` renders bold.
-    pub bold: bool,
-}
-
 /// Puts where the links of the runs of `paragraphs` lead (`a:hlinkClick`, §21.1.2.3.5) in the
 /// place of the ids of their relationships, which mean nothing without the part that they
 /// are in. `link` says where. One for which it does not still looks like a link.
@@ -684,6 +670,13 @@ fn coordinate_px(own: &str) -> Option<f64> {
 /// Reads the paragraphs of a text, by the `rules` of its host and the list styles in `chain`.
 /// There are none in one without a letter.
 pub(crate) fn read_paragraphs(paragraphs: &[TextParagraph], rules: &BodyRules, chain: &TextStyleChain, theme: &BodyTheme, fonts: &FontCache) -> Vec<BodyParagraph> {
+    let (read, is_blank) = read_blank_too(paragraphs, rules, chain, theme, fonts);
+    if is_blank { Vec::new() } else { read }
+}
+
+/// The same with those of a text without a letter, which has a height as well, and whether it is
+/// one.
+pub(crate) fn read_blank_too(paragraphs: &[TextParagraph], rules: &BodyRules, chain: &TextStyleChain, theme: &BodyTheme, fonts: &FontCache) -> (Vec<BodyParagraph>, bool) {
     let mut numbers = Numbers::default();
     let mut is_blank = true;
     let read = |p: &TextParagraph| {
@@ -717,7 +710,7 @@ pub(crate) fn read_paragraphs(paragraphs: &[TextParagraph], rules: &BodyRules, c
         }
     };
     let read = paragraphs.iter().map(read).collect();
-    if is_blank { Vec::new() } else { read }
+    (read, is_blank)
 }
 
 /// The size of letters that have `own` points in the file. As measured in PowerPoint, a shrunk
@@ -726,8 +719,7 @@ fn scaled(own: f64, rules: &BodyRules) -> f64 {
     rules.scale.map_or(own, |scale| (own * scale).round().max(1.0))
 }
 
-/// `text` of a run with the properties `props` as it looks. What the style of a table says of
-/// a cell goes over the list styles, and what the run says itself over both.
+/// `text` of a run with the properties `props` as it looks.
 fn read_run<'a>(styles: &Styles<'a>, props: RunProps<'a>, text: &str, rules: &BodyRules, theme: &BodyTheme, fonts: &FontCache) -> BodyRun {
     let Faces { names, signs } = styles.faces(props, text, theme);
     let [family, family_east_asia, family_complex] = names.map(|name| fonts::resolve_font_with_fallbacks(&name, fonts));
@@ -736,7 +728,6 @@ fn read_run<'a>(styles: &Styles<'a>, props: RunProps<'a>, text: &str, rules: &Bo
     let named = |name| resolve_scheme_color(&name, theme);
     let color = (link_look.filter(|click| takes_link_color(click)).and_then(|_| named(STSchemeColorVal::Hlink)))
         .or_else(|| solid_fill_hex(props?.fill_properties.as_deref(), theme))
-        .or_else(|| rules.cell?.color.clone())
         .or_else(|| styles.r(None, |r| solid_fill_hex(r.fill_properties.as_deref(), theme)))
         .or_else(|| named(STSchemeColorVal::Tx1));
     let (lines_under, lines_through) = lines_of(styles, props);
@@ -746,7 +737,7 @@ fn read_run<'a>(styles: &Styles<'a>, props: RunProps<'a>, text: &str, rules: &Bo
         text: text.to_string(),
         font_pt: if raised == 0.0 { line_pt } else { line_pt * RAISED },
         line_pt,
-        bold: (props.and_then(|r| r.b)).or_else(|| Some(rules.cell?.bold)).or_else(|| styles.r(None, |r| r.b)).unwrap_or(false),
+        bold: styles.r(props, |r| r.b).unwrap_or(false),
         italic: styles.r(props, |r| r.i).unwrap_or(false),
         family,
         family_east_asia,

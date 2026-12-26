@@ -31,8 +31,8 @@ use crate::engine::typed_xml::{parse_as, xml_reader};
 /// that a reader need not lay the diagram out (MS-ODRAWXML).
 const REL_DIAGRAM_DRAWING: &str = "http://schemas.microsoft.com/office/2007/relationships/diagramDrawing";
 
-/// The most objects that a deck has, those in groups and diagrams and those of its layouts
-/// and masters among them. Declared: those after them are left out.
+/// The most objects that a deck has, those in groups and diagrams, those of its layouts and
+/// masters and the cells of its tables among them. Declared: those after them are left out.
 pub(super) const MAX_OBJECTS: usize = 200_000;
 
 /// The most bytes that are read of parts which were read before. A program names a slide or
@@ -399,10 +399,18 @@ impl<'b> Reader<'_, 'b> {
         }
     }
 
-    fn table(&self, element: &RawXmlElement) -> Option<CTTable> {
+    fn table(&mut self, element: &RawXmlElement) -> Option<CTTable> {
         let mut table: CTTable = parse_as(element)?;
-        for text in table.tr.iter_mut().flat_map(|row| &mut row.tc).filter_map(|cell| cell.tx_body.as_mut()) {
-            settle_links(&mut text.p, &|click| self.links().of(click));
+        key_picture(table.tbl_pr.as_mut().and_then(|pr| pr.fill_properties.as_deref_mut()), &mut |id| self.fill_picture(id));
+        for row in &mut table.tr {
+            row.tc.truncate(self.files.left);
+            self.files.left -= row.tc.len();
+            for cell in &mut row.tc {
+                key_picture(cell.tc_pr.as_mut().and_then(|pr| pr.fill_properties.as_deref_mut()), &mut |id| self.fill_picture(id));
+                if let Some(text) = &mut cell.tx_body {
+                    settle_links(&mut text.p, &|click| self.links().of(click));
+                }
+            }
         }
         Some(table)
     }
