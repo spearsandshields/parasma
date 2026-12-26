@@ -53,7 +53,7 @@ fn on_grid(r: &SmlRenderer, scroll: (f64, f64)) -> Vec<Button> {
 }
 
 /// The cells of the grid that have a button, with a star after those where a filter is set.
-fn cells(r: &SmlRenderer) -> String {
+pub(super) fn cells(r: &SmlRenderer) -> String {
     let name = |button: &Button| {
         let (col, row) = ((button.x / CELL.0).ceil() as u32, (button.y / CELL.1).ceil());
         format!("{}{row}{}", grid::col_letters(col), if button.is_set { "*" } else { "" })

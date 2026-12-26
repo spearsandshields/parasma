@@ -1,6 +1,6 @@
-//! The filters of a sheet, its own (§18.3.1.2) and those of its tables (§18.5.1.2), and the
-//! small buttons in the cells above them that say so. The grid shows these and paper does
-//! not, and they do nothing.
+//! The filters of a sheet, its own (§18.3.1.2), those of its tables (§18.5.1.2) and those that its
+//! pivot tables have on their fields, and the small buttons in the cells above them that say so.
+//! The grid shows these and paper does not, and they do nothing.
 
 use std::rc::Rc;
 
@@ -15,7 +15,7 @@ use super::model::parse_a1;
 use super::render::{frame_box, GRIDLINE_PX};
 
 /// Whether a filter is set where there is a button, and `None` where there is none.
-type Button = Option<bool>;
+pub(super) type Button = Option<bool>;
 
 /// The columns that a filter is for, and the row with their buttons.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,6 +57,13 @@ impl Filter {
         others.sort_by_key(|(col, _)| *col);
         others.dedup_by_key(|(col, _)| *col);
         Filter { row: cells.min_row, cols: (cells.min_col, cells.max_col), others }
+    }
+
+    /// The one with these buttons in the cells of `row` from `col` on, if there is one.
+    pub(super) fn with_buttons(row: u32, col: u32, buttons: &[Button]) -> Option<Self> {
+        let last = (col..).zip(buttons).filter(|(_, button)| button.is_some()).last()?.0;
+        let others = (col..=last).zip(buttons.iter().copied()).filter(|(_, button)| *button != Some(false)).collect();
+        Some(Filter { row, cols: (col, last), others })
     }
 
     /// A sheet's own, in what follows its rows.
@@ -103,7 +110,7 @@ pub(crate) struct Filters {
 }
 
 impl Filters {
-    /// Gives a sheet its own filter and those of its tables.
+    /// Gives a sheet its own filter and those of its tables and pivot tables.
     pub(super) fn set(index: &mut SheetIndex, of_tables: Vec<Filter>) {
         let mut list = of_tables;
         list.extend(Filter::of_sheet(&index.xml[index.sheet_data.end..]));
@@ -144,7 +151,9 @@ impl Filters {
         for filter in filters.within((first, last)) {
             let band = top + (filter.row - first) as usize;
             let (y, h) = (page.row_rails[band], page.row_rails[band + 1] - page.row_rails[band]);
-            for place in left..right {
+            // A row can have thousands of filters, so each looks at its own columns alone.
+            let place = |col: u32| col.saturating_sub(page.first_col) as usize;
+            for place in left.max(place(filter.cols.0))..right.min(place(filter.cols.1 + 1)) {
                 let (x, w) = (page.col_rails[place], page.col_rails[place + 1] - page.col_rails[place]);
                 let col = page.first_col + place as u32;
                 if side(w, h).is_none() || filters.merges.at(filter.row, col).is_some() {

@@ -6,10 +6,11 @@ use std::collections::HashMap;
 use crate::engine::displaylist::RecordingPainter;
 use crate::sml::SmlRenderer;
 
+use super::calibri_font_cache;
+use super::filter_tests::cells;
 use super::look_tests::{drawn, views, Drawn, NS};
 use super::rule_tests::{ground, PAPER, YELLOW};
 use super::table_tests::{edges, open_related, table, FAR, LIGHT, PALE};
-use super::calibri_font_cache;
 
 /// The elements that a style can have for a pivot table (§18.18.77), each with the letter that
 /// stands for it here. The later goes over the earlier (§18.8.41).
@@ -401,4 +402,63 @@ fn a_pivot_table_that_begins_out_of_view_has_no_gridline_there() {
     let frozen = r#"<sheetViews><sheetView workbookViewId="0"><pane ySplit="4" topLeftCell="A5" state="frozen"/></sheetView></sheetViews>"#;
     let view = scrolled(&plain(frozen, "", ""), (0.0, 20.0));
     assert_eq!(gridlines(&view, (3, 6)), ["++++++++", "+++___++", "|||...||", "++++++++"]);
+}
+
+/// The captions of the row fields are in the last row of the header, and those of the column
+/// fields above the items of the first. Those in the compact form share one.
+#[test]
+fn each_caption_of_a_field_has_a_button() {
+    let three = r#"ref="B2:F11" firstHeaderRow="1" firstDataRow="2" firstDataCol="3""#;
+    let wide = r#"ref="B2:I7" firstHeaderRow="1" firstDataRow="3" firstDataCol="1""#;
+    let at = |labels: u32, first: u32| format!(r#"ref="B2:D8" firstHeaderRow="{first}" firstDataRow="1" firstDataCol="{labels}""#);
+    let cases = [
+        ("compact", usual(""), "C2 B3"),
+        ("tabular", pivot(three, TABULAR, (&[0, 1, 2], "g"), (&[3], "g"), ""), "E2 B3 C3 D3"),
+        ("outline", pivot(three, OUTLINE, (&[0, 1, 2], "g"), (&[3], "g"), ""), "E2 B3 C3 D3"),
+        ("two fields on columns", pivot(wide, OUTLINE, (&[0], "g"), (&[1, 2], "g"), ""), "C2 D2 B4"),
+        ("the same, compact", pivot(wide, COMPACT, (&[0], "g"), (&[1, 2], "g"), ""), "C2 B4"),
+        // The field of the values has none, and neither has the caption of a lone one, `Sum of a`.
+        ("values on columns", pivot(&at(1, 0), COMPACT, (&[0], "g"), (&[-2], "i01 i01"), ""), "B2"),
+        ("values and a field on columns", pivot(wide, OUTLINE, (&[0], "g"), (&[-2, 1], "g"), ""), "D2 B4"),
+        ("values on rows", pivot(&at(2, 1), TABULAR, (&[-2, 0], "g"), (&[], "i00"), ""), "C2"),
+        ("no fields but values", pivot(&at(1, 1), COMPACT, (&[], "g"), (&[], "i00"), ""), ""),
+        // There are more fields than columns.
+        ("a table too narrow", pivot(&three.replace("F11", "D11"), OUTLINE, (&[0, 1, 2, 3, 4], "g"), (&[3], "g"), ""), "B3 C3 D3"),
+        ("one cell", usual("").replace("B2:E10", "B2"), ""),
+    ];
+    for (name, part, expected) in cases {
+        let r = open("", FAR, &[("pivotTable", &part)]);
+        assert_eq!(cells(&r), expected, "{name}");
+        assert!(views(&r, &calibri_font_cache())[1].marks.iter().all(|(color, _)| color != "#fafafa"), "{name}, on paper");
+    }
+    // Where a table is, a pivot table does not show, nor its button.
+    let above = table(r#"ref="B2:C3" headerRowCount="0""#, r#"name="TableStyleLight1""#);
+    assert_eq!(cells(&open("", FAR, &[("table", &above), ("pivotTable", &usual(""))])), "");
+}
+
+#[test]
+fn the_button_of_a_field_says_whether_a_filter_is_set() {
+    let paged = |attributes: &str, page: &str| {
+        let part = usual(&format!(r#"<pageFields><pageField fld="4"{page}/><pageField fld="5"/></pageFields>"#));
+        let part = part.replace("B2:E10", "B6:E14").replace("firstDataCol", r#"rowPageCount="1" colPageCount="2" firstDataCol"#);
+        part.replacen("<pivotTableDefinition", &format!("<pivotTableDefinition{attributes}"), 1)
+    };
+    // The fields 0 and 1 are on rows and share a button, 2 is on columns, and 4 and 5 are above.
+    let hides = |part: &str, field: usize| {
+        let (at, item) = part.match_indices(r#"<item x="0"/>"#).nth(field).expect("a field");
+        format!(r#"{}<item h="1" x="0"/>{}"#, &part[..at], &part[at + item.len()..])
+    };
+    let none = paged("", "");
+    let cases = [
+        ("none", none.clone(), "C4 F4 C6 B7"),
+        ("an item of the second field that does not show", hides(&none, 1), "C4 F4 C6 B7*"),
+        ("one of the field on columns", hides(&none, 2), "C4 F4 C6* B7"),
+        ("a filter of the values of a field", none.replace("</pivotTableDefinition>", r#"<filters><filter fld="0" type="count"><autoFilter ref="A1"><filterColumn colId="0"><filters><filter val="5"/></filters></filterColumn></autoFilter></filter></filters></pivotTableDefinition>"#), "C4 F4 C6 B7*"),
+        ("one item chosen above", paged("", r#" item="0""#), "C4* F4 C6 B7"),
+        ("some items chosen above", hides(&none, 5), "C4 F4* C6 B7"),
+        ("no captions", paged(r#" showHeaders="0""#, r#" item="0""#), "C4* F4"),
+    ];
+    for (name, part, expected) in cases {
+        assert_eq!(cells(&open("", FAR, &[("pivotTable", &part)])), expected, "{name}");
+    }
 }

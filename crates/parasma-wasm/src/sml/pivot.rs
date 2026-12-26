@@ -4,11 +4,16 @@
 //! and the formats that a person gave it. The part of the pivot table says which row and which
 //! column is what. So nothing is computed here, and `formats` (§18.10.1.36) is not read.
 //!
+//! It also says which cells have the button of a field, and so `pivotButton` (§18.8.45), which
+//! marks some of them in the sheet, is not read. Declared: a field that is sorted has no other
+//! sign on its button.
+//!
 //! Declared, as not drawn: the plus and minus signs in front of the items that have others
 //! inside (`@showDrill`), so that a label is not moved to the right for one, and the frames of
 //! the classic layout (`@gridDropZones`). Labels are not repeated on each printed page
 //! (`@itemPrintTitles`, `@fieldPrintTitles`).
 
+use super::filter::{Button, Filter};
 use super::index::{attr_bool, attr_bool_on, attr_val, next_tag, tag_name};
 use super::merges::{parse_merge_ref, MergeRegion};
 use super::model::MAX_ADDRESSABLE_COL;
@@ -17,7 +22,7 @@ use super::table::{Spot, Spotter};
 
 /// What is read of a part at most: the fields of an axis, and the page fields.
 const MOST_FIELDS: usize = 1 << 14;
-const MOST_PAGE_FIELDS: u32 = 256;
+const MOST_PAGE_FIELDS: usize = 256;
 
 /// What a row or a column with values is (§18.18.43).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -64,8 +69,53 @@ pub(super) struct PivotPart {
     pub(super) pivot: Pivot,
     /// The name of its style.
     pub(super) style: Option<String>,
-    /// The cells of its page fields: a range for each column of them.
-    pub(super) pages: Vec<MergeRegion>,
+    pub(super) filters: Vec<Filter>,
+    pub(super) pages: Vec<PageColumn>,
+}
+
+/// A column of page fields, and their filters.
+pub(super) struct PageColumn {
+    pub(super) cells: MergeRegion,
+    pub(super) filters: Vec<Filter>,
+}
+
+/// A field of the source (§18.10.1.69).
+#[derive(Clone, Copy)]
+struct Field {
+    /// Whether its items share a column with those of the field after it.
+    compact: bool,
+    /// Its button. The field of the values has none.
+    button: Button,
+}
+
+/// The fields of the source, and that of the values, which has no place among them.
+struct Fields {
+    list: Vec<Field>,
+    values: Field,
+}
+
+impl Fields {
+    /// The one that a part names by `field`. A negative number is for the values.
+    fn get(&self, field: i32) -> Field {
+        usize::try_from(field).map_or(self.values, |place| self.list.get(place).copied().unwrap_or(Field { compact: true, button: Some(false) }))
+    }
+
+    /// For each field of an axis, how many columns after the first of them its items are, and
+    /// the button in each of those columns.
+    fn columns(&self, axis: &[i32]) -> (Vec<u32>, Vec<Button>) {
+        let (mut places, mut buttons) = (Vec::new(), Vec::new());
+        let mut shares = false;
+        for field in axis.iter().map(|&field| self.get(field)) {
+            match buttons.last_mut() {
+                // One stands for all fields of its column.
+                Some(button) if shares => *button = field.button.max(*button),
+                _ => buttons.push(field.button),
+            }
+            places.push(buttons.len() as u32 - 1);
+            shares = field.compact;
+        }
+        (places, buttons)
+    }
 }
 
 impl PivotPart {
@@ -74,17 +124,20 @@ impl PivotPart {
     pub(super) fn read(xml: &[u8]) -> Option<Self> {
         let mut pivot = None;
         let mut style = None;
-        // Of each field, whether its items share a column with those of the next one, and the same
-        // of the field of the values, which is not among them.
-        let (mut compact, mut values_compact) = (Vec::new(), false);
-        let (mut row_fields, mut page_fields) = (Vec::new(), 0);
+        let mut fields = Fields { list: Vec::new(), values: Field { compact: false, button: None } };
+        // The numbers of those on rows and on columns, and of those above the table with whether
+        // one item is chosen.
+        let (mut row_fields, mut column_fields, mut page_fields) = (Vec::new(), Vec::new(), Vec::new());
         let (mut page_rows, mut page_cols, mut over_then_down) = (0, 0, false);
+        let mut show_headers = true;
         let (mut from, mut in_extensions, mut on_rows) = (0, 0u32, false);
         while let Some((start, end)) = next_tag(xml, from) {
             from = end + 1;
             let Ok(tag) = std::str::from_utf8(&xml[start..from]) else { break };
             let number = |name| attr_val(tag, name).and_then(|value| value.parse::<u32>().ok());
+            let field = |name| attr_val(tag, name).and_then(|value| value.parse::<i32>().ok()).unwrap_or(-1);
             let is_empty = tag.ends_with("/>");
+            let set_filter = |field: Option<&mut Field>| field.into_iter().for_each(|field| field.button = Some(true));
             match (tag_name(tag.as_bytes()), &mut pivot) {
                 // Newer parts of a field and of the table are in here, called as the older ones.
                 ((b"extLst", false), _) if !is_empty => in_extensions += 1,
@@ -93,7 +146,8 @@ impl PivotPart {
                 _ if in_extensions > 0 => {}
                 ((b"pivotTableDefinition", _), _) => {
                     over_then_down = attr_bool_on(tag, "pageOverThenDown");
-                    values_compact = attr_bool(tag, "compactData", true) && attr_bool_on(tag, "outlineData");
+                    show_headers = attr_bool(tag, "showHeaders", true);
+                    fields.values.compact = attr_bool(tag, "compactData", true) && attr_bool_on(tag, "outlineData");
                 }
                 ((b"location", _), None) => {
                     let cells = parse_merge_ref(attr_val(tag, "ref")?).filter(|cells| cells.first() != (cells.max_row, cells.max_col))?;
@@ -113,12 +167,18 @@ impl PivotPart {
                         last_column: false,
                     }));
                 }
-                ((b"pivotField", _), _) => compact.push(attr_bool(tag, "compact", true) && attr_bool(tag, "outline", true)),
+                ((b"pivotField", _), _) => {
+                    let compact = attr_bool(tag, "compact", true) && attr_bool(tag, "outline", true);
+                    fields.list.push(Field { compact, button: Some(false) });
+                }
+                ((b"item", _), _) if attr_bool_on(tag, "h") => set_filter(fields.list.last_mut()),
+                ((b"filter", _), _) => set_filter(fields.list.get_mut(field("fld") as usize)),
                 ((name @ (b"rowFields" | b"colFields"), _), _) => on_rows = name == b"rowFields",
-                ((b"field", _), _) if on_rows && row_fields.len() < MOST_FIELDS => {
-                    // A negative number is the field of the values.
-                    let field = attr_val(tag, "x").and_then(|field| field.parse::<i32>().ok()).unwrap_or(-1);
-                    row_fields.push(usize::try_from(field).ok());
+                ((b"field", _), _) => {
+                    let axis = if on_rows { &mut row_fields } else { &mut column_fields };
+                    if axis.len() < MOST_FIELDS {
+                        axis.push(field("x"));
+                    }
                 }
                 ((b"rowItems", _), Some((cells, pivot))) if !is_empty => {
                     pivot.rows = lines(xml, &mut from, (cells.max_row + 1 - pivot.first_row) as usize);
@@ -126,7 +186,7 @@ impl PivotPart {
                 ((b"colItems", _), Some((cells, pivot))) if !is_empty => {
                     pivot.cols = lines(xml, &mut from, (cells.max_col + 1 - pivot.first_col) as usize);
                 }
-                ((b"pageField", _), _) => page_fields = MOST_PAGE_FIELDS.min(page_fields + 1),
+                ((b"pageField", _), _) if page_fields.len() < MOST_PAGE_FIELDS => page_fields.push((field("fld"), attr_val(tag, "item").is_some())),
                 ((b"pivotTableStyleInfo", _), Some((_, pivot))) => {
                     style = attr_val(tag, "name").map(str::to_string);
                     pivot.row_headers = attr_bool_on(tag, "showRowHeaders");
@@ -140,14 +200,26 @@ impl PivotPart {
         }
 
         let (cells, mut pivot) = pivot?;
-        let mut col = cells.min_col;
-        for field in row_fields {
-            pivot.row_fields.push(col);
-            let shares = field.map_or(values_compact, |field| compact.get(field).copied().unwrap_or(true));
-            col += u32::from(!shares);
+        let (places, mut row_buttons) = fields.columns(&row_fields);
+        let (_, mut column_buttons) = fields.columns(&column_fields);
+        pivot.row_fields = places.into_iter().map(|place| cells.min_col + place).collect();
+
+        // The captions of the row fields are in the last row of the header, and those of the
+        // column fields above the first items.
+        let mut filters = Vec::new();
+        if show_headers {
+            row_buttons.truncate((pivot.first_col - cells.min_col) as usize);
+            column_buttons.truncate((cells.max_col + 1 - pivot.first_col) as usize);
+            if pivot.first_row > cells.min_row {
+                filters.extend(Filter::with_buttons(pivot.first_row - 1, cells.min_col, &row_buttons));
+            }
+            if pivot.first_items > cells.min_row && pivot.first_items < pivot.first_row {
+                filters.extend(Filter::with_buttons(pivot.first_items - 1, pivot.first_col, &column_buttons));
+            }
         }
-        let pages = page_columns(cells, (page_rows, page_cols), over_then_down, page_fields);
-        Some(PivotPart { cells, pivot, style, pages })
+        let page_buttons = page_fields.iter().map(|&(field, is_chosen)| fields.get(field).button.max(Some(is_chosen)));
+        let pages = page_columns(cells, (page_rows, page_cols), over_then_down, page_buttons);
+        Some(PivotPart { cells, pivot, style, filters, pages })
     }
 }
 
@@ -185,22 +257,30 @@ fn lines(xml: &[u8], from: &mut usize, most: usize) -> Vec<Line> {
     lines
 }
 
-/// The columns of `count` page fields above a pivot table, which have `rows` rows and `cols`
-/// columns of fields. One empty row is below them. Declared: a field has a cell for its label and
-/// one for its value, and one column is free before the next (guessed, not seen in Excel).
-/// Those that do not fit above the table or on the sheet are not there.
-fn page_columns(table: MergeRegion, (rows, cols): (u32, u32), over_then_down: bool, count: u32) -> Vec<MergeRegion> {
-    let mut columns: Vec<MergeRegion> = Vec::new();
+/// The columns of the page fields above a pivot table that have these `buttons`, in `rows` rows
+/// and `cols` columns of fields. One empty row is below them. Declared: a field has a cell for
+/// its label and one for its value, where the button is, and one column is free before the next
+/// (guessed, not seen in Excel). Those that do not fit above the table or on the sheet are not
+/// there.
+fn page_columns(table: MergeRegion, (rows, cols): (u32, u32), over_then_down: bool, buttons: impl Iterator<Item = Button>) -> Vec<PageColumn> {
+    let mut columns: Vec<PageColumn> = Vec::new();
     let Some(top) = table.min_row.checked_sub(rows.saturating_add(1)).filter(|top| *top > 0 && rows > 0 && cols > 0) else { return columns };
-    for field in 0..count {
+    for (field, button) in (0..).zip(buttons) {
         let (row, col) = if over_then_down { (field / cols, field % cols) } else { (field % rows, field / rows) };
         let (row, col) = (top + row, table.min_col + 3 * col);
         if row >= top + rows || col >= MAX_ADDRESSABLE_COL {
             break;
         }
-        match columns.iter_mut().find(|column| column.min_col == col) {
-            Some(column) => column.max_row = row,
-            None => columns.push(MergeRegion { min_row: row, min_col: col, max_row: row, max_col: col + 1 }),
+        let filter = Filter::with_buttons(row, col + 1, &[button]);
+        match columns.iter_mut().find(|column| column.cells.min_col == col) {
+            Some(column) => {
+                column.cells.max_row = row;
+                column.filters.extend(filter);
+            }
+            None => {
+                let cells = MergeRegion { min_row: row, min_col: col, max_row: row, max_col: col + 1 };
+                columns.push(PageColumn { cells, filters: filter.into_iter().collect() });
+            }
         }
     }
     columns

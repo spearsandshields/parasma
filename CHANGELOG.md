@@ -139,9 +139,10 @@ are held stable regardless.
   - No gridlines run through it.
   - The plus and minus signs in front of its items do not show, and neither does a pivot
     table that Excel has yet to fill.
-- Spreadsheets: the header cells of a table with a filter, and those of a sheet's own
-  filter, show a small button, with another sign where a filter is set. It says that
-  there is a filter and does nothing. It is on the screen only, not in print.
+- Spreadsheets: the header cells of a table with a filter, those of a sheet's own filter
+  and the captions of the fields of a pivot table show a small button, with another sign
+  where a filter is set. It says that there is a filter and does nothing. It is on the
+  screen only, not in print.
 - Spreadsheets: conditional formatting shows, on the screen and in print. All kinds of
   rules do, also those that only Excel 2010 and later write:
   - rules that compare a cell with a value or with another cell, that look for a text in

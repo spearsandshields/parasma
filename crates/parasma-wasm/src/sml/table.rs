@@ -10,7 +10,7 @@ use super::heights::RowHeights;
 use super::index::{attr_bool_on, attr_val, next_tag, tag_name, SheetIndex};
 use super::look::Dxf;
 use super::merges::{parse_merge_ref, MergeRegion};
-use super::pivot::{page_spot, Pivot, PivotPart};
+use super::pivot::{page_spot, PageColumn, Pivot, PivotPart};
 use super::table_styles::TableStyles;
 use super::WorkbookPart;
 
@@ -342,12 +342,15 @@ pub(super) fn read_tables(pkg: &mut opc::OpcPackage<'_>, book: &WorkbookPart, mu
                     filters.extend(filter.filter(|filter| !filters.iter().any(|other| other.meets(filter))));
                     continue;
                 }
-                let Some(PivotPart { cells, pivot, style, pages }) = PivotPart::read(&xml).filter(|part| free(&list, part.cells)) else { continue };
+                let Some(part) = PivotPart::read(&xml).filter(|part| free(&list, part.cells)) else { continue };
+                let PivotPart { cells, pivot, style, filters: buttons, pages } = part;
+                filters.extend(buttons);
                 let style = style.and_then(|name| styles.get(&name)).unwrap_or_else(|| none.clone());
                 list.push(Area { cells, style: style.clone(), of: Of::PivotTable(Box::new(pivot)) });
-                for cells in pages {
+                for PageColumn { cells, filters: buttons } in pages {
                     if left > 0 && free(&list, cells) {
                         left -= 1;
+                        filters.extend(buttons);
                         list.push(Area { cells, style: style.clone(), of: Of::PageFields });
                     }
                 }
