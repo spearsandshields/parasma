@@ -218,6 +218,9 @@ impl Notes {
         let mut persons = None;
         let (mut seen, mut repeated, mut left) = (HashSet::new(), 0, MAX_NOTES);
         for index in indexes {
+            if left == 0 {
+                break;
+            }
             let Some(sheet) = book.sheet_part(pkg, index.place) else { continue };
             let mut part = |pkg: &mut opc::OpcPackage<'_>, kind| {
                 let path = pkg.related(&sheet, kind).into_iter().next()?;
