@@ -50,13 +50,11 @@ pub(crate) struct EmfBlit {
 /// A parsed EMF drawing program, cached once per picture part.
 #[derive(Clone, Debug)]
 pub(crate) struct EmfPicture {
-    /// Device-unit drawing extent (drives the placement matrix).
-    pub bounds: RectL,
-    /// `.01mm` frame (retained for degenerate-bounds fallback / metric modes).
-    #[allow(dead_code)]
-    pub frame: RectL,
-    pub szl_device: (i32, i32),
-    pub szl_mm: (i32, i32),
+    /// The part of the plane that fills the picture's place, in device units: what is drawn can
+    /// be smaller, as an icon with room around it is, or larger.
+    pub frame: Xywh,
+    /// The map mode that a replay begins with.
+    pub map: MapState,
     pub records: Vec<EmrRecord>,
     pub blits: Vec<EmfBlit>,
     /// The parent image rel-id, the first of those that name the part — the
@@ -65,15 +63,9 @@ pub(crate) struct EmfPicture {
 }
 
 impl EmfPicture {
-    /// The initial map-mode seed for a fresh replay (MM_TEXT + header device
-    /// metrics so metric map modes can scale).
-    pub(crate) fn map_seed(&self) -> MapState {
-        MapState { szl_device: self.szl_device, szl_mm: self.szl_mm, ..MapState::default() }
-    }
-
     /// The fonts that it sets text in. It can make others, which programs do to select one back.
     pub(crate) fn text_fonts(&self) -> HashSet<LogFont> {
-        let (mut dcs, mut fonts) = (DcStack::new(self.map_seed()), HashSet::new());
+        let (mut dcs, mut fonts) = (DcStack::new(self.map), HashSet::new());
         for record in &self.records {
             match record {
                 EmrRecord::CreateFont(ih, font) => dcs.create(*ih, GdiObject::Font(font.clone())),
@@ -152,6 +144,7 @@ pub(crate) fn parse(bytes: &[u8], left: &mut usize) -> Option<EmfPicture> {
     // szlDevice / szlMillimeters (optional; 0 if the header stopped short).
     let szl_device = (hdr.i32(64).unwrap_or(0), hdr.i32(68).unwrap_or(0));
     let szl_mm = (hdr.i32(72).unwrap_or(0), hdr.i32(76).unwrap_or(0));
+    let map = MapState { szl_device, szl_mm, ..MapState::default() };
 
     let mut records_out: Vec<EmrRecord> = Vec::new();
     let mut blits: Vec<EmfBlit> = Vec::new();
@@ -187,10 +180,8 @@ pub(crate) fn parse(bytes: &[u8], left: &mut usize) -> Option<EmfPicture> {
     }
 
     let pic = EmfPicture {
-        bounds,
-        frame,
-        szl_device,
-        szl_mm,
+        frame: device_frame(&frame, &bounds, &map),
+        map,
         records: records_out,
         blits,
         rel: String::new(),
@@ -201,6 +192,24 @@ pub(crate) fn parse(bytes: &[u8], left: &mut usize) -> Option<EmfPicture> {
         return None;
     }
     Some(pic)
+}
+
+/// `rclFrame` (MS-EMF §2.2.9), which is in hundredths of a millimetre, in device units. The
+/// bounds, whose last row and column are part of them, stand for one that is empty or a file
+/// that does not say how large a device unit is.
+fn device_frame(frame: &RectL, bounds: &RectL, map: &MapState) -> Xywh {
+    let along = |from: i32, to: i32, device: i32, mm: i32| {
+        let unit = f64::from(device) / (f64::from(mm) * 100.0);
+        (f64::from(from) * unit, (f64::from(to) - f64::from(from)) * unit)
+    };
+    let (x, w) = along(frame.left, frame.right, map.szl_device.0, map.szl_mm.0);
+    let (y, h) = along(frame.top, frame.bottom, map.szl_device.1, map.szl_mm.1);
+    if w.is_normal() && h.is_normal() {
+        return (x, y, w, h);
+    }
+    let along = |from: i32, to: i32| (f64::from(from), f64::from(to) - f64::from(from) + 1.0);
+    let ((x, w), (y, h)) = (along(bounds.left, bounds.right), along(bounds.top, bounds.bottom));
+    (x, y, w, h)
 }
 
 /// Decode a blit's DIB (offsets are record-relative) and, on success, register

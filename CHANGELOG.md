@@ -873,6 +873,9 @@ are held stable regardless.
   the reader's computer does not have that font. A wider one stood in, and its letters ran
   into each other. The fonts that only a picture names are loaded too, but for those of
   Chinese, Japanese and Korean, for which the browser has its own.
+- Documents and spreadsheets: an EMF picture with room around what is drawn in it, such as
+  the icon of an embedded file, keeps that room and its proportions. What is drawn was
+  stretched over the whole place, up to eight times as wide as it is.
 - Documents: text after a right tab stop at the right margin stays on its
   line, flush with the margin. Depending on the exact text widths, a rounding
   error could wrap it to a line of its own, as with the right-hand part of a

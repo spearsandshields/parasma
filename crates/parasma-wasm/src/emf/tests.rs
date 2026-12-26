@@ -241,20 +241,20 @@ fn b_f32(v: f32) -> [u8; 4] {
     v.to_le_bytes()
 }
 
-/// Header body (80 bytes) with the given device-unit bounds and (aniso) device
-/// metrics.
-fn header_body(bounds: (i32, i32, i32, i32)) -> Vec<u8> {
+/// Header body (80 bytes) with the frame `frame`, given in device units of which ten are a
+/// millimetre, and the same bounds.
+fn header_body(frame: (i32, i32, i32, i32)) -> Vec<u8> {
     let mut b = Vec::new();
     // rclBounds
-    b.extend_from_slice(&b_i32(bounds.0));
-    b.extend_from_slice(&b_i32(bounds.1));
-    b.extend_from_slice(&b_i32(bounds.2));
-    b.extend_from_slice(&b_i32(bounds.3));
-    // rclFrame (.01mm) — arbitrary
-    b.extend_from_slice(&b_i32(0));
-    b.extend_from_slice(&b_i32(0));
-    b.extend_from_slice(&b_i32(2645));
-    b.extend_from_slice(&b_i32(1322));
+    b.extend_from_slice(&b_i32(frame.0));
+    b.extend_from_slice(&b_i32(frame.1));
+    b.extend_from_slice(&b_i32(frame.2 - 1));
+    b.extend_from_slice(&b_i32(frame.3 - 1));
+    // rclFrame (.01mm)
+    b.extend_from_slice(&b_i32(frame.0 * 10));
+    b.extend_from_slice(&b_i32(frame.1 * 10));
+    b.extend_from_slice(&b_i32(frame.2 * 10));
+    b.extend_from_slice(&b_i32(frame.3 * 10));
     // dSignature " EMF"
     b.extend_from_slice(&b_u32(0x464D_4520));
     b.extend_from_slice(&b_u32(0x0001_0000)); // nVersion
@@ -267,8 +267,8 @@ fn header_body(bounds: (i32, i32, i32, i32)) -> Vec<u8> {
     b.extend_from_slice(&b_u32(0)); // nPalEntries
     b.extend_from_slice(&b_i32(1920)); // szlDevice.cx
     b.extend_from_slice(&b_i32(1080)); // szlDevice.cy
-    b.extend_from_slice(&b_i32(320)); // szlMillimeters.cx
-    b.extend_from_slice(&b_i32(240)); // szlMillimeters.cy
+    b.extend_from_slice(&b_i32(192)); // szlMillimeters.cx
+    b.extend_from_slice(&b_i32(108)); // szlMillimeters.cy
     assert_eq!(b.len(), 80);
     b
 }
@@ -347,10 +347,7 @@ pub(crate) fn synth_emf() -> Vec<u8> {
 fn parses_synthetic_emf_records() {
     let bytes = synth_emf();
     let pic = parse(&bytes).expect("parse should succeed");
-    assert_eq!(pic.bounds.left, 0);
-    assert_eq!(pic.bounds.top, 0);
-    assert_eq!(pic.bounds.right, 100);
-    assert_eq!(pic.bounds.bottom, 50);
+    assert_eq!(pic.frame, (0.0, 0.0, 100.0, 50.0));
 
     // Pen decoded to the expected color + width.
     let pen = pic.records.iter().find_map(|r| match r {
@@ -381,7 +378,7 @@ fn renders_synthetic_emf_to_painter_ops() {
     let bytes = synth_emf();
     let pic = parse(&bytes).unwrap();
     let rec = RecordingPainter::default();
-    // dest is 2× the bounds (200×100 vs 100×50) → placement scale ×2.
+    // dest is 2× the frame (200×100 vs 100×50) → placement scale ×2.
     render::paint(&pic, &rec, &FontCache::new(), 0.0, 0.0, 200.0, 100.0).unwrap();
     let ops = rec.ops();
 
@@ -408,6 +405,29 @@ fn renders_synthetic_emf_to_painter_ops() {
     assert!(ops.iter().any(|o| matches!(o, Op::Font(_))), "font set for text");
 }
 
+/// An icon is drawn with the room around it that its file gives it, and not over all of its
+/// place: the frame of a picture fills that, and its bounds are only what is drawn.
+#[test]
+fn a_picture_fills_its_place_with_its_frame() {
+    let place = |bounds: [i32; 4], frame: [i32; 4], mm: i32| {
+        let mut emf = emf_with(records::EMR_RECTANGLE, &[10, 10, 20, 20].map(b_i32).concat());
+        emf[8..40].copy_from_slice(&[bounds, frame].concat().into_iter().flat_map(b_i32).collect::<Vec<_>>());
+        emf[80..88].copy_from_slice(&[b_i32(mm), b_i32(mm * 1080 / 1920)].concat());
+        let rec = RecordingPainter::default();
+        render::paint(&parse(&emf).unwrap(), &rec, &FontCache::new(), 0.0, 0.0, 200.0, 100.0).unwrap();
+        let corners: Vec<_> = rec.ops().iter().filter_map(|op| match *op {
+            Op::MoveTo(x, y) | Op::LineTo(x, y) => Some((x, y)),
+            _ => None,
+        }).collect();
+        (corners[0], corners[2])
+    };
+    assert_eq!(place([10, 10, 19, 19], [0, 0, 400, 200], 192), ((50.0, 50.0), (100.0, 100.0)));
+    assert_eq!(place([10, 10, 19, 19], [100, 100, 200, 200], 192), ((0.0, 0.0), (200.0, 100.0)));
+    // Without the size of a device unit, or without a frame, by what is drawn.
+    assert_eq!(place([10, 10, 19, 19], [0, 0, 400, 200], 0), ((0.0, 0.0), (200.0, 100.0)));
+    assert_eq!(place([10, 10, 19, 19], [0; 4], 192), ((0.0, 0.0), (200.0, 100.0)));
+}
+
 fn idx(ops: &[Op], target: &Op) -> usize {
     ops.iter().position(|o| o == target).unwrap_or_else(|| panic!("op not found: {target:?} in {ops:?}"))
 }
@@ -415,7 +435,7 @@ fn idx(ops: &[Op], target: &Op) -> usize {
 // ── (composition order) MM_ANISOTROPIC + world transform ────────────────────
 #[test]
 fn composition_order_world_then_map_then_place() {
-    // bounds == dest ⇒ M_place is identity, isolating M_map · M_world.
+    // frame == dest ⇒ M_place is identity, isolating M_map · M_world.
     let mut w = EmfWriter::new();
     w.record(records::EMR_HEADER, &header_body((0, 0, 10, 10)));
     w.record(records::EMR_SETMAPMODE, &b_u32(8)); // MM_ANISOTROPIC
@@ -1100,7 +1120,9 @@ fn font_body(ih: u32, face: &str, charset: u8) -> Vec<u8> {
 pub(crate) fn emf_in_fonts(fonts: &[(&str, u8)]) -> Vec<u8> {
     let mut w = EmfWriter::new();
     w.record(records::EMR_HEADER, &header_body((0, 0, 100, 100)));
-    w.buf[72..88].fill(1); // szlDevice, szlMillimeters
+    // Without rclFrame, szlDevice and szlMillimeters its bounds are its frame.
+    w.buf[24..40].fill(0);
+    w.buf[72..88].fill(0);
     let mut text = ext_text_out_w_body(10, 10, "Hi");
     text[20..28].fill(0); // exScale, eyScale
     for (n, (face, charset)) in fonts.iter().enumerate() {

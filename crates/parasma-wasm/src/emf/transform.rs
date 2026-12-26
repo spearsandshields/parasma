@@ -9,8 +9,8 @@
 //! i.e. the world transform maps logical→page FIRST, the map mode maps
 //! page→device SECOND, and the placement matrix maps device→page-px LAST.
 
-use super::records::{RectL, XForm};
-use crate::engine::transform::Mat;
+use super::records::XForm;
+use crate::engine::transform::{Mat, Xywh};
 
 /// A GDI `XForm` (row-vector `eM11,eM12,eM21,eM22,eDx,eDy`) as our column `Mat`.
 /// Row-vector `p·M` with `x' = x·eM11 + y·eM21 + eDx` ⇒ column `a=eM11, c=eM21,
@@ -117,16 +117,10 @@ impl MapState {
     }
 }
 
-/// Build `M_place` (EMF device units → page px) mapping the header `rclBounds`
-/// into the inline destination rect `(dx,dy,dw,dh)`. Guards a degenerate bounds
-/// rect (zero/negative extent) — falls back to a 1:1 device→dest mapping rather
-/// than dividing by zero.
-pub(crate) fn placement(bounds: &RectL, dx: f64, dy: f64, dw: f64, dh: f64) -> Mat {
-    let bw = (bounds.right - bounds.left) as f64;
-    let bh = (bounds.bottom - bounds.top) as f64;
-    let sx = if bw.abs() > f64::EPSILON { dw / bw } else { 1.0 };
-    let sy = if bh.abs() > f64::EPSILON { dh / bh } else { 1.0 };
-    let e = dx - bounds.left as f64 * sx;
-    let f = dy - bounds.top as f64 * sy;
-    Mat::scale_translate(sx, sy, e, f)
+/// Build `M_place` (device units → page px), which maps the `frame` of a picture onto its place
+/// `dest`. A frame without width or height maps 1:1 rather than divide by zero.
+pub(crate) fn placement(frame: Xywh, dest: Xywh) -> Mat {
+    let scale = |from: f64, to: f64| if from.abs() > f64::EPSILON { to / from } else { 1.0 };
+    let (sx, sy) = (scale(frame.2, dest.2), scale(frame.3, dest.3));
+    Mat::scale_translate(sx, sy, dest.0 - frame.0 * sx, dest.1 - frame.1 * sy)
 }

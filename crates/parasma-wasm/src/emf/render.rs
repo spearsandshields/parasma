@@ -38,9 +38,9 @@ pub(crate) fn paint(
     dw: f64,
     dh: f64,
 ) -> Result<(), JsValue> {
-    let place = super::transform::placement(&pic.bounds, dx, dy, dw, dh);
+    let place = super::transform::placement(pic.frame, (dx, dy, dw, dh));
 
-    let mut dcs = DcStack::new(pic.map_seed());
+    let mut dcs = DcStack::new(pic.map);
     // Whether an accumulated MOVETO/LINETO polyline is awaiting its stroke.
     let mut pending_stroke = false;
 
