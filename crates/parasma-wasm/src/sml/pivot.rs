@@ -148,7 +148,8 @@ impl Fields {
         }).collect();
         for alike in of_axis.chunk_by_mut(|one, next| one.place == next.place) {
             if alike.iter().any(|field| field.has_signs) {
-                (0..).zip(alike).for_each(|(n, field)| field.level = Some(n));
+                // No line names a field after these.
+                (0..=u8::MAX).zip(alike).for_each(|(n, field)| field.level = Some(n));
             }
         }
         of_axis

@@ -219,6 +219,13 @@ fn a_box_lies_in_its_own_cell_or_does_not_show() {
     assert_eq!(count(of_rows(9.0), wrapped(r#"s="11" t="str"><v>one two three</v>"#)), [1; 2], "its first line is above the row");
 }
 
+#[test]
+fn more_fields_than_a_line_can_name_are_no_panic() {
+    let part = pivot(r#"ref="B2:D9" firstHeaderRow="1" firstDataRow="1" firstDataCol="1""#, COMPACT, (&[0; 300], "i i1 i i1"), (&[], "i"), "");
+    let [(_, boxes), _] = views(&open(&named(), &part));
+    assert_eq!(boxes.len(), 4);
+}
+
 /// A merged label is one cell, with its text at the foot.
 #[test]
 fn a_merged_label_has_one_sign() {
