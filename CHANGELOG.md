@@ -330,6 +330,9 @@ are held stable regardless.
   repeats on every page are on every page. All of the sheet was there, and its headings
   on the first page only. An area that a formula works out, as with `OFFSET`, does not
   count. The Grid view shows the whole sheet, as before.
+- Spreadsheets: pictures in the headers and footers of a sheet show in the Pages view, and
+  so do watermarks, which are made of them. They lie below the cells. The first page and the
+  even ones can have others. The texts of headers and footers do not show yet.
 - Spreadsheets: coloured cells next to each other show no thin lines between
   them or along their edges, at any zoom and wherever the sheet is scrolled to.
   Gridlines, borders and the frames of merged cells are sharp there too, and

@@ -191,6 +191,12 @@ pub(crate) fn paint_sheet_page_clipped(
         p.fill_rect(bx, by, bw, bh);
     }
 
+    // ── The pictures of the header and the footer, below all else ─────────────
+    let right = if page.view.chart.is_some() { origin_x + page.content_w } else { page_w - origin_x };
+    for head in &*page.heads {
+        head.paint(p, (origin_x, right), page_h);
+    }
+
     // ── Header gutters: A/B/C column letters + 1/2/3 row numbers ─────────────
     // The gutters live INSIDE the page content box as an ORIGIN SHIFT: the grid
     // content begins at (margin + gutter), not the bare margin. `origin_x`/

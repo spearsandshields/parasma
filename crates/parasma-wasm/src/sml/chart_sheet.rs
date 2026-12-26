@@ -7,7 +7,8 @@
 //!
 //! Declared:
 //! - `sheetView@zoomToFit` (§18.3.1.86) is not followed, as the zoom is the reader's.
-//! - The header and the footer are not on the page, as on that of a worksheet.
+//! - Of the header and the footer only the pictures are on the page ([`super::heads`]), as on
+//!   that of a worksheet.
 
 use std::ops::RangeInclusive;
 

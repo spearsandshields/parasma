@@ -1,6 +1,6 @@
 //! What of a sheet its workbook wants on paper, by two names that Excel gives (§18.2.5): the
 //! areas that are printed (`_xlnm.Print_Area`), and the rows and columns that are on every page
-//! once more (`_xlnm.Print_Titles`).
+//! once more (`_xlnm.Print_Titles`). With it go the pictures around them ([`super::heads`]).
 //!
 //! The standard has no more than these two names. What stands here is what they are for in Excel,
 //! and nothing of it was compared with Excel. Declared:
@@ -10,8 +10,10 @@
 //! - Of whole columns or rows, what is printed ends where the sheet has something last.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use super::formula::{quoted, LONGEST};
+use super::heads::Head;
 use super::index::attr_val;
 use super::links::{area, defined_names, text_at};
 use super::merges::MergeRegion;
@@ -24,7 +26,7 @@ const MOST_REPEATED: u32 = 1_000;
 /// The first and the last of some rows or columns.
 pub(super) type Stretch = (u32, u32);
 
-/// What the names of a workbook say of the pages of a sheet.
+/// What a workbook says of the pages of a sheet.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Prints {
     /// Each begins a page. If there are none, all of the sheet is printed.
@@ -32,10 +34,13 @@ pub(crate) struct Prints {
     /// The rows and the columns that each page after them has once more.
     pub(super) rows: Option<Stretch>,
     pub(super) cols: Option<Stretch>,
+    /// The pictures in the headers and footers of the first page, of the odd ones and of the
+    /// even ones. Set by `SmlRenderer::read_attached`: they are in a part of their own.
+    pub(super) heads: [Rc<[Head]>; 3],
 }
 
 impl Prints {
-    /// Those of the sheets, by their places in the workbook. `names` is the markup after the list
+    /// What the names say of the sheets, by their places in the workbook. `names` is the markup after the list
     /// of sheets. Of two names for the same the first counts.
     pub(super) fn read(names: &[u8]) -> HashMap<usize, Prints> {
         let mut found: HashMap<usize, Prints> = HashMap::new();
@@ -64,6 +69,11 @@ impl Prints {
             }
         }
         found
+    }
+
+    /// The pictures of the page at the place `page_no`, from 0 on.
+    pub(super) fn heads_of(&self, page_no: usize) -> Rc<[Head]> {
+        self.heads[if page_no == 0 { 0 } else { 1 + page_no % 2 }].clone()
     }
 
     /// The areas that are printed of a sheet that has something last in the row and the column

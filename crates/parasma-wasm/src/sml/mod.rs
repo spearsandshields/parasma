@@ -36,6 +36,7 @@ mod fit;
 pub(crate) mod format;
 mod formula;
 pub(crate) mod grid;
+mod heads;
 pub(crate) mod heights;
 mod icons;
 pub(crate) mod index;

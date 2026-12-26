@@ -19,14 +19,16 @@ use ooxml_xml::{RawXmlElement, RawXmlNode};
 use super::controls::{bar, caption_sides, Control, Slider, FACE, LINE_AT, SIZE_PT};
 use super::drawings::image_key;
 use super::format::CellFont;
+use super::heads::{is_head, Heads, MOST_HEADS};
 use super::model::{MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
 use super::notes::{tags, Tag};
 use super::objects::{place_between, AnchorPoint, Common, Place, Shape, SheetObject, What};
+use super::prints::Prints;
 use super::shape_text::{Held, Piece, ShapeText};
 use super::text::CellString;
 use super::SmlRenderer;
 use crate::engine::geom::Insets;
-use crate::engine::images::MediaParts;
+use crate::engine::images::{ImageBytes, MediaParts};
 use crate::engine::opc;
 use crate::engine::raw_xml::{child, raw_attr, xml_local_name};
 use crate::engine::typed_xml::read_raw;
@@ -48,15 +50,15 @@ const MAX_LINES: usize = 100;
 const MAX_SEARCHED: usize = 256 * 1024 * 1024;
 
 impl SmlRenderer {
-    /// Adds what lies on the sheets by their legacy drawings, above what their drawings have. A
-    /// part that was read before counts towards `most_repeated` bytes, and once those are spent
-    /// it is left out.
+    /// Adds what lies on the sheets by their legacy drawings, above what their drawings have, and
+    /// the pictures of their headers and footers. A part that was read before counts towards
+    /// `most_repeated` bytes, and once those are spent it is left out.
     ///
     /// Declared: an object of the legacy drawing lies above one of the drawing. In the file they
     /// are in two lists, and nothing says how they go together.
     pub(super) fn read_attached(&mut self, pkg: &mut opc::OpcPackage<'_>, common: &Rc<Common>, most_repeated: usize) {
         let (mut seen, mut repeated, mut left) = (HashSet::new(), 0, MAX_ATTACHED);
-        let (mut kept, mut media) = (HashSet::new(), MediaParts::default());
+        let (mut pictures, mut heads) = (Pictures::default(), Vec::new());
         // A note that names no font has the one of the cells.
         let plain = Rc::new(CellFont::read(&Default::default(), &self.normal_font, &self.color_ctx));
         let mut items = Items { left: MAX_ITEMS, searched: 0 };
@@ -70,17 +72,29 @@ impl SmlRenderer {
                 continue;
             }
             let tail = Tail::read(&index.xml[index.sheet_data.end..]);
-            // Headers and footers have a part of this kind too.
-            let Some(rel) = rels.get(&tail.drawing).filter(|rel| rel.relationship_type == REL_VML) else { continue };
-            let path = opc::resolve_target(&sheet, &rel.target);
-            let again = !seen.insert(path.clone());
-            if again && repeated > most_repeated {
-                continue;
+            let mut part = |pkg: &mut opc::OpcPackage<'_>, id: &str| {
+                let rel = rels.get(id).filter(|rel| rel.relationship_type == REL_VML)?;
+                let path = opc::resolve_target(&sheet, &rel.target);
+                let again = !seen.insert(path.clone());
+                let xml = if again && repeated > most_repeated { None } else { pkg.read_part(&path) }?;
+                repeated += if again { xml.len() } else { 0 };
+                Some((path, xml))
+            };
+            if let Some((path, xml)) = part(pkg, &tail.heads.drawing) {
+                let (types, shapes) = shapes(&xml, MOST_HEADS, &|open| open.tag.attr("id").is_some_and(is_head));
+                let rels = pkg.rels(&path);
+                let mut key = |id: &str| {
+                    let rel = rels.get(id)?;
+                    let key = image_key(index.place, &format!("hf/{id}"));
+                    pictures.add(pkg, (&path, &rel.target), &key, &mut self.images);
+                    Some(key)
+                };
+                heads.push((own, tail.heads.pictures(&shapes, &VmlShapeTypes::new(&types), &mut key)));
             }
-            let Some(xml) = pkg.read_part(&path) else { continue };
-            repeated += if again { xml.len() } else { 0 };
 
-            let (types, shapes) = shapes(&xml, left);
+            let Some((path, xml)) = part(pkg, &tail.drawing) else { continue };
+            // Nothing is made of a note that hides.
+            let (types, shapes) = shapes(&xml, left, &|open| open.has_data && !open.hides);
             left -= shapes.len();
             let types = VmlShapeTypes::new(&types);
             let rels = pkg.rels(&path);
@@ -103,11 +117,7 @@ impl SmlRenderer {
                         let Some(rel) = imagedata_rel_id(image).and_then(|id| rels.get(id)) else { continue };
                         // The ids of this part can be those of the drawing.
                         let key = image_key(index.place, &format!("vml/{}", rel.id));
-                        if kept.insert(key.clone()) {
-                            let path = opc::resolve_target(&path, &rel.target);
-                            let image = media.picture(&path, &key, &mut || pkg.read_part(&path));
-                            self.images.extend(image.map(|image| (key.clone(), image)));
-                        }
+                        pictures.add(pkg, (&path, &rel.target), &key, &mut self.images);
                         let picture = What::Picture { key, style: look.picture_style() };
                         // What the picture leaves free is in the colour of the shape. Its line
                         // is that of the picture.
@@ -133,6 +143,30 @@ impl SmlRenderer {
                 let drawn = self.drawings.entry(index.name.to_string()).or_default();
                 *drawn = drawn.iter().cloned().chain(more).collect();
             }
+        }
+        for (own, heads) in heads {
+            let prints = &mut self.indexes[own].prints;
+            let Prints { areas, rows, cols, .. } = &**prints;
+            *prints = Rc::new(Prints { areas: areas.clone(), rows: *rows, cols: *cols, heads });
+        }
+    }
+}
+
+/// The pictures that were read for a workbook.
+#[derive(Default)]
+struct Pictures {
+    kept: HashSet<String>,
+    media: MediaParts,
+}
+
+impl Pictures {
+    /// Adds the picture at `target`, as the part `part` names it, to `images` by the key `key`,
+    /// once.
+    fn add(&mut self, pkg: &mut opc::OpcPackage<'_>, (part, target): (&str, &str), key: &str, images: &mut Vec<(String, ImageBytes)>) {
+        if self.kept.insert(key.to_string()) {
+            let path = opc::resolve_target(part, target);
+            let image = self.media.picture(&path, key, &mut || pkg.read_part(&path));
+            images.extend(image.map(|image| (key.to_string(), image)));
         }
     }
 }
@@ -176,6 +210,7 @@ struct Tail {
     /// Such a place is in EMU and goes before the one in the shape, which is in pixels: the two
     /// differ where the screen that wrote them had others.
     places: HashMap<u32, Place>,
+    heads: Heads,
 }
 
 impl Tail {
@@ -191,24 +226,25 @@ impl Tail {
                 tail.places.extend(shape.zip(anchor.as_ref().and_then(|anchor| place_between(anchor, None))));
             }
             b"pageSetup" => tail.prints_notes = tag.attr("cellComments") == Some("asDisplayed"),
-            _ => {}
+            _ => tail.heads.take(xml, &tag),
         });
         tail
     }
 }
 
-/// The shapes of the VML drawing `xml` that have data, at most `most`, and the shape types that
-/// they name. Nothing is made of a note that hides.
+/// The shape or shape type of a VML drawing that begins with `tag` and has not ended yet.
+struct Open<'a> {
+    tag: Tag<'a>,
+    has_data: bool,
+    hides: bool,
+}
+
+/// The shapes of the VML drawing `xml` that `wants` takes, at most `most`, and the shape types
+/// that they name.
 ///
 /// Excel writes a `<br>` in a text without an end. Such a part is no XML, so each shape is read
 /// by itself.
-fn shapes(xml: &[u8], most: usize) -> (Vec<RawXmlElement>, Vec<RawXmlElement>) {
-    /// The shape or shape type that begins with `tag` and has not ended yet.
-    struct Open<'a> {
-        tag: Tag<'a>,
-        has_data: bool,
-        hides: bool,
-    }
+fn shapes(xml: &[u8], most: usize, wants: &dyn Fn(&Open) -> bool) -> (Vec<RawXmlElement>, Vec<RawXmlElement>) {
     let mut open: Option<Open> = None;
     let (mut types, mut named) = (HashMap::new(), HashSet::new());
     let mut shapes = Vec::new();
@@ -222,11 +258,12 @@ fn shapes(xml: &[u8], most: usize) -> (Vec<RawXmlElement>, Vec<RawXmlElement>) {
         }
         // A note without it hides (Part 4 §19.4.2.65).
         (b"Visible", false, Some(open)) => open.hides &= says_no(&tag.content(xml, 16)),
-        (name, true, Some(Open { tag: first, has_data, hides })) if name == first.name => {
+        (name, true, Some(shape)) if name == shape.tag.name => {
+            let first = &shape.tag;
             let markup = &xml[first.at..tag.after];
             if name == b"shapetype" {
                 types.extend(first.attr("id").map(|id| (id, markup)));
-            } else if *has_data && !*hides && shapes.len() < most {
+            } else if shapes.len() < most && wants(shape) {
                 named.extend(first.attr("type").map(|name| name.trim_start_matches('#')));
                 shapes.extend(read_shape(markup));
             }
