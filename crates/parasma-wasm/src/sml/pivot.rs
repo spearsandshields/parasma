@@ -1,0 +1,302 @@
+//! Pivot tables (§18.10.1.73), and which cells each part of their styles is for.
+//!
+//! The sheet has the values of all their cells and what is a cell's own: the indent of a label,
+//! and the formats that a person gave it. The part of the pivot table says which row and which
+//! column is what. So nothing is computed here, and `formats` (§18.10.1.36) is not read.
+//!
+//! Declared, as not drawn: the plus and minus signs in front of the items that have others
+//! inside (`@showDrill`), so that a label is not moved to the right for one, and the frames of
+//! the classic layout (`@gridDropZones`). Labels are not repeated on each printed page
+//! (`@itemPrintTitles`, `@fieldPrintTitles`).
+
+use super::index::{attr_bool, attr_bool_on, attr_val, next_tag, tag_name};
+use super::merges::{parse_merge_ref, MergeRegion};
+use super::model::MAX_ADDRESSABLE_COL;
+use super::table::Element::{self, *};
+use super::table::{Spot, Spotter};
+
+/// What is read of a part at most: the fields of an axis, and the page fields.
+const MOST_FIELDS: usize = 1 << 14;
+const MOST_PAGE_FIELDS: u32 = 256;
+
+/// What a row or a column with values is (§18.18.43).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    Item,
+    Subtotal,
+    Blank,
+    Grand,
+}
+
+/// A row below the header or a column right of the labels (§18.10.1.44 `<i>`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Line {
+    kind: Kind,
+    /// The first and the last of the fields of its axis, by their places from 0, that it names
+    /// an item of. It is in the same items as the line before it of the fields up to there.
+    first: u8,
+    last: u8,
+}
+
+/// A pivot table without its page fields.
+#[derive(Debug, PartialEq)]
+pub(super) struct Pivot {
+    /// The first row below its header, and the first column right of its labels.
+    first_row: u32,
+    first_col: u32,
+    /// The row with the items of the first column field.
+    first_items: u32,
+    rows: Vec<Line>,
+    cols: Vec<Line>,
+    /// For each row field the column with its items.
+    row_fields: Vec<u32>,
+    // What it shows of its style (§18.10.1.74).
+    row_headers: bool,
+    column_headers: bool,
+    row_stripes: bool,
+    column_stripes: bool,
+    last_column: bool,
+}
+
+/// What the part of a pivot table says.
+pub(super) struct PivotPart {
+    pub(super) cells: MergeRegion,
+    pub(super) pivot: Pivot,
+    /// The name of its style.
+    pub(super) style: Option<String>,
+    /// The cells of its page fields: a range for each column of them.
+    pub(super) pages: Vec<MergeRegion>,
+}
+
+impl PivotPart {
+    /// Declared: a pivot table of one cell is none. Excel has yet to fill it, and nothing of it
+    /// is in the file.
+    pub(super) fn read(xml: &[u8]) -> Option<Self> {
+        let mut pivot = None;
+        let mut style = None;
+        // Of each field, whether its items share a column with those of the next one, and the same
+        // of the field of the values, which is not among them.
+        let (mut compact, mut values_compact) = (Vec::new(), false);
+        let (mut row_fields, mut page_fields) = (Vec::new(), 0);
+        let (mut page_rows, mut page_cols, mut over_then_down) = (0, 0, false);
+        let (mut from, mut in_extensions, mut on_rows) = (0, 0u32, false);
+        while let Some((start, end)) = next_tag(xml, from) {
+            from = end + 1;
+            let Ok(tag) = std::str::from_utf8(&xml[start..from]) else { break };
+            let number = |name| attr_val(tag, name).and_then(|value| value.parse::<u32>().ok());
+            let is_empty = tag.ends_with("/>");
+            match (tag_name(tag.as_bytes()), &mut pivot) {
+                // Newer parts of a field and of the table are in here, called as the older ones.
+                ((b"extLst", false), _) if !is_empty => in_extensions += 1,
+                ((b"extLst", true), _) => in_extensions = in_extensions.saturating_sub(1),
+                ((_, true), _) => {}
+                _ if in_extensions > 0 => {}
+                ((b"pivotTableDefinition", _), _) => {
+                    over_then_down = attr_bool_on(tag, "pageOverThenDown");
+                    values_compact = attr_bool(tag, "compactData", true) && attr_bool_on(tag, "outlineData");
+                }
+                ((b"location", _), None) => {
+                    let cells = parse_merge_ref(attr_val(tag, "ref")?).filter(|cells| cells.first() != (cells.max_row, cells.max_col))?;
+                    let first_row = cells.min_row + number("firstDataRow")?.min(cells.max_row - cells.min_row + 1);
+                    (page_rows, page_cols) = (number("rowPageCount").unwrap_or(0), number("colPageCount").unwrap_or(0));
+                    pivot = Some((cells, Pivot {
+                        first_row,
+                        first_col: cells.min_col + number("firstDataCol")?.min(cells.max_col - cells.min_col + 1),
+                        first_items: (cells.min_row.saturating_add(number("firstHeaderRow")?)).min(first_row),
+                        rows: Vec::new(),
+                        cols: Vec::new(),
+                        row_fields: Vec::new(),
+                        row_headers: false,
+                        column_headers: false,
+                        row_stripes: false,
+                        column_stripes: false,
+                        last_column: false,
+                    }));
+                }
+                ((b"pivotField", _), _) => compact.push(attr_bool(tag, "compact", true) && attr_bool(tag, "outline", true)),
+                ((name @ (b"rowFields" | b"colFields"), _), _) => on_rows = name == b"rowFields",
+                ((b"field", _), _) if on_rows && row_fields.len() < MOST_FIELDS => {
+                    // A negative number is the field of the values.
+                    let field = attr_val(tag, "x").and_then(|field| field.parse::<i32>().ok()).unwrap_or(-1);
+                    row_fields.push(usize::try_from(field).ok());
+                }
+                ((b"rowItems", _), Some((cells, pivot))) if !is_empty => {
+                    pivot.rows = lines(xml, &mut from, (cells.max_row + 1 - pivot.first_row) as usize);
+                }
+                ((b"colItems", _), Some((cells, pivot))) if !is_empty => {
+                    pivot.cols = lines(xml, &mut from, (cells.max_col + 1 - pivot.first_col) as usize);
+                }
+                ((b"pageField", _), _) => page_fields = MOST_PAGE_FIELDS.min(page_fields + 1),
+                ((b"pivotTableStyleInfo", _), Some((_, pivot))) => {
+                    style = attr_val(tag, "name").map(str::to_string);
+                    pivot.row_headers = attr_bool_on(tag, "showRowHeaders");
+                    pivot.column_headers = attr_bool_on(tag, "showColHeaders");
+                    pivot.row_stripes = attr_bool_on(tag, "showRowStripes");
+                    pivot.column_stripes = attr_bool_on(tag, "showColStripes");
+                    pivot.last_column = attr_bool_on(tag, "showLastColumn");
+                }
+                _ => {}
+            }
+        }
+
+        let (cells, mut pivot) = pivot?;
+        let mut col = cells.min_col;
+        for field in row_fields {
+            pivot.row_fields.push(col);
+            let shares = field.map_or(values_compact, |field| compact.get(field).copied().unwrap_or(true));
+            col += u32::from(!shares);
+        }
+        let pages = page_columns(cells, (page_rows, page_cols), over_then_down, page_fields);
+        Some(PivotPart { cells, pivot, style, pages })
+    }
+}
+
+/// The lines of the `<rowItems>` or the `<colItems>` whose content begins at `from`, and at
+/// most `most` of them. Puts `from` after what it read.
+fn lines(xml: &[u8], from: &mut usize, most: usize) -> Vec<Line> {
+    let mut lines: Vec<Line> = Vec::new();
+    let mut items = 0u8;
+    while let Some((start, end)) = next_tag(xml, *from) {
+        let Ok(tag) = std::str::from_utf8(&xml[start..=end]) else { break };
+        match tag_name(tag.as_bytes()) {
+            (b"i", false) if lines.len() < most => {
+                let kind = match attr_val(tag, "t") {
+                    None | Some("data") => Kind::Item,
+                    Some("grand") => Kind::Grand,
+                    Some("blank") => Kind::Blank,
+                    // The others name the function of a subtotal.
+                    _ => Kind::Subtotal,
+                };
+                let first = attr_val(tag, "r").and_then(|first| first.parse::<u32>().ok()).unwrap_or(0).min(u8::MAX.into()) as u8;
+                lines.push(Line { kind, first, last: first });
+                items = 0;
+            }
+            (b"x", false) => {
+                if let Some(line) = lines.last_mut() {
+                    line.last = line.first.saturating_add(items);
+                }
+                items = items.saturating_add(1);
+            }
+            (b"i" | b"x", true) => {}
+            _ => break,
+        }
+        *from = end + 1;
+    }
+    lines
+}
+
+/// The columns of `count` page fields above a pivot table, which have `rows` rows and `cols`
+/// columns of fields. One empty row is below them. Declared: a field has a cell for its label and
+/// one for its value, and one column is free before the next (guessed, not seen in Excel).
+/// Those that do not fit above the table or on the sheet are not there.
+fn page_columns(table: MergeRegion, (rows, cols): (u32, u32), over_then_down: bool, count: u32) -> Vec<MergeRegion> {
+    let mut columns: Vec<MergeRegion> = Vec::new();
+    let Some(top) = table.min_row.checked_sub(rows.saturating_add(1)).filter(|top| *top > 0 && rows > 0 && cols > 0) else { return columns };
+    for field in 0..count {
+        let (row, col) = if over_then_down { (field / cols, field % cols) } else { (field % rows, field / rows) };
+        let (row, col) = (top + row, table.min_col + 3 * col);
+        if row >= top + rows || col >= MAX_ADDRESSABLE_COL {
+            break;
+        }
+        match columns.iter_mut().find(|column| column.min_col == col) {
+            Some(column) => column.max_row = row,
+            None => columns.push(MergeRegion { min_row: row, min_col: col, max_row: row, max_col: col + 1 }),
+        }
+    }
+    columns
+}
+
+/// The element for a level of fields, of the three that there are. Declared: after the third
+/// level the second and the third take turns (guessed, not seen in Excel).
+fn level(elements: [Element; 3], field: u8) -> Element {
+    elements[if field < 3 { usize::from(field) } else { 2 - usize::from(field % 2) }]
+}
+
+/// What the style looks at in a cell of a column of page fields, which has the cells `cells`.
+pub(super) fn page_spot(cells: MergeRegion, row: u32, col: u32) -> Spot {
+    let MergeRegion { min_row, min_col, max_row, max_col } = cells;
+    let mut at = Spotter::new(row, col);
+    at.range(WholeTable, (min_row, max_row), (min_col, max_col));
+    at.range(PageFieldLabels, (min_row, max_row), (min_col, min_col));
+    at.range(PageFieldValues, (min_row, max_row), (max_col, max_col));
+    at.spot
+}
+
+impl Pivot {
+    /// What the style looks at in a cell of the pivot table, which has the cells `cells`. The
+    /// stripes of the style have these `sizes`.
+    ///
+    /// The standard names the elements (§18.18.77) and says which goes over which (§18.8.41), but
+    /// not which cells each is for. That is as its pictures of the built-in styles have it: one
+    /// field on columns and two on rows, in the compact form.
+    ///
+    /// Declared, since it is in no picture and was not seen in Excel: the first column has all
+    /// columns of labels and their header too. All rows count in the stripes, also those that do
+    /// not show. Where the row fields have columns of their own, a subheading and a subtotal
+    /// begin in that of their field, and an item with another one right of it in its row is a
+    /// subheading in its own cell alone.
+    pub(super) fn spot(&self, cells: MergeRegion, sizes: [u32; 4], row: u32, col: u32) -> Spot {
+        let MergeRegion { min_row, min_col, max_row, max_col } = cells;
+        let (rows, cols) = ((min_row, max_row), (min_col, max_col));
+        let (header, data) = ((min_row, self.first_row - 1), (self.first_row, max_row));
+        let (labels, values) = ((min_col, self.first_col - 1), (self.first_col, max_col));
+        let mut at = Spotter::new(row, col);
+        at.range(WholeTable, rows, cols);
+        if self.column_stripes {
+            at.column_stripes(sizes, data, values);
+        }
+        if self.row_stripes {
+            at.row_stripes(sizes, &[], data, cols);
+        }
+        if self.row_headers {
+            at.range(FirstColumn, rows, labels);
+        }
+        if self.column_headers {
+            at.range(HeaderRow, header, cols);
+            if self.row_headers {
+                at.range(FirstHeaderCell, (min_row, header.1.saturating_sub(1)), labels);
+            }
+        }
+
+        if let [Some(line), next] = [0, 1].map(|after| self.cols.get((col + after).checked_sub(self.first_col)? as usize)) {
+            let caption = |field: u8| self.first_items + u32::from(field);
+            match line.kind {
+                Kind::Grand if self.last_column => at.range(GrandTotalColumn, (self.first_items, max_row), (col, col)),
+                Kind::Subtotal => {
+                    at.range(level([FirstSubtotalColumn, SecondSubtotalColumn, ThirdSubtotalColumn], line.last), (caption(line.last), max_row), (col, col));
+                }
+                _ => {}
+            }
+            if self.column_headers && line.kind != Kind::Grand && self.first_items <= row && row < self.first_row {
+                // A row for each field, and the last item of a column has the rows below too.
+                let field = line.last.min((row - self.first_items).min(u8::MAX.into()) as u8);
+                let ends = if field == line.last { header.1 } else { row };
+                // The columns of one item are one range.
+                let begins = |line: &Line| line.first <= field;
+                let sides = [begins(line), next.is_none_or(begins), row == caption(field), row == ends];
+                at.sides(level([FirstColumnSubheading, SecondColumnSubheading, ThirdColumnSubheading], field), sides);
+            }
+        }
+
+        if let Some(line) = row.checked_sub(self.first_row).and_then(|place| self.rows.get(place as usize)) {
+            let from = |field: u8| self.row_fields.get(usize::from(field)).copied().unwrap_or(min_col);
+            let subheading = |field: u8| level([FirstRowSubheading, SecondRowSubheading, ThirdRowSubheading], field);
+            match line.kind {
+                Kind::Grand => at.range(TotalRow, (row, row), cols),
+                Kind::Blank => at.range(BlankRow, (row, row), cols),
+                Kind::Subtotal => at.range(level([FirstSubtotalRow, SecondSubtotalRow, ThirdSubtotalRow], line.last), (row, row), (from(line.last), max_col)),
+                Kind::Item if self.row_headers => {
+                    for field in line.first..line.last {
+                        at.range(subheading(field), (row, row), (from(field), from(field)));
+                    }
+                    // Those of the last field have none inside.
+                    if usize::from(line.last) + 1 < self.row_fields.len() {
+                        at.range(subheading(line.last), (row, row), (from(line.last), max_col));
+                    }
+                }
+                Kind::Item => {}
+            }
+        }
+        at.spot
+    }
+}

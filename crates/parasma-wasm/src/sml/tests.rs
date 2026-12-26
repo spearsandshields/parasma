@@ -37,6 +37,7 @@ mod origin_tests;
 mod pane_tests;
 mod part_tests;
 mod period_tests;
+mod pivot_tests;
 mod record_tests;
 mod region_tests;
 mod rule_formula_tests;

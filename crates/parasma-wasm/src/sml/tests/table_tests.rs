@@ -22,12 +22,12 @@ use super::{build_xlsx, calibri_font_cache, CONTENT_TYPES, ROOT_RELS, WORKBOOK};
 
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const ACCENT: &str = "#4472C4";
-const WHITE: &str = "#FFFFFF";
-const BLACK: &str = "#000000";
+pub(super) const WHITE: &str = "#FFFFFF";
+pub(super) const BLACK: &str = "#000000";
 /// Accent 1 with a tint of 0.8, 0.6 and 0.4, as in Excel's palette.
-const PALE: &str = "#D9E1F2";
+pub(super) const PALE: &str = "#D9E1F2";
 const SOFT: &str = "#B4C6E7";
-const LIGHT: &str = "#8EA9DB";
+pub(super) const LIGHT: &str = "#8EA9DB";
 /// The size of a cell where the file names none.
 const CELL: (f64, f64) = (61.0, 20.0);
 
@@ -58,14 +58,22 @@ pub(super) fn open(sheet: &str, tables: &[&str]) -> SmlRenderer {
 
 /// One whose [`styles`] have `more`.
 fn open_with(more: &str, sheet: &str, tables: &[&str]) -> SmlRenderer {
+    open_related(more, sheet, &tables.iter().map(|table| ("table", *table)).collect::<Vec<_>>())
+}
+
+/// The same with parts of any kind, `table` or `pivotTable`, that the sheet leads to. Those that
+/// are the same are one part.
+pub(super) fn open_related(more: &str, sheet: &str, related: &[(&str, &str)]) -> SmlRenderer {
     let rels = |all: &[(&str, String)]| {
         let all: String = (all.iter().zip(1..)).map(|((kind, target), n)| format!(r#"<Relationship Id="rId{n}" Type="{REL}/{kind}" Target="{target}"/>"#)).collect();
         format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{all}</Relationships>"#)
     };
     let book_rels = rels(&[("worksheet", "worksheets/sheet1.xml".into()), ("styles", "styles.xml".into()), ("theme", "theme/theme1.xml".into())]);
-    let sheet_rels = rels(&(1..=tables.len()).map(|n| ("table", format!("../tables/table{n}.xml"))).collect::<Vec<_>>());
+    let place = |part: &(&str, &str)| related.iter().position(|other| other == part).expect("it is one of them");
+    let names: Vec<_> = related.iter().map(|part| (part.0, format!("../parts/part{:04}.xml", place(part)))).collect();
+    let sheet_rels = rels(&names);
     let (styles, sheet) = (styles(more), format!(r#"<worksheet xmlns="{NS}">{sheet}</worksheet>"#));
-    let names: Vec<_> = (1..=tables.len()).map(|n| format!("xl/tables/table{n}.xml")).collect();
+    let names: Vec<_> = names.iter().map(|(_, name)| name.replace("..", "xl")).collect();
     let mut parts = vec![
         ("[Content_Types].xml", CONTENT_TYPES),
         ("_rels/.rels", ROOT_RELS),
@@ -76,16 +84,17 @@ fn open_with(more: &str, sheet: &str, tables: &[&str]) -> SmlRenderer {
         ("xl/worksheets/sheet1.xml", &sheet),
         ("xl/worksheets/_rels/sheet1.xml.rels", &sheet_rels),
     ];
-    parts.extend(names.iter().map(String::as_str).zip(tables.iter().copied()).filter(|(_, xml)| !xml.is_empty()));
+    let there = related.iter().zip(&names).enumerate().filter(|(n, (part, _))| !part.1.is_empty() && place(part) == *n);
+    parts.extend(there.map(|(_, (part, name))| (name.as_str(), part.1)));
     SmlRenderer::from_xlsx(build_xlsx(&parts)).expect("from_xlsx")
 }
 
 /// A sheet that writes only two cells, with room between them for small tables. A page goes
 /// from the one to the other.
-const FAR: &str = r#"<sheetData><row r="1"><c r="A1"/></row><row r="14"><c r="I14"><v>1</v></c></row></sheetData>"#;
+pub(super) const FAR: &str = r#"<sheetData><row r="1"><c r="A1"/></row><row r="14"><c r="I14"><v>1</v></c></row></sheetData>"#;
 
 /// What shows in the middle of the edge above a cell, and of the one at its left.
-fn edges(view: &Drawn, column: u32, row: u32) -> [&str; 2] {
+pub(super) fn edges(view: &Drawn, column: u32, row: u32) -> [&str; 2] {
     let (x, y) = (f64::from(column - 1) * CELL.0, f64::from(row - 1) * CELL.1);
     [view.at(x + 30.0, y + 0.5), view.at(x + 0.5, y + 10.0)]
 }

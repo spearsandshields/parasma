@@ -1,4 +1,5 @@
-//! The tables of a sheet (§18.5.1.2) and which cells each part of their styles is for.
+//! The tables of a sheet (§18.5.1.2) and which cells each part of their styles is for. Its pivot
+//! tables ([`pivot`](super::pivot)) are among them, as their styles are of the same kind.
 
 use std::rc::Rc;
 
@@ -9,15 +10,18 @@ use super::heights::RowHeights;
 use super::index::{attr_bool_on, attr_val, next_tag, tag_name, SheetIndex};
 use super::look::Dxf;
 use super::merges::{parse_merge_ref, MergeRegion};
+use super::pivot::{page_spot, Pivot, PivotPart};
 use super::table_styles::TableStyles;
 use super::WorkbookPart;
 
 /// Relationship type of a table part (sheet rels → `xl/tables/tableN.xml`).
 const REL_TABLE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table";
+/// That of a pivot table part (sheet rels → `xl/pivotTables/pivotTableN.xml`).
+const REL_PIVOT_TABLE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable";
 
-/// The most tables of a workbook that show their styles and the buttons of their filters, and
-/// the most bytes of their parts that are read. Any number of sheets can lead to one part.
-/// Declared: the cells of the tables after that show their own formats alone.
+/// The most tables and pivot tables of a workbook that are read, where each column of page
+/// fields counts too, and the most bytes of their parts. Any number of sheets can lead to one
+/// part. Declared: the cells of those after that show their own formats alone.
 const MOST_TABLES: usize = 4096;
 const MOST_BYTES: usize = 64 << 20;
 
@@ -75,18 +79,84 @@ pub(super) struct TableStyle {
 /// range. Cells for which this is the same get the same from the style.
 pub(super) type Spot = [Option<[bool; 4]>; ELEMENTS];
 
-/// For each of two stripes in turn, of the sizes given, whether the place `at` is the first
-/// one in it and the last, if it is in it at all.
-fn stripes(at: u32, first: u32, second: u32) -> [Option<[bool; 2]>; 2] {
+/// Finds the [`Spot`] of a cell.
+pub(super) struct Spotter {
+    row: u32,
+    col: u32,
+    pub(super) spot: Spot,
+}
+
+impl Spotter {
+    pub(super) fn new(row: u32, col: u32) -> Self {
+        Spotter { row, col, spot: [None; ELEMENTS] }
+    }
+
+    pub(super) fn sides(&mut self, element: Element, sides: [bool; 4]) {
+        self.spot[element as usize] = Some(sides);
+    }
+
+    /// An element takes these rows and columns, given by the first and the last, as one range.
+    pub(super) fn range(&mut self, element: Element, rows: (u32, u32), cols: (u32, u32)) {
+        if let Some(sides) = self.within(rows, cols) {
+            self.sides(element, sides);
+        }
+    }
+
+    fn within(&self, rows: (u32, u32), cols: (u32, u32)) -> Option<[bool; 4]> {
+        let Spotter { row, col, .. } = *self;
+        let is_in = rows.0 <= row && row <= rows.1 && cols.0 <= col && col <= cols.1;
+        is_in.then_some([col == cols.0, col == cols.1, row == rows.0, row == rows.1])
+    }
+
+    /// The column stripes over these rows and columns. Each is a range of its own.
+    pub(super) fn column_stripes(&mut self, sizes: [u32; 4], rows: (u32, u32), cols: (u32, u32)) {
+        if let Some([_, right, top, bottom]) = self.within(rows, cols) {
+            let (first, [begins, ends]) = stripe(self.col - cols.0, sizes[0], sizes[1]);
+            let element = if first { Element::FirstColumnStripe } else { Element::SecondColumnStripe };
+            self.sides(element, [begins, ends || right, top, bottom]);
+        }
+    }
+
+    /// The row stripes over these rows and columns. The rows `hidden` do not count.
+    pub(super) fn row_stripes(&mut self, sizes: [u32; 4], hidden: &[u32], rows: (u32, u32), cols: (u32, u32)) {
+        if let Some([left, right, _, bottom]) = self.within(rows, cols) {
+            let above = |row: u32| hidden.partition_point(|&hidden| hidden < row) as u32;
+            let place = self.row - rows.0 - (above(self.row) - above(rows.0));
+            let (first, [begins, ends]) = stripe(place, sizes[2], sizes[3]);
+            let element = if first { Element::FirstRowStripe } else { Element::SecondRowStripe };
+            self.sides(element, [left, right, begins, ends || bottom]);
+        }
+    }
+}
+
+/// Of two stripes that take turns, of the sizes given, whether the place `at` is in the first,
+/// and whether it is the first and the last place of its stripe.
+fn stripe(at: u32, first: u32, second: u32) -> (bool, [bool; 2]) {
     let at = at % (first + second);
-    let within = |from: u32, to: u32| (from <= at && at < to).then_some([at == from, at + 1 == to]);
-    [within(0, first), within(first, first + second)]
+    let (from, to) = if at < first { (0, first) } else { (first, first + second) };
+    (at < first, [at == from, at + 1 == to])
+}
+
+/// Cells that a style is for.
+#[derive(Debug, PartialEq)]
+struct Area {
+    cells: MergeRegion,
+    style: Rc<TableStyle>,
+    of: Of,
+}
+
+/// What an [`Area`] is.
+#[derive(Debug, PartialEq)]
+enum Of {
+    Table(Table),
+    PivotTable(Box<Pivot>),
+    /// A column of the page fields of a pivot table.
+    PageFields,
 }
 
 /// A table whose style is known.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 struct Table {
-    cells: MergeRegion,
     /// How many of its rows are header rows (§18.5.1.2 `@headerRowCount`), and how many
     /// total rows (`@totalsRowCount`).
     header: u32,
@@ -96,7 +166,6 @@ struct Table {
     last_column: bool,
     row_stripes: bool,
     column_stripes: bool,
-    style: Rc<TableStyle>,
 }
 
 impl Table {
@@ -110,7 +179,7 @@ impl Table {
     /// Measured there too: the formats that the part itself names for the header, the data
     /// and the total row (§18.5.1.2 `@headerRowDxfId` and its like) do not show. That those of
     /// a column (§18.5.1.3) do not either is inferred from that.
-    fn read(xml: &[u8], styles: &mut TableStyles) -> (Option<Self>, Option<Filter>) {
+    fn read(xml: &[u8], styles: &mut TableStyles) -> (Option<Area>, Option<Filter>) {
         let (mut from, mut range, mut filter) = (0, None, None);
         while let Some((start, end)) = next_tag(xml, from) {
             from = end + 1;
@@ -126,17 +195,18 @@ impl Table {
                 }
                 ((b"autoFilter", false), Some((cells, 1.., _))) => filter = Some(Filter::read(&xml[start..], cells)),
                 ((b"tableStyleInfo", false), Some((cells, header, total))) => {
-                    let table = attr_val(tag, "name").and_then(|name| styles.get(name)).map(|style| Table {
-                        cells,
-                        header,
-                        total,
-                        first_column: attr_bool_on(tag, "showFirstColumn"),
-                        last_column: attr_bool_on(tag, "showLastColumn"),
-                        row_stripes: attr_bool_on(tag, "showRowStripes"),
-                        column_stripes: attr_bool_on(tag, "showColumnStripes"),
-                        style,
+                    let area = attr_val(tag, "name").and_then(|name| styles.get(name)).map(|style| {
+                        let table = Table {
+                            header,
+                            total,
+                            first_column: attr_bool_on(tag, "showFirstColumn"),
+                            last_column: attr_bool_on(tag, "showLastColumn"),
+                            row_stripes: attr_bool_on(tag, "showRowStripes"),
+                            column_stripes: attr_bool_on(tag, "showColumnStripes"),
+                        };
+                        Area { cells, style, of: Of::Table(table) }
                     });
-                    return (table, filter);
+                    return (area, filter);
                 }
                 _ => {}
             }
@@ -144,8 +214,8 @@ impl Table {
         (None, filter)
     }
 
-    /// What the style looks at in a cell of the table, on a sheet whose rows `hidden` do
-    /// not show.
+    /// What the style looks at in a cell of the table, which has the cells `cells`, on a sheet
+    /// whose rows `hidden` do not show. The stripes of the style have these `sizes`.
     ///
     /// Measured in Excel for Mac: which cells each element is for, and that the stripes
     /// count the rows that show. They begin below the header and end above the total row. The
@@ -157,53 +227,41 @@ impl Table {
     /// its own. Declared, and not seen either: the range ends with its last row and column
     /// of the file, whether they show or not, so a hidden one takes its line along. Hidden
     /// columns count in the stripes.
-    fn spot(&self, hidden: &[u32], row: u32, col: u32) -> Spot {
-        let MergeRegion { min_row, min_col, max_row, max_col } = self.cells;
+    fn spot(&self, cells: MergeRegion, sizes: [u32; 4], hidden: &[u32], row: u32, col: u32) -> Spot {
+        let MergeRegion { min_row, min_col, max_row, max_col } = cells;
         let (rows, cols) = ((min_row, max_row), (min_col, max_col));
         let data = (min_row + self.header, max_row - self.total);
-        let is_data = data.0 <= row && row <= data.1;
-        let within = |shows: bool, rows: (u32, u32), cols: (u32, u32)| {
-            let in_range = rows.0 <= row && row <= rows.1 && cols.0 <= col && col <= cols.1;
-            (shows && in_range).then_some([col == cols.0, col == cols.1, row == rows.0, row == rows.1])
-        };
-        let sizes = self.style.stripes;
-        let [first_columns, second_columns] = if self.column_stripes && is_data { stripes(col - min_col, sizes[0], sizes[1]) } else { [None; 2] };
-        let [first_rows, second_rows] = if self.row_stripes && is_data {
-            let above = |row: u32| hidden.partition_point(|&hidden| hidden < row) as u32;
-            stripes(row - data.0 - (above(row) - above(data.0)), sizes[2], sizes[3])
-        } else {
-            [None; 2]
-        };
-        let columns = |stripe: Option<[bool; 2]>| stripe.map(|[left, right]| [left, right || col == max_col, row == data.0, row == data.1]);
-        let bands = |stripe: Option<[bool; 2]>| stripe.map(|[top, bottom]| [col == min_col, col == max_col, top, bottom || row == data.1]);
         let (header, total) = ((min_row, data.0 - 1), (data.1 + 1, max_row));
-        let (first, last) = ((min_col, min_col), (max_col, max_col));
-        let mut spot = [None; ELEMENTS];
-        for (element, sides) in [
-            (Element::WholeTable, within(true, rows, cols)),
-            (Element::FirstColumnStripe, columns(first_columns)),
-            (Element::SecondColumnStripe, columns(second_columns)),
-            (Element::FirstRowStripe, bands(first_rows)),
-            (Element::SecondRowStripe, bands(second_rows)),
-            (Element::LastColumn, within(self.last_column, rows, last)),
-            (Element::FirstColumn, within(self.first_column, rows, first)),
-            (Element::HeaderRow, within(true, header, cols)),
-            (Element::TotalRow, within(true, total, cols)),
-            (Element::FirstHeaderCell, within(self.first_column, header, first)),
-            (Element::LastHeaderCell, within(self.last_column, header, last)),
-            (Element::FirstTotalCell, within(self.first_column, total, first)),
-            (Element::LastTotalCell, within(self.last_column, total, last)),
-        ] {
-            spot[element as usize] = sides;
+        let mut at = Spotter::new(row, col);
+        at.range(Element::WholeTable, rows, cols);
+        at.range(Element::HeaderRow, header, cols);
+        at.range(Element::TotalRow, total, cols);
+        if self.column_stripes {
+            at.column_stripes(sizes, data, cols);
         }
-        spot
+        if self.row_stripes {
+            at.row_stripes(sizes, hidden, data, cols);
+        }
+        if self.first_column {
+            let first = (min_col, min_col);
+            at.range(Element::FirstColumn, rows, first);
+            at.range(Element::FirstHeaderCell, header, first);
+            at.range(Element::FirstTotalCell, total, first);
+        }
+        if self.last_column {
+            let last = (max_col, max_col);
+            at.range(Element::LastColumn, rows, last);
+            at.range(Element::LastHeaderCell, header, last);
+            at.range(Element::LastTotalCell, total, last);
+        }
+        at.spot
     }
 }
 
-/// The tables of a sheet that have a style, by their numbers from 0. No two share a cell.
+/// The areas of a sheet that have a style, by their numbers from 0. No two share a cell.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Tables {
-    list: Vec<Table>,
+    list: Vec<Area>,
     /// The rows of the sheet that do not show, in order.
     hidden: Vec<u32>,
 }
@@ -212,8 +270,8 @@ impl Tables {
     /// Those that have a cell in `row` and in the columns from the first to the last of
     /// `cols`, and the columns of each there.
     pub(super) fn over_row(&self, row: u32, cols: (u32, u32)) -> impl Iterator<Item = (u16, (u32, u32))> + '_ {
-        let over = (0..).zip(&self.list).filter(move |(_, table)| table.cells.meets((row, row), cols));
-        over.map(move |(number, table)| (number, (table.cells.min_col.max(cols.0), table.cells.max_col.min(cols.1))))
+        let over = (0..).zip(&self.list).filter(move |(_, area)| area.cells.meets((row, row), cols));
+        over.map(move |(number, area)| (number, (area.cells.min_col.max(cols.0), area.cells.max_col.min(cols.1))))
     }
 
     /// The one that has a cell.
@@ -222,45 +280,73 @@ impl Tables {
     }
 
     pub(super) fn spot(&self, number: u16, row: u32, col: u32) -> Spot {
-        self.list[usize::from(number)].spot(&self.hidden, row, col)
+        let Area { cells, style, of } = &self.list[usize::from(number)];
+        match of {
+            Of::Table(table) => table.spot(*cells, style.stripes, &self.hidden, row, col),
+            Of::PivotTable(pivot) => pivot.spot(*cells, style.stripes, row, col),
+            Of::PageFields => page_spot(*cells, row, col),
+        }
     }
 
     pub(super) fn style(&self, number: u16) -> &TableStyle {
         &self.list[usize::from(number)].style
     }
 
-    /// The last column up to which the cells of a row after column `col` of a table are at
-    /// the same [`Spot`] as the one there.
+    /// The last column up to which the cells of a row after column `col` of an area are at
+    /// the same [`Spot`] as the one there. Of a pivot table that is not looked for.
     pub(super) fn alike_to(&self, number: u16, col: u32) -> u32 {
-        let table = &self.list[usize::from(number)];
-        let MergeRegion { min_col, max_col, .. } = table.cells;
-        if table.column_stripes || col == min_col || col == max_col { col } else { max_col - 1 }
+        let Area { cells: MergeRegion { min_col, max_col, .. }, of, .. } = &self.list[usize::from(number)];
+        match of {
+            Of::Table(table) if !table.column_stripes && col != *min_col && col != *max_col => max_col - 1,
+            _ => col,
+        }
     }
 }
 
-/// Gives the sheets of `book` that have an index their tables and all their filters. What
-/// cannot be read is no table. Declared: of two that share a cell the one whose part comes
-/// first by its name counts. The standard does not say, and Excel makes no such tables.
+/// Gives the sheets of `book` that have an index their tables and pivot tables, and all their
+/// filters. What cannot be read is no table. Declared: of two that share a cell the one whose
+/// part comes first by its name counts, and tables before pivot tables. The standard does not
+/// say, and Excel makes no such tables.
+///
+/// Declared: a pivot table that names no style, or one that nobody knows, has none. The
+/// standard does not say; for tables Excel does that ([`Table::read`]).
 pub(super) fn read_tables(pkg: &mut opc::OpcPackage<'_>, book: &WorkbookPart, mut styles: TableStyles, indexes: &mut [SheetIndex]) {
-    let (mut tables, mut bytes) = (0, 0);
+    let (mut left, mut bytes) = (MOST_TABLES, 0);
+    let none = Rc::new(TableStyle { looks: Default::default(), stripes: [1; 4] });
     for index in indexes {
-        let (mut list, mut filters): (Vec<Table>, Vec<Filter>) = Default::default();
-        let parts = book.sheet_part(pkg, index.place).map(|sheet| pkg.related(&sheet, REL_TABLE));
-        for part in parts.into_iter().flatten() {
-            if tables == MOST_TABLES || bytes > MOST_BYTES {
-                break;
+        let (mut list, mut filters): (Vec<Area>, Vec<Filter>) = Default::default();
+        let sheet = book.sheet_part(pkg, index.place);
+        for relationship in [REL_TABLE, REL_PIVOT_TABLE] {
+            let mut parts = sheet.as_ref().map_or_else(Vec::new, |sheet| pkg.related(sheet, relationship));
+            // They are in order, and any number of relationships can lead to one part.
+            parts.dedup();
+            for part in parts {
+                if left == 0 || bytes > MOST_BYTES {
+                    break;
+                }
+                let Some(xml) = pkg.read_part(&part) else { continue };
+                left -= 1;
+                bytes += xml.len();
+                let free = |list: &[Area], cells: MergeRegion| {
+                    let MergeRegion { min_row, min_col, max_row, max_col } = cells;
+                    !list.iter().any(|other| other.cells.meets((min_row, max_row), (min_col, max_col)))
+                };
+                if relationship == REL_TABLE {
+                    let (area, filter) = Table::read(&xml, &mut styles);
+                    list.extend(area.filter(|area| free(&list, area.cells)));
+                    filters.extend(filter.filter(|filter| !filters.iter().any(|other| other.meets(filter))));
+                    continue;
+                }
+                let Some(PivotPart { cells, pivot, style, pages }) = PivotPart::read(&xml).filter(|part| free(&list, part.cells)) else { continue };
+                let style = style.and_then(|name| styles.get(&name)).unwrap_or_else(|| none.clone());
+                list.push(Area { cells, style: style.clone(), of: Of::PivotTable(Box::new(pivot)) });
+                for cells in pages {
+                    if left > 0 && free(&list, cells) {
+                        left -= 1;
+                        list.push(Area { cells, style: style.clone(), of: Of::PageFields });
+                    }
+                }
             }
-            let Some(xml) = pkg.read_part(&part) else { continue };
-            bytes += xml.len();
-            let (mut table, mut filter) = Table::read(&xml, &mut styles);
-            table.take_if(|table| {
-                let MergeRegion { min_row, min_col, max_row, max_col } = table.cells;
-                list.iter().any(|other| other.cells.meets((min_row, max_row), (min_col, max_col)))
-            });
-            filter.take_if(|filter| filters.iter().any(|other| other.meets(filter)));
-            tables += usize::from(table.is_some() || filter.is_some());
-            list.extend(table);
-            filters.extend(filter);
         }
         if !list.is_empty() {
             let hidden = RowHeights::new(index.default_row_height_pt, index.given_heights()).hidden().collect();

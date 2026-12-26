@@ -130,6 +130,14 @@ are held stable regardless.
     for the corner cells.
   - What a cell has of its own goes before the table's style. The stripes go on evenly
     where rows are hidden.
+- Spreadsheets: a pivot table shows its style, on the screen and in print. It was a
+  block of plain cells.
+  - Its header, its subheadings, subtotals and grand totals and its page fields have their
+    colours, their lines and their bold text, in the compact, the outline and the tabular
+    form.
+  - All 84 styles that are built into Excel show, and those that a workbook defines itself.
+  - The plus and minus signs in front of its items do not show, and neither does a pivot
+    table that Excel has yet to fill.
 - Spreadsheets: the header cells of a table with a filter, and those of a sheet's own
   filter, show a small button, with another sign where a filter is set. It says that
   there is a filter and does nothing. It is on the screen only, not in print.

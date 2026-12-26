@@ -1,0 +1,336 @@
+//! Pivot tables (§18.10.1.73): which cells each element of their style shows in, in each form
+//! that a pivot table can have.
+
+use super::look_tests::{views, NS};
+use super::rule_tests::{ground, PAPER, YELLOW};
+use super::table_tests::{edges, open_related, table, FAR, LIGHT, PALE};
+use super::{calibri_font_cache, SmlRenderer};
+
+/// The elements that a style can have for a pivot table (§18.18.77), each with the letter that
+/// stands for it here. The later goes over the earlier (§18.8.41).
+const ELEMENTS: [(char, &str); 25] = [
+    ('w', "wholeTable"),
+    ('p', "pageFieldLabels"),
+    ('v', "pageFieldValues"),
+    ('m', "firstColumnStripe"),
+    ('n', "secondColumnStripe"),
+    ('r', "firstRowStripe"),
+    ('s', "secondRowStripe"),
+    ('f', "firstColumn"),
+    ('H', "headerRow"),
+    ('h', "firstHeaderCell"),
+    ('x', "firstSubtotalColumn"),
+    ('y', "secondSubtotalColumn"),
+    ('z', "thirdSubtotalColumn"),
+    ('_', "blankRow"),
+    ('a', "firstSubtotalRow"),
+    ('b', "secondSubtotalRow"),
+    ('c', "thirdSubtotalRow"),
+    ('A', "firstColumnSubheading"),
+    ('B', "secondColumnSubheading"),
+    ('C', "thirdColumnSubheading"),
+    ('1', "firstRowSubheading"),
+    ('2', "secondRowSubheading"),
+    ('3', "thirdRowSubheading"),
+    ('L', "lastColumn"),
+    ('T', "totalRow"),
+];
+
+const COMPACT: &str = "";
+const OUTLINE: &str = r#" compact="0""#;
+const TABULAR: &str = r#" compact="0" outline="0""#;
+const ALL: &str = r#"showRowHeaders="1" showColHeaders="1" showLastColumn="1""#;
+
+/// The lines of one axis: `i` for an item, `s` for a subtotal, `b` for a blank line and `g` for
+/// a grand total, then how many fields it takes from the line before and how many it names.
+fn lines(name: &str, lines: &str) -> String {
+    let line = |line: &str| {
+        let kind = match &line[..1] { "s" => r#" t="default""#, "b" => r#" t="blank""#, "g" => r#" t="grand""#, _ => "" };
+        let (same, named) = (line.get(1..2).unwrap_or("0"), line.get(2..3).map_or(1, |n| n.parse().expect("a digit")));
+        format!(r#"<i{kind} r="{same}">{}</i>"#, r#"<x v="1"/>"#.repeat(named))
+    };
+    format!("<{name}>{}</{name}>", lines.split(' ').map(line).collect::<String>())
+}
+
+/// The part of a pivot table: its place, the form of all its fields, the fields of each axis with
+/// its lines, and what follows them. Field -2 is that of the values.
+fn pivot(location: &str, form: &str, rows: (&[i32], &str), cols: (&[i32], &str), more: &str) -> String {
+    let axis = |name: &str, (of, items): (&[i32], &str)| {
+        let of: String = of.iter().map(|field| format!(r#"<field x="{field}"/>"#)).collect();
+        format!("<{name}Fields>{of}</{name}Fields>{}", lines(&format!("{name}Items"), items))
+    };
+    let of_values = if form == COMPACT { r#" outlineData="1""# } else { r#" compactData="0""# };
+    let fields = format!(r#"<pivotField{form}><items><item x="0"/><item t="default"/></items></pivotField>"#).repeat(6);
+    format!(
+        r#"<pivotTableDefinition xmlns="{NS}" name="P"{of_values}><location {location}/><pivotFields>{fields}</pivotFields>{}{}{more}</pivotTableDefinition>"#,
+        axis("row", rows),
+        axis("col", cols),
+    )
+}
+
+fn style(shows: &str) -> String {
+    format!(r#"<pivotTableStyleInfo name="Look" {shows}/>"#)
+}
+
+/// One with two fields on rows and one on columns, at B2:E10.
+fn usual(more: &str) -> String {
+    pivot(r#"ref="B2:E10" firstHeaderRow="1" firstDataRow="2" firstDataCol="1""#, COMPACT, (&[0, 1], "i01 i11 i11 i01 i11 i11 g"), (&[2], "i01 i01 g"), more)
+}
+
+/// A workbook with parts of these kinds, whose style Look gives a colour to each of the `letters`.
+fn open(letters: &str, sheet: &str, related: &[(&str, &str)]) -> SmlRenderer {
+    let of_style = || (0..).zip(ELEMENTS).filter(|(_, (letter, _))| letters.contains(*letter));
+    let looks: String = of_style().map(|(n, _)| format!(r#"<dxf><fill><patternFill><bgColor rgb="FF0000{:02X}"/></patternFill></fill></dxf>"#, n + 1)).collect();
+    // The workbook has two other formats of this kind.
+    let elements: String = of_style().zip(2..).map(|((_, (_, name)), id)| format!(r#"<tableStyleElement type="{name}" dxfId="{id}"/>"#)).collect();
+    let more = format!(r#"{looks}</dxfs><tableStyles><tableStyle name="Look">{elements}</tableStyle></tableStyles>"#);
+    open_related(&more, sheet, related)
+}
+
+/// The letter of the element whose colour shows in each cell of the first `rows` rows and `cols`
+/// columns, on the grid and on paper. A dot is for none, and an `o` for the cell's own fill.
+fn seen(r: &SmlRenderer, rows: u32, cols: u32) -> Vec<String> {
+    let [on_grid, on_paper] = views(r, &calibri_font_cache()).map(|view| {
+        let letter = |color: &str| match color {
+            PAPER => '.',
+            YELLOW => 'o',
+            _ => u8::from_str_radix(&color[5..], 16).ok().and_then(|n| ELEMENTS.get(usize::from(n) - 1)).map_or('?', |(letter, _)| *letter),
+        };
+        (1..=rows).map(|row| (1..=cols).map(|col| letter(ground(&view, col, row))).collect()).collect::<Vec<String>>()
+    });
+    assert_eq!(on_grid, on_paper, "the grid and paper");
+    on_grid
+}
+
+#[track_caller]
+fn check(part: &str, letters: &str, expected: &[&str]) {
+    let r = open(letters, FAR, &[("pivotTable", part)]);
+    assert_eq!(seen(&r, expected.len() as u32, expected[0].len() as u32), expected);
+}
+
+/// All but the stripes and those that lie below others everywhere.
+const STRONG: &str = "wfHhxyz_abcABC123LT";
+
+#[test]
+fn a_compact_pivot_table_has_subheadings_and_totals() {
+    check(&usual(&style(ALL)), STRONG, &[
+        "......",
+        ".hHHH.",
+        ".HAAL.",
+        ".111L.",
+        ".fwwL.",
+        ".fwwL.",
+        ".111L.",
+        ".fwwL.",
+        ".fwwL.",
+        ".TTTT.",
+        "......",
+    ]);
+}
+
+/// In the first the labels of both fields are in one row, and in the second each has its own.
+/// The subtotals are below their items.
+#[test]
+fn fields_with_columns_of_their_own_begin_there() {
+    let at = r#"ref="B2:F11" firstHeaderRow="1" firstDataRow="2" firstDataCol="3""#;
+    let cols: (&[i32], &str) = (&[3], "i01 g");
+    check(&pivot(at, TABULAR, (&[0, 1, 2], "i03 i21 s11 i12 s11 s01 b01 g"), cols, &style(ALL)), STRONG, &[
+        ".......",
+        ".hhhHH.",
+        ".HHHAL.",
+        ".12fwL.",
+        ".fffwL.",
+        ".fbbbL.",
+        ".f2fwL.",
+        ".fbbbL.",
+        ".aaaaL.",
+        ".____L.",
+        ".TTTTT.",
+        ".......",
+    ]);
+    check(&pivot(at, OUTLINE, (&[0, 1, 2], "i01 i11 i21 i21 s11 s01 b01 g"), cols, &style(ALL)), STRONG, &[
+        ".......",
+        ".hhhHH.",
+        ".HHHAL.",
+        ".1111L.",
+        ".f222L.",
+        ".fffwL.",
+        ".fffwL.",
+        ".fbbbL.",
+        ".aaaaL.",
+        ".____L.",
+        ".TTTTT.",
+        ".......",
+    ]);
+}
+
+#[test]
+fn a_level_after_the_third_has_the_look_of_the_second_or_the_third() {
+    let at = r#"ref="B2:C12" firstHeaderRow="1" firstDataRow="1" firstDataCol="1""#;
+    let part = pivot(at, COMPACT, (&[0, 1, 2, 3, 4, 5], "i01 i11 i21 i31 i41 i51 s41 s31 s21 s01"), (&[], "i00"), &style(ALL));
+    check(&part, STRONG, &["....", ".HH.", ".11.", ".22.", ".33.", ".22.", ".33.", ".fw.", ".cc.", ".bb.", ".cc.", ".aa.", "...."]);
+}
+
+/// A subtotal begins in the row of its caption, and the caption is a subheading.
+#[test]
+fn columns_have_subheadings_and_subtotals_too() {
+    let at = r#"ref="B2:I7" firstHeaderRow="1" firstDataRow="3" firstDataCol="1""#;
+    let part = pivot(at, COMPACT, (&[0], "i01 i01 g"), (&[1, 2], "i02 i11 s01 i02 i11 s01 g"), &style(ALL));
+    check(&part, STRONG, &["..........", ".hHHHHHHH.", ".hAAAAAAL.", ".HBBABBAL.", ".fwwxwwxL.", ".fwwxwwxL.", ".TTTTTTTT.", ".........."]);
+    // Without the subheadings the subtotals show up to their captions.
+    check(&part, "Hxy", &["..........", ".HHHHHHHH.", ".HHHxHHxH.", ".HHHxHHxH.", "....x..x..", "....x..x..", "....x..x..", ".........."]);
+}
+
+#[test]
+fn several_values_have_captions_on_columns_or_on_rows() {
+    let on_cols = pivot(r#"ref="B2:D5" firstHeaderRow="0" firstDataRow="1" firstDataCol="1""#, COMPACT, (&[0], "i01 i01 g"), (&[-2], "i01 i01"), &style(ALL));
+    check(&on_cols, STRONG, &[".....", ".HAA.", ".fww.", ".fww.", ".TTT.", "....."]);
+    let at = |labels: u32| format!(r#"ref="B2:{}8" firstHeaderRow="1" firstDataRow="1" firstDataCol="{labels}""#, ["C", "D"][labels as usize - 1]);
+    let on_rows = pivot(&at(1), COMPACT, (&[-2, 0], "i01 i11 i11 i01 i11 i11"), (&[], "i00"), &style(ALL));
+    check(&on_rows, STRONG, &["....", ".HH.", ".11.", ".fw.", ".fw.", ".11.", ".fw.", ".fw.", "...."]);
+    let on_rows = pivot(&at(2), TABULAR, (&[-2, 0], "i02 i11 i11 i02 i11 i11"), (&[], "i00"), &style(ALL));
+    check(&on_rows, STRONG, &[".....", ".HHH.", ".1fw.", ".ffw.", ".ffw.", ".1fw.", ".ffw.", ".ffw.", "....."]);
+}
+
+/// The five switches (§18.10.1.74), each off where the four others are on, and then on alone.
+#[test]
+fn each_switch_takes_its_elements_away() {
+    let names = ["showRowHeaders", "showColHeaders", "showLastColumn", "showRowStripes", "showColStripes"];
+    let shown = |is_on: &dyn Fn(usize) -> bool| {
+        let shows: String = (names.iter().enumerate()).map(|(n, name)| format!(r#"{name}="{}" "#, u32::from(is_on(n)))).collect();
+        let r = open("mnrsfHhA1LT", FAR, &[("pivotTable", &usual(&style(&shows)))]);
+        seen(&r, 10, 5).into_iter().skip(1).map(|row| row[1..].to_string()).collect::<Vec<_>>()
+    };
+    let expected: [(&str, [&str; 9]); 5] = [
+        ("showRowHeaders", ["HHHH", "HAAL", "rrrL", "sssL", "rrrL", "sssL", "rrrL", "sssL", "TTTT"]),
+        ("showColHeaders", ["f...", "f..L", "111L", "fssL", "frrL", "111L", "frrL", "fssL", "TTTT"]),
+        ("showLastColumn", ["hHHH", "HAAH", "1111", "fsss", "frrr", "1111", "frrr", "fsss", "TTTT"]),
+        ("showRowStripes", ["hHHH", "HAAL", "111L", "fmnL", "fmnL", "111L", "fmnL", "fmnL", "TTTT"]),
+        ("showColStripes", ["hHHH", "HAAL", "111L", "fssL", "frrL", "111L", "frrL", "fssL", "TTTT"]),
+    ];
+    for (n, (name, cells)) in expected.into_iter().enumerate() {
+        assert_eq!(shown(&|switch| switch != n), cells, "{name} off");
+    }
+    assert_eq!(shown(&|switch| switch == 4), ["....", "....", ".mnm", ".mnm", ".mnm", ".mnm", ".mnm", ".mnm", "TTTT"], "column stripes alone");
+}
+
+/// One empty row is between them and the table.
+#[test]
+fn page_fields_stand_above_their_table() {
+    let part = |rows: u32, cols: u32, count: usize, attributes: &str, at: &str| {
+        let location = format!(r#"ref="{at}" firstHeaderRow="1" firstDataRow="1" firstDataCol="1" rowPageCount="{rows}" colPageCount="{cols}""#);
+        let fields = r#"<pageField fld="4" hier="-1"/>"#.repeat(count);
+        let part = pivot(&location, COMPACT, (&[0], "i01 g"), (&[], "i00"), &format!("<pageFields>{fields}</pageFields>{}", style(ALL)));
+        part.replacen("<pivotTableDefinition", &format!("<pivotTableDefinition {attributes}"), 1)
+    };
+    let table = [".HH......", ".fw......", ".TT......"];
+    let cases: [(String, &[&str]); 6] = [
+        (part(1, 1, 1, "", "B6:C8"), &[".........", ".........", ".........", ".pv......", "........."]),
+        (part(2, 2, 3, "", "B6:C8"), &[".........", ".........", ".pv.pv...", ".pv......", "........."]),
+        (part(2, 2, 3, r#"pageOverThenDown="1""#, "B6:C8"), &[".........", ".........", ".pv.pv...", ".pv......", "........."]),
+        (part(3, 2, 4, "", "B6:C8"), &[".........", ".pv.pv...", ".pv......", ".pv......", "........."]),
+        (part(3, 2, 4, r#"pageOverThenDown="1""#, "B6:C8"), &[".........", ".pv.pv...", ".pv.pv...", ".........", "........."]),
+        // There is no room for them.
+        (part(5, 1, 5, "", "B6:C8"), &["........."; 5]),
+    ];
+    for (n, (part, above)) in cases.iter().enumerate() {
+        let r = open("wfHhT1pv", FAR, &[("pivotTable", part)]);
+        assert_eq!(seen(&r, 8, 9), [*above, &table].concat(), "case {n}");
+    }
+}
+
+#[test]
+fn what_a_cell_has_of_its_own_goes_before_its_pivot_table() {
+    let sheet = r#"<sheetData><row r="1"><c r="A1"/></row><row r="4"><c r="B4" s="1"/><c r="C4"/></row><row r="14"><c r="I14"/></row></sheetData>"#;
+    let r = open(STRONG, sheet, &[("pivotTable", &usual(&style(ALL)))]);
+    assert_eq!(seen(&r, 5, 5)[2..], [".HAAL", ".o11L", ".fwwL"][..]);
+}
+
+/// A part that says less than it should shows what is known, and one that says more no more than
+/// its cells.
+#[test]
+fn a_part_that_does_not_fit_its_cells_shows_what_it_can() {
+    let at = r#"ref="B2:C4" firstHeaderRow="1" firstDataRow="1" firstDataCol="1""#;
+    let plain = [".....", ".HH..", ".fw..", ".fw..", "....."];
+    let with = |rows: &str| pivot(at, COMPACT, (&[0], "i01"), (&[], "i00"), &style(ALL)).replacen(&lines("rowItems", "i01"), rows, 1);
+    let more = lines("rowItems", "i01 g i01 g g").replace("</rowItems>", r#"<i t="grand"><x/><x/></i></rowItems>"#);
+    let cases = [
+        ("no lines", with(""), plain),
+        ("an empty list of them", with("<rowItems/>"), plain),
+        ("too few", with(&lines("rowItems", "g")), [".....", ".HH..", ".TT..", ".fw..", "....."]),
+        ("too many", with(&more), [".....", ".HH..", ".fw..", ".TT..", "....."]),
+        ("a header higher than the table", usual(&style(ALL)).replace(r#"ref="B2:E10""#, r#"ref="B2:C3""#).replace(r#"DataRow="2""#, r#"DataRow="9""#), [".....", ".hH..", ".HA..", ".....", "....."]),
+        ("numbers that are none", with(&more).replace(r#"r="0""#, r#"r="x""#), [".....", ".HH..", ".fw..", ".TT..", "....."]),
+        ("one cell, which is yet to be filled", with("").replace("B2:C4", "B2:B2"), ["....."; 5]),
+        ("no place", with("").replace("ref=", "is="), ["....."; 5]),
+        ("no size of its header", with("").replace("firstDataRow=", "is="), ["....."; 5]),
+        ("the end of the file too early", with("")[..200].into(), ["....."; 5]),
+    ];
+    for (name, part, expected) in cases {
+        assert_eq!(seen(&open(STRONG, FAR, &[("pivotTable", &part)]), 5, 5), expected, "{name}");
+    }
+}
+
+/// Newer programs add parts of the same names, which are not for older ones.
+#[test]
+fn what_an_extension_says_is_not_taken_for_the_table() {
+    let newer = r#"<extLst><ext uri="{a}" xmlns:x14="b"><x14:pivotTableDefinition compactData="0" pageOverThenDown="1"/><x14:pivotField compact="0"/></ext></extLst>"#;
+    let at = r#"ref="B2:D5" firstHeaderRow="1" firstDataRow="1" firstDataCol="2""#;
+    let form = |n: usize| if n == 1 { OUTLINE } else { COMPACT };
+    let field = |n: usize| format!(r#"<pivotField{}><items><item x="0"/></items>{newer}</pivotField>"#, form(n));
+    let part = pivot(at, COMPACT, (&[0, 1, 2], "i01 i11 i21"), (&[], "i00"), &format!("{newer}{}{newer}", style(ALL)));
+    let from = part.find("<pivotFields>").expect("fields");
+    let to = part.find("</pivotFields>").expect("their end");
+    let part = format!("{}<pivotFields>{}{}", &part[..from], (0..3).map(field).collect::<String>(), &part[to..]);
+    // The second field alone has the column after its own for the third.
+    check(&part, STRONG, &[".....", ".HHH.", ".111.", ".222.", ".ffw.", "....."]);
+}
+
+#[test]
+fn a_pivot_table_shows_only_where_no_other_table_is() {
+    let below = table(r#"ref="D4:F6""#, r#"name="Look""#);
+    let part = |at: &str| usual(&style(ALL)).replace("B2:E10", at);
+    let r = open(STRONG, FAR, &[("pivotTable", &part("B2:E10")), ("table", &below), ("pivotTable", &part("G4:I5")), ("pivotTable", &part("H5:I9"))]);
+    assert_eq!(seen(&r, 6, 9), [".........", ".........", ".........", "...HHHhHH", "...wwwHAA", "...www..."]);
+}
+
+/// One part is read once for a sheet, however many relationships lead to it.
+#[test]
+fn a_sheet_can_lead_to_one_part_many_times() {
+    let first = usual(&style(ALL));
+    let last = first.replace("B2:E10", "G2:I10");
+    let mut parts = vec![("pivotTable", &*first); 5000];
+    parts.push(("pivotTable", &last));
+    assert_eq!(seen(&open(STRONG, FAR, &parts), 3, 9), [".........", ".hHHH.hHH", ".HAAL.HAA"]);
+}
+
+#[test]
+fn the_rows_that_do_not_show_count_in_the_stripes() {
+    let sheet = r#"<sheetData><row r="1"><c r="A1"/></row><row r="5" hidden="1"/><row r="14"><c r="I14"><v>1</v></c></row></sheetData>"#;
+    let r = open("rs", sheet, &[("pivotTable", &usual(&style(r#"showRowStripes="1""#)))]);
+    let expected = [".....", ".....", ".....", ".rrrr", ".rrrr", ".ssss", ".rrrr"];
+    assert_eq!(seen(&r, 7, 5), expected, "the rows 1 to 4 and 6 to 8");
+}
+
+/// The style of most files, which the standard has in a picture (§18.18.77). A name that nobody
+/// knows gives none.
+#[test]
+fn a_pivot_table_has_the_look_of_its_built_in_style() {
+    let cell = |name: &str| format!(r#"<c r="{name}" t="str"><v>{name}</v></c>"#);
+    let row = |n: u32| format!(r#"<row r="{n}">{}</row>"#, ["B", "C", "E"].map(|col| cell(&format!("{col}{n}"))).concat());
+    let sheet = format!(r#"<sheetData><row r="1"><c r="A1"/></row>{}<row r="14"><c r="I14"/></row></sheetData>"#, (2..=10).map(row).collect::<String>());
+    let named = |name: &str| usual(&style(ALL)).replace("Look", name);
+    for view in views(&open("", &sheet, &[("pivotTable", &named("PivotStyleLight16"))]), &calibri_font_cache()) {
+        let filled = [2, 3, 10];
+        for row in 2..=10 {
+            assert_eq!(ground(&view, 3, row), if filled.contains(&row) { PALE } else { PAPER }, "row {row}");
+        }
+        assert_eq!([4, 5, 10].map(|row| edges(&view, 3, row)[0]), [LIGHT; 3], "the lines below the header and a subheading and above the total");
+        let bold: Vec<_> = view.texts.iter().filter(|text| text.font.contains("bold")).map(|text| &*text.text).collect();
+        assert_eq!(bold, ["B2", "C2", "E2", "B3", "C3", "E3", "B4", "C4", "E4", "B7", "C7", "E7", "B10", "C10", "E10"]);
+    }
+    for name in ["PivotStyleLight29", ""] {
+        let r = open(STRONG, &sheet, &[("pivotTable", &named(name))]);
+        assert_eq!(seen(&r, 10, 5), ["....."; 10], "{name}");
+    }
+}

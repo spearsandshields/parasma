@@ -45,6 +45,7 @@ pub(crate) mod merges;
 pub(crate) mod model;
 pub(crate) mod objects;
 pub(crate) mod pane;
+mod pivot;
 mod points;
 mod reads;
 pub(crate) mod render;
