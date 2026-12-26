@@ -4,9 +4,10 @@
 //!
 //! The breakers of the other formats do not serve. Word's packs runs of many
 //! styles around tab stops and floats, by rules that were measured in Word. The
-//! one of slides never cuts a word, and shapes each by itself. A cell has a box and
-//! mostly one font, and shares with them what they stand on: UAX #14 for the
-//! places where a line can end, and the shaper for the widths.
+//! one of slides has tabs, bullets and spread lines, and shapes each word by itself. A cell
+//! has a box and mostly one font, and shares with them what they stand on: UAX #14 for the
+//! places where a line can end, the letters that a word is cut between, and the shaper for
+//! the widths.
 //!
 //! Parts of a text can have fonts of their own (§18.4.4). The [`Ruler`] knows them, and says how
 //! wide each letter is. So a line ends where it would in one font, and a word of two
@@ -22,13 +23,14 @@ use std::rc::Rc;
 
 use ooxml_sml::types::UnderlineStyle;
 use unicode_bidi::{BidiInfo, Level};
-use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use crate::engine::bidi::visual_order;
 use crate::engine::fonts::{
     font_metrics, font_slot_class, resolve_font_with_fallbacks, text_has_complex, FaceCache, FontCache, FontSlot, LoadedFont,
 };
 use crate::engine::paint::{VertAlign, SCRIPT_SCALE, SECOND_LINE_PX, STRIKE_RISE, UNDERLINE_DROP};
+use crate::engine::text_lines::is_line_break;
+pub(super) use crate::engine::text_lines::letters;
 use crate::engine::units::pt_to_px;
 
 use super::format::CellFont;
@@ -409,38 +411,6 @@ fn ended(text: &str, ends: Ends, advances: &[f64]) -> Vec<Range<usize>> {
     }
 }
 
-/// The bytes of each letter of `text`, or of nothing if it has none. A blank is one, and so
-/// is a line break. What stays with the character before it is a part of the letter: an
-/// accent, a joiner and what it joins, the colour of an emoji's skin, the second half of a flag,
-/// the later parts of a Korean syllable. Those are the grapheme clusters of UAX #29.
-/// Declared: a joiner joins any two characters, and what stands before a letter (`Prepend`)
-/// is one of its own.
-pub(super) fn letters(text: &str) -> Vec<Range<usize>> {
-    let mut letters: Vec<Range<usize>> = Vec::new();
-    let mut before = None;
-    // How many halves of flags stand next to each other here.
-    let mut halves = 0;
-    for (at, c) in text.char_indices() {
-        halves = if matches!(c, '\u{1f1e6}'..='\u{1f1ff}') { halves + 1 } else { 0 };
-        let stays = c.general_category_group() == GeneralCategoryGroup::Mark
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{1f3fb}'..='\u{1f3ff}' | '\u{e0020}'..='\u{e007f}')
-            || matches!(c, '\u{1160}'..='\u{11ff}' | '\u{ff9e}' | '\u{ff9f}')
-            || before == Some('\u{200d}')
-            || (before, c) == (Some('\r'), '\n')
-            || halves > 0 && halves % 2 == 0;
-        let end = at + c.len_utf8();
-        match letters.last_mut() {
-            Some(letter) if stays && (c == '\n' || !before.is_some_and(is_line_break)) => letter.end = end,
-            _ => letters.push(at..end),
-        }
-        before = Some(c);
-    }
-    if letters.is_empty() {
-        letters.push(0..0);
-    }
-    letters
-}
-
 /// Which of the `letters` of `text` each of its columns has, if one has room for `most`: a
 /// column is a [`split`] line whose letters are all as long as each other. So a line break
 /// begins a new one, and a word goes on in the next one only if it has no room in a whole
@@ -731,12 +701,6 @@ impl Clone for BrokenLines {
 /// A long text is not looked at.
 pub(super) fn most_lines(text: &str, most: usize) -> usize {
     if text.len() > SHORT_TEXT { most } else { most.min(1 + text.matches(is_line_break).count()) }
-}
-
-/// The characters after which a line must end (UAX #14, the classes BK, CR, LF
-/// and NL).
-fn is_line_break(c: char) -> bool {
-    matches!(c, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
 /// White space that a line can end at.

@@ -116,8 +116,6 @@ fn a_line_ends_where_a_word_does() {
     assert_eq!(texts(&[of("文字内容。")], &room(70.0, 500.0)), ["文字", "内", "容。"]);
     // A word of two runs is one word.
     assert_eq!(texts(&[paragraph(vec![run("alpha be"), run("ta")])], &room(140.0, 500.0)), ["alpha ", "beta"]);
-    // A word that is too wide has a line for itself.
-    assert_eq!(texts(&[of("a wonderful b")], &room(60.0, 500.0)), ["a ", "wonderful ", "b"]);
     assert_eq!(texts(&[of("alpha beta gamma")], &Room { wrap: WrapMode::None, ..room(10.0, 500.0) }), ["alpha beta gamma"]);
 }
 
@@ -218,7 +216,8 @@ fn a_tab_goes_to_the_next_stop() {
         drawn(&laid, &fonts).iter().map(|word| word.0).collect::<Vec<_>>()
     };
     assert_eq!(stops(of("a\tb\tc")), [0.0, 96.0, 192.0]);
-    assert_eq!(stops(BodyParagraph { tabs: vec![200.0, 50.0], ..of("a\tb\tc") }), [0.0, 50.0, 200.0]);
+    let left = |at| TabStop { at, align: TabAlign::L };
+    assert_eq!(stops(BodyParagraph { tabs: vec![left(200.0), left(50.0)], ..of("a\tb\tc") }), [0.0, 50.0, 200.0]);
     assert_eq!(stops(BodyParagraph { indent_rest_px: 30.0, ..of("a\tb\tc") }), [0.0, 30.0, 96.0]);
     assert_eq!(stops(BodyParagraph { tab_every: 40.0, ..of("abc\tb") }), [0.0, 80.0]);
     // Past the end of the line it goes to the next one, unless nothing follows it.
@@ -227,6 +226,136 @@ fn a_tab_goes_to_the_next_stop() {
     let laid = lay(&far, &room(300.0, 500.0), &fonts);
     assert_eq!(laid.paragraphs.iter().map(|p| p.lines.len()).collect::<Vec<_>>(), [2, 1]);
     assert_eq!(drawn(&laid, &fonts)[1].0, 96.0);
+}
+
+/// §20.1.10.80: the text up to the next tab ends at the stop, has its middle there, or its
+/// decimal sign.
+#[test]
+fn a_tab_holds_what_follows_it() {
+    use TabAlign::{Ctr, Dec, L, R};
+    let words = |text: &str, stops: &[(f64, TabAlign)], wide: f64| {
+        let fonts = FontCache::new();
+        let tabs = stops.iter().map(|&(at, align)| TabStop { at, align }).collect();
+        let all = [BodyParagraph { tabs, ..of(text) }];
+        let laid = lay(&all, &room(wide, 500.0), &fonts);
+        drawn(&laid, &fonts).iter().map(|word| word.0).collect::<Vec<_>>()
+    };
+    assert_eq!(words("a\tbcd", &[(100.0, R)], 300.0), [0.0, 52.0]);
+    assert_eq!(words("a\tbcd", &[(100.0, Ctr)], 300.0), [0.0, 76.0]);
+    // More than one word, and then the next tab.
+    assert_eq!(words("a\tb cd\te", &[(100.0, R), (200.0, L)], 300.0), [0.0, 36.0, 68.0, 200.0]);
+    // A tab with text that is too long is as narrow as it can be, and one with text that would
+    // end after the line ends with it.
+    assert_eq!(words("abc\tdefg", &[(60.0, R)], 300.0), [0.0, 48.0]);
+    assert_eq!(words("a\tbcd", &[(400.0, R)], 300.0), [0.0, 252.0]);
+    // The decimal sign is the last one of the number.
+    for (text, before) in [("1.5", 1.0), ("12,75", 2.0), ("1,234.5", 5.0), ("1.234,5", 5.0), ("$12.50 or", 3.0), (".5", 0.0)] {
+        assert_eq!(words(&format!("a\t{text}"), &[(150.0, Dec)], 300.0)[1], 150.0 - 16.0 * before, "{text}");
+    }
+    // What has none ends at the stop.
+    for text in ["12", "1,234", "1.234.567", "abc", "a.b", "12."] {
+        assert_eq!(words(&format!("a\t{text}"), &[(200.0, Dec)], 300.0)[1], 200.0 - 16.0 * text.len() as f64, "{text}");
+    }
+    // A point on a word that a tab moved is on that word.
+    let all = [BodyParagraph { tabs: vec![TabStop { at: 100.0, align: R }], ..of("a\tbcd") }];
+    let fonts = FontCache::new();
+    let laid = lay(&all, &room(300.0, 500.0), &fonts);
+    assert_eq!([53.0, 70.0, 99.0].map(|x| laid.byte_at((x, 10.0), &fonts)), [(0, 2), (0, 3), (0, 5)]);
+}
+
+// ─── Words that are wider than a line ──────────────────────────────────────────
+
+#[test]
+fn a_word_that_is_wider_than_a_line_is_broken_between_its_letters() {
+    assert_eq!(texts(&[of("a wonderful b")], &room(60.0, 500.0)), ["a ", "won", "der", "ful ", "b"]);
+    // Next to what is left of it is room for more.
+    assert_eq!(texts(&[of("wonderfully b")], &room(64.0, 500.0)), ["wond", "erfu", "lly ", "b"]);
+    assert_eq!(texts(&[of("wonderfull b")], &room(64.0, 500.0)), ["wond", "erfu", "ll b"]);
+    // Nothing is lost where one letter alone is too wide.
+    assert_eq!(texts(&[of("abc")], &room(5.0, 500.0)), ["a", "b", "c"]);
+    // A letter keeps its marks, and an emoji its parts.
+    assert_eq!(texts(&[of("e\u{301}e\u{301}e\u{301}")], &room(20.0, 500.0)), ["e\u{301}"; 3]);
+    let family = "👨\u{200d}👩\u{200d}👧";
+    assert_eq!(texts(&[of(&family.repeat(2))], &room(20.0, 500.0)), [family; 2]);
+    // A word of two runs goes on where the first ends.
+    assert_eq!(texts(&[paragraph(vec![run("wond"), run("erful")])], &room(50.0, 500.0)), ["won", "der", "ful"]);
+    // Text that does not wrap stays whole.
+    let one = Room { wrap: WrapMode::None, ..room(60.0, 500.0) };
+    assert_eq!(texts(&[of("a wonderful b")], &one), ["a wonderful b"]);
+}
+
+/// Each part is measured by itself, as it is drawn.
+#[test]
+fn the_parts_of_a_broken_word_stay_in_their_box() {
+    let fonts = carlito();
+    let all = [of(&"AVAToffice".repeat(9))];
+    let laid = lay(&all, &room(150.0, 500.0), &fonts);
+    let lines = &laid.paragraphs[0].lines;
+    assert!(lines.len() > 5 && lines.iter().all(|line| line.ends().1 <= 150.0 + SLACK && line.ends().1 > 100.0));
+    assert!(lines.windows(2).all(|two| two[0].bytes().end == two[1].bytes().start), "all letters are there");
+    assert_eq!(laid.byte_at((-5.0, lines[2].top + 1.0), &fonts).1, lines[2].bytes().start);
+}
+
+// ─── Lines from side to side ───────────────────────────────────────────────────
+
+/// Where the words of each line begin and what each line ends at.
+fn spread(align: ParaAlign, text: &str, wide: f64) -> Vec<(Vec<f64>, f64)> {
+    let all = [BodyParagraph { align, ..of(text) }];
+    let laid = lay(&all, &room(wide, 500.0), &FontCache::new());
+    let line = |line: &LaidLine| (line.pieces.iter().filter(|piece| piece.x1 > piece.x0).map(|piece| px(piece.x0)).collect(), px(line.ends().1));
+    laid.paragraphs[0].lines.iter().map(line).collect()
+}
+
+/// §20.1.10.59: the blanks between the words take what the line has left. The last line of a
+/// paragraph is not stretched, and neither is one that a break ends.
+#[test]
+fn a_justified_line_reaches_both_sides() {
+    let (just, one) = (ParaAlign::Justify, |x: &[f64], end| (x.to_vec(), end));
+    // "aa bb cc" has 128 px of 160, and two gaps.
+    assert_eq!(spread(just, "aa bb cc ddddd", 160.0), [one(&[0.0, 64.0, 128.0], 160.0), one(&[0.0], 80.0)]);
+    assert_eq!(spread(just, "aa bb\u{b}cc", 160.0), [one(&[0.0, 48.0], 80.0), one(&[0.0], 32.0)]);
+    // Each blank is as wide as any other.
+    assert_eq!(spread(just, "aa  bb cc dddddd", 192.0)[0], one(&[0.0, 96.0, 160.0], 192.0));
+    // One word has no gap.
+    assert_eq!(spread(just, "aaaaa bbbbbbbbb", 160.0)[0], one(&[0.0], 96.0));
+    // East Asian letters are words.
+    assert_eq!(spread(just, "文字文字文字", 144.0)[0], one(&[0.0, 37.333, 74.667, 112.0], 144.0));
+    // Only what follows a tab is stretched.
+    assert_eq!(spread(just, "a\tbb cc ddddddd", 200.0)[0], one(&[0.0, 16.0, 96.0, 168.0], 200.0));
+}
+
+#[test]
+fn a_distributed_line_reaches_both_sides_at_the_end_too() {
+    let one = |x: &[f64], end| (x.to_vec(), end);
+    assert_eq!(spread(ParaAlign::Distribute, "aa bb cc", 160.0), [one(&[0.0, 64.0, 128.0], 160.0)]);
+    // A word alone stands in the middle.
+    assert_eq!(spread(ParaAlign::Distribute, "aa", 160.0), [one(&[64.0], 96.0)]);
+}
+
+/// For Thai it is the letters that are spread, and the marks stay on theirs.
+#[test]
+fn the_letters_of_a_line_are_spread_for_thai() {
+    let fonts = FontCache::new();
+    let all = [BodyParagraph { align: ParaAlign::DistributeLetters, ..of("abcd efghijkl") }];
+    let laid = lay(&all, &room(160.0, 500.0), &fonts);
+    let words: Vec<_> = drawn(&laid, &fonts).into_iter().map(|word| (word.0, word.3)).collect();
+    assert_eq!(words, [(0.0, "a".into()), (48.0, "b".into()), (96.0, "c".into()), (144.0, "d".into()), (0.0, "efghijkl".into())]);
+    assert_eq!([30.0, 60.0, 159.0].map(|x| laid.byte_at((x, 10.0), &fonts)), [(0, 1), (0, 1), (0, 5)]);
+    let marks = [BodyParagraph { align: ParaAlign::DistributeLetters, ..of("ที่นี่ กกกกกกกกก") }];
+    let words = drawn(&lay(&marks, &room(160.0, 500.0), &fonts), &fonts);
+    assert_eq!(words.iter().take(2).map(|word| (word.0, word.3.as_str())).collect::<Vec<_>>(), [(0.0, "ที่"), (144.0, "นี่")]);
+}
+
+/// Selected words of a stretched line meet, and a point in a wide gap is at the nearer word.
+#[test]
+fn a_stretched_line_is_selected_as_it_stands() {
+    let fonts = FontCache::new();
+    let all = [BodyParagraph { align: ParaAlign::Justify, ..of("aa bb cc ddddd") }];
+    let laid = lay(&all, &room(160.0, 500.0), &fonts);
+    let boxes = |from: usize, to: usize| laid.boxes(0, &(from..to), &fonts).into_iter().map(|b| (px(b.0), px(b.2))).collect::<Vec<_>>();
+    assert_eq!(boxes(0, 5), [(0.0, 96.0)]);
+    assert_eq!(boxes(0, 3), [(0.0, 64.0)], "the blank is as wide as its gap");
+    assert_eq!([40.0, 60.0].map(|x| laid.byte_at((x, 10.0), &fonts)), [(0, 2), (0, 3)]);
 }
 
 // ─── Letters ───────────────────────────────────────────────────────────────────

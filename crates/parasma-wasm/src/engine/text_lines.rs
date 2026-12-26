@@ -7,19 +7,27 @@
 //! their links uses these bytes. What is drawn can be other letters: capitals, or the signs of a
 //! symbol font.
 //!
-//! Deviations, declared: a word that is wider than its box is not broken. A line is as wide as
-//! its words, whatever `just` and `dist` say, and tabs all stand left. Text runs from left to
-//! right.
+//! Where the standard says that something is to be and not how, the rule is guessed, and says so
+//! where it stands. Deviations, declared:
+//! - `pPr@latinLnBrk` (§21.1.2.2.7) is not read. Where nothing says it, words are to be broken
+//!   at the end of each line, which none of the programs that write such files means. They are
+//!   broken only if they are wider than a line ([`Fill::put`]).
+//! - `@eaLnBrk` and `@hangingPunct` are not read. East Asian text ends its lines by UAX #14,
+//!   which knows the signs that begin none and end none, and a full stop does not hang out.
+//! - Text runs from left to right.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::rc::Rc;
 
+use ooxml_dml::types::STTextTabAlignType as TabAlign;
 use unicode_linebreak::{break_property, linebreaks, BreakClass};
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 use wasm_bindgen::JsValue;
 
 use super::fonts::{css_font, font_metrics, font_slot_class, text_has_complex, FaceCache, FontCache, FontMetrics, FontSlot, LoadedFont, DEFAULT_FONT_FAMILY};
 use super::paint::{GlyphFeatures, Kerning, Painter, SECOND_LINE_PX, STRIKE_RISE, UNDERLINE_DROP};
-use super::text_body::{slot_of, BodyParagraph, BodyRun, ParaAlign, VAnchor, WrapMode, BREAK};
+use super::text_body::{slot_of, BodyParagraph, BodyRun, ParaAlign, TabStop, VAnchor, WrapMode, BREAK};
 use super::transform::Xywh;
 use super::units::pt_to_px;
 
@@ -76,9 +84,34 @@ pub(crate) struct Piece {
     slot: FontSlot,
     pub(crate) x0: f64,
     pub(crate) x1: f64,
-    /// Where its last letter ends. The blanks after it hang over the end of a line that goes
-    /// on in the next one.
+    /// How wide it is without the blanks after its last letter, which hang over the end of a
+    /// line that goes on in the next one.
     solid: f64,
+    /// What is after each of its letters besides [`BodyRun::spacing`], where they are spread
+    /// over their line.
+    apart: f64,
+}
+
+impl Piece {
+    /// The letters `bytes` of the run `run`, `wide` px wide, at the beginning of a line.
+    fn of(run: usize, bytes: Range<usize>, slot: FontSlot, wide: f64, solid: f64) -> Self {
+        Piece { run, bytes, slot, x0: 0.0, x1: wide, solid, apart: 0.0 }
+    }
+
+    fn wide(&self) -> f64 {
+        self.x1 - self.x0
+    }
+
+    fn move_by(&mut self, right: f64) {
+        self.x0 += right;
+        self.x1 += right;
+    }
+
+    /// Its run, in `of`, with its letters as far apart as they are in it.
+    fn run_in<'p>(&self, of: &'p BodyParagraph) -> Cow<'p, BodyRun> {
+        let run = &of.runs[self.run];
+        if self.apart == 0.0 { Cow::Borrowed(run) } else { Cow::Owned(BodyRun { spacing: run.spacing + self.apart, ..run.clone() }) }
+    }
 }
 
 impl LaidLine {
@@ -121,9 +154,49 @@ impl Shown {
     }
 }
 
+/// The bytes of each letter of `text`, or of nothing if it has none. A blank is one, and so
+/// is a line break. What stays with the character before it is a part of the letter: an
+/// accent, a joiner and what it joins, the colour of an emoji's skin, the second half of a flag,
+/// the later parts of a Korean syllable. Those are the grapheme clusters of UAX #29.
+/// Declared: a joiner joins any two characters, and what stands before a letter (`Prepend`)
+/// is one of its own.
+pub(crate) fn letters(text: &str) -> Vec<Range<usize>> {
+    let mut letters: Vec<Range<usize>> = Vec::new();
+    let mut before = None;
+    // How many halves of flags stand next to each other here.
+    let mut halves = 0;
+    for (at, c) in text.char_indices() {
+        halves = if matches!(c, '\u{1f1e6}'..='\u{1f1ff}') { halves + 1 } else { 0 };
+        let stays = c.general_category_group() == GeneralCategoryGroup::Mark
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{1f3fb}'..='\u{1f3ff}' | '\u{e0020}'..='\u{e007f}')
+            || matches!(c, '\u{1160}'..='\u{11ff}' | '\u{ff9e}' | '\u{ff9f}')
+            || before == Some('\u{200d}')
+            || (before, c) == (Some('\r'), '\n')
+            || halves > 0 && halves % 2 == 0;
+        let end = at + c.len_utf8();
+        match letters.last_mut() {
+            Some(letter) if stays && (c == '\n' || !before.is_some_and(is_line_break)) => letter.end = end,
+            _ => letters.push(at..end),
+        }
+        before = Some(c);
+    }
+    if letters.is_empty() {
+        letters.push(0..0);
+    }
+    letters
+}
+
+/// The characters after which a line must end (UAX #14, the classes BK, CR, LF
+/// and NL).
+pub(crate) fn is_line_break(c: char) -> bool {
+    matches!(c, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
+}
+
 /// Whether `c` stands on the letter before it, or shows nothing: it has no width of its own.
 fn is_mark(c: char) -> bool {
     matches!(break_property(c as u32), BreakClass::CombiningMark | BreakClass::ZeroWidthJoiner | BreakClass::WordJoiner | BreakClass::ZeroWidthSpace)
+        // The marks of Thai and its neighbours are of another class there.
+        || c > '\u{2ff}' && c.general_category_group() == GeneralCategoryGroup::Mark
 }
 
 impl<'f> Ruler<'f> {
@@ -171,12 +244,13 @@ impl<'f> Ruler<'f> {
             let to = at + shown.stops[at..letters.len()].partition_point(|stop| stop.1 < end);
             let stands = |i: usize| i == at || !is_mark(letters[i]);
             let count = (at..to).filter(|&i| stands(i)).count().max(1);
-            let part = (wide / count as f64 + spacing).max(0.0);
             // A letter that shows as several has all of them, one cluster after the other.
             if to == at {
                 x += wide;
                 continue;
             }
+            // Nothing is between a letter and a mark on it.
+            let part = (wide / count as f64 + if is_mark(letters[at]) { 0.0 } else { spacing }).max(0.0);
             for i in at..to {
                 shown.stops[i].2 = x;
                 x += if stands(i) { part } else { 0.0 };
@@ -227,7 +301,8 @@ pub(crate) fn lay<'p>(paragraphs: &'p [BodyParagraph], room: &Room, fonts: &Font
             break;
         }
         let (is_first, is_last) = (n == 0, n + 1 == paragraphs.len());
-        let mut fill = Fill::new(of, room, &ruler, at);
+        let text = of.text();
+        let mut fill = Fill::new(of, &text, room, &ruler, at);
         fill.has_space_before = !is_first || room.keeps_outer;
         let (paragraph, foot, full) = fill.lines();
         laid.push(paragraph);
@@ -249,11 +324,7 @@ pub(crate) fn lay<'p>(paragraphs: &'p [BodyParagraph], room: &Room, fonts: &Font
         for line in &mut paragraph.lines {
             line.top += down;
             line.baseline += down;
-            for piece in &mut line.pieces {
-                piece.x0 += right;
-                piece.x1 += right;
-                piece.solid += right;
-            }
+            line.pieces.iter_mut().for_each(|piece| piece.move_by(right));
         }
     }
     Laid { paragraphs: laid, covered: (near + right, y + down, far - near, at - y) }
@@ -262,6 +333,8 @@ pub(crate) fn lay<'p>(paragraphs: &'p [BodyParagraph], room: &Room, fonts: &Font
 /// Fills the lines of a paragraph, from its first word to its last.
 struct Fill<'p, 'r, 'f> {
     of: &'p BodyParagraph,
+    /// All of its letters.
+    text: &'r str,
     room: &'r Room,
     ruler: &'r Ruler<'f>,
     wraps: bool,
@@ -274,6 +347,8 @@ struct Fill<'p, 'r, 'f> {
     rest: f64,
     pen: f64,
     pieces: Vec<Piece>,
+    /// The place in `pieces` of a tab whose text is not at its stop yet ([`Self::close_tab`]).
+    open: Option<(usize, TabStop)>,
     laid: LaidParagraph<'p>,
 }
 
@@ -286,7 +361,7 @@ fn is_blank(c: char) -> bool {
 const SLACK: f64 = 0.01;
 
 impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
-    fn new(of: &'p BodyParagraph, room: &'r Room, ruler: &'r Ruler<'f>, at: f64) -> Self {
+    fn new(of: &'p BodyParagraph, text: &'r str, room: &'r Room, ruler: &'r Ruler<'f>, at: f64) -> Self {
         let wide = room.frame.2;
         let wraps = room.wrap == WrapMode::Square && wide > 0.0;
         // A line has some room, however far in it is to begin.
@@ -300,15 +375,15 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
         };
         // The way from the bullet to the text, until the first line has its place.
         let laid = LaidParagraph { of, bullet_x: bullet - first, lines: Vec::new() };
-        Fill { of, room, ruler, wraps, has_space_before: false, at, full: 0.0, rest, pen: first, pieces: Vec::new(), laid }
+        Fill { of, text, room, ruler, wraps, has_space_before: false, at, full: 0.0, rest, pen: first, pieces: Vec::new(), open: None, laid }
     }
 
     /// The paragraph in lines, where it ends, and how high its last line is before `a:lnSpc`.
     fn lines(mut self) -> (LaidParagraph<'p>, f64, f64) {
-        let text = self.of.text();
+        let text = self.text;
         // Where a line may end (UAX #14), and the ends of the lines that [`BREAK`] makes.
         // No other letter ends one.
-        let mut may_end = self.wraps.then(|| linebreaks(&text).map(|(at, _)| at)).into_iter().flatten().peekable();
+        let mut may_end = self.wraps.then(|| linebreaks(text).map(|(at, _)| at)).into_iter().flatten().peekable();
         // Where the last letter is before the next `BREAK`.
         let last_letter = |from: usize| from + text[from..].split(BREAK).next().unwrap_or("").trim_end_matches(is_blank).len();
         let mut ink_end = last_letter(0);
@@ -327,7 +402,7 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
                     if c == '\t' {
                         self.put_tab(n, from, to < ink_end);
                     } else {
-                        self.pieces.push(Piece { run: n, bytes: from..to, slot: FontSlot::Ascii, x0: self.pen, x1: self.pen, solid: self.pen });
+                        self.add(Piece::of(n, from..to, FontSlot::Ascii, 0.0, 0.0));
                         self.end_line(true);
                         ink_end = last_letter(to);
                     }
@@ -338,10 +413,7 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
                     let look = run.look(c);
                     let other = letters.find(|&(at, c)| from + at >= end || matches!(c, '\t' | BREAK) || run.look(c) != look);
                     let to = other.map_or(end, |(at, _)| from + at);
-                    let shown = self.ruler.show(run, &text[from..to]);
-                    // As far from the pen as it is in the piece.
-                    let solid = shown.x_at(text[from..to].trim_end_matches(is_blank).len());
-                    word.push(Piece { run: n, bytes: from..to, slot: slot_of(c), x0: 0.0, x1: shown.width(), solid });
+                    word.push(self.piece(n, from..to, slot_of(c)));
                     if may_end.peek() == Some(&to) {
                         self.put(&mut word);
                     }
@@ -352,7 +424,7 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
                 }
             }
             if run.text.is_empty() && self.pieces.is_empty() && word.is_empty() {
-                self.pieces.push(Piece { run: n, bytes: from..from, slot: FontSlot::Ascii, x0: self.pen, x1: self.pen, solid: self.pen });
+                self.add(Piece::of(n, from..from, FontSlot::Ascii, 0.0, 0.0));
             }
         }
         self.put(&mut word);
@@ -362,19 +434,72 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
         (self.laid, self.at, self.full)
     }
 
+    /// The letters `bytes` of the run `run`.
+    fn piece(&self, run: usize, bytes: Range<usize>, slot: FontSlot) -> Piece {
+        let text = &self.text[bytes.clone()];
+        let shown = self.ruler.show(&self.of.runs[run], text);
+        let solid = shown.x_at(text.trim_end_matches(is_blank).len());
+        Piece::of(run, bytes, slot, shown.width(), solid)
+    }
+
+    /// Add `piece` at the end of the line.
+    fn add(&mut self, mut piece: Piece) {
+        piece.move_by(self.pen);
+        self.pen = piece.x1;
+        self.pieces.push(piece);
+    }
+
     /// Put `word` in the line, or in the next one if it has no room for its letters. The blanks
     /// at its end need none.
+    ///
+    /// Guessed: one that is wider than a whole line begins a line, too, and is broken there.
     fn put(&mut self, word: &mut Vec<Piece>) {
         let last = word.iter().rposition(|piece| piece.solid > 0.0);
         let solid = last.map_or(0.0, |last| word[..last].iter().map(|piece| piece.x1).sum::<f64>() + word[last].solid);
-        if self.wraps && solid > 0.0 && !self.pieces.is_empty() && self.pen + solid > self.room.frame.2 + SLACK {
-            self.end_line(false);
+        let end = self.room.frame.2 + SLACK;
+        if self.wraps && solid > 0.0 && self.pen + solid > end {
+            if !self.pieces.is_empty() {
+                self.end_line(false);
+            }
+            if self.pen + solid > end {
+                return word.drain(..).for_each(|piece| self.break_up(piece));
+            }
         }
-        for mut piece in word.drain(..) {
-            let wide = piece.x1;
-            (piece.x0, piece.x1, piece.solid) = (self.pen, self.pen + wide, self.pen + piece.solid);
-            self.pen += wide;
-            self.pieces.push(piece);
+        word.drain(..).for_each(|piece| self.add(piece));
+    }
+
+    /// Put `piece`, a part of a word that is wider than a line, in as many lines as it takes.
+    /// Each has as many letters as it has room for, but at least one.
+    fn break_up(&mut self, piece: Piece) {
+        let end = self.room.frame.2 + SLACK;
+        if self.pen + piece.solid <= end {
+            return self.add(piece);
+        }
+        let text = &self.text[piece.bytes.clone()];
+        let shown = self.ruler.show(&self.of.runs[piece.run], text);
+        let solid = shown.x_at(text.trim_end_matches(is_blank).len());
+        // Where each letter begins.
+        let letters: Vec<(usize, f64)> = letters(text).into_iter().map(|letter| (letter.start, shown.x_at(letter.start))).collect();
+        let mut first = 0;
+        while first < letters.len() && self.at < self.room.foot {
+            let (from, x) = letters[first];
+            let reach = x + end - self.pen;
+            let mut next = letters.len();
+            if solid > reach {
+                next = letters.partition_point(|letter| letter.1 <= reach).max(first + 1) - 1;
+                if next == first && !self.pieces.is_empty() {
+                    self.end_line(false);
+                    continue;
+                }
+                next = next.max(first + 1);
+            }
+            let to = letters.get(next).map_or(text.len(), |letter| letter.0);
+            // By itself a part can have another width than in the word.
+            self.add(self.piece(piece.run, piece.bytes.start + from..piece.bytes.start + to, piece.slot));
+            if next < letters.len() {
+                self.end_line(false);
+            }
+            first = next;
         }
     }
 
@@ -383,48 +508,95 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
     /// from the left of the box (`a:tab@pos`, §21.1.2.2.13, and `pPr@defTabSz`, §21.1.2.2.7).
     ///
     /// Guessed: where that is past the end of the line, the tab goes to the next one if
-    /// letters follow it.
+    /// letters follow it. One whose text ends or has its middle at the stop does not.
     fn put_tab(&mut self, run: usize, at: usize, letters_follow: bool) {
+        self.close_tab();
         let (of, rest) = (self.of, self.rest);
+        let left = |at| TabStop { at, align: TabAlign::L };
         // A stop that the pen has reached is behind it.
         let next = |pen: f64| {
-            let own = of.tabs.iter().copied().chain([rest]).filter(|stop| *stop > pen + 0.5);
-            own.reduce(f64::min).unwrap_or_else(|| ((pen + 0.5) / of.tab_every).floor() * of.tab_every + of.tab_every)
+            let own = of.tabs.iter().copied().chain([left(rest)]).filter(|stop| stop.at > pen + 0.5);
+            own.reduce(|a, b| if b.at < a.at { b } else { a }).unwrap_or_else(|| left(((pen + 0.5) / of.tab_every).floor() * of.tab_every + of.tab_every))
         };
         let mut stop = next(self.pen);
-        if self.wraps && letters_follow && !self.pieces.is_empty() && stop > self.room.frame.2 + SLACK {
+        if self.wraps && letters_follow && !self.pieces.is_empty() && stop.align == TabAlign::L && stop.at > self.room.frame.2 + SLACK {
             self.end_line(false);
             stop = next(self.pen);
         }
-        self.pieces.push(Piece { run, bytes: at..at + 1, slot: FontSlot::Ascii, x0: self.pen, x1: stop, solid: stop });
-        self.pen = stop;
+        let wide = if stop.align == TabAlign::L { stop.at - self.pen } else { 0.0 };
+        if stop.align != TabAlign::L {
+            self.open = Some((self.pieces.len(), stop));
+        }
+        self.add(Piece::of(run, at..at + 1, FontSlot::Ascii, wide, wide));
+    }
+
+    /// Move what follows the last tab to its stop, if that is not a left one
+    /// (§20.1.10.80). Up to here it stands right behind the tab, which is as wide as it has to
+    /// be once all of its text is there.
+    ///
+    /// Guessed: text that has no room before the stop goes past it. Text that would end after
+    /// the line ends with it.
+    fn close_tab(&mut self) {
+        let Some((n, stop)) = self.open.take() else { return };
+        let begin = self.pieces[n].x0;
+        let before = match stop.align {
+            TabAlign::L => 0.0,
+            TabAlign::Ctr => (self.pen - begin) / 2.0,
+            TabAlign::R => self.pen - begin,
+            TabAlign::Dec => self.decimal_sign(n + 1).unwrap_or(self.pen) - begin,
+        };
+        let free = if self.wraps { (self.room.frame.2 - self.pen).max(0.0) } else { f64::INFINITY };
+        let wide = (stop.at - before - begin).clamp(0.0, free);
+        let (tab, after) = self.pieces[n..].split_first_mut().expect("the tab");
+        (tab.x1, tab.solid) = (tab.x1 + wide, wide);
+        after.iter_mut().for_each(|piece| piece.move_by(wide));
+        self.pen += wide;
+    }
+
+    /// Where the decimal sign is in the pieces from `n` on.
+    fn decimal_sign(&self, n: usize) -> Option<f64> {
+        let pieces = &self.pieces[n..];
+        let bytes = pieces.first()?.bytes.start..pieces.last()?.bytes.end;
+        let at = bytes.start + decimal_sign(&self.text[bytes])?;
+        let piece = pieces.iter().find(|piece| piece.bytes.end > at)?;
+        let shown = self.ruler.show(&self.of.runs[piece.run], &self.text[piece.bytes.clone()]);
+        Some(piece.x0 + shown.x_at(at - piece.bytes.start))
     }
 
     /// The line is full, or `is_last` of those that belong together.
+    ///
+    /// The last line of a justified paragraph is not spread, as "sentences which are short" are
+    /// not to be (§20.1.10.59), and that of a Thai one is not either (measured in Word). That of
+    /// a distributed one is (the same). Guessed: a line that a break ends is a last one.
     fn end_line(&mut self, is_last: bool) {
+        self.close_tab();
         let (x, _, wide, _) = self.room.frame;
         let mut pieces = std::mem::take(&mut self.pieces);
+        let is_spread = self.wraps
+            && match self.of.align {
+                ParaAlign::Justify | ParaAlign::DistributeLetters => !is_last,
+                ParaAlign::Distribute => true,
+                ParaAlign::Left | ParaAlign::Center | ParaAlign::Right => false,
+            };
         // The blanks at the end of a line that goes on hang out of it, and do not count.
-        // Guessed: at the end of a paragraph they do.
-        let hangs = if is_last { pieces.len() } else { pieces.iter().rposition(|piece| piece.solid > piece.x0).unwrap_or(0) };
-        let end = pieces.get(hangs).map_or(self.pen, |piece| piece.solid);
+        // Guessed: at the end of a paragraph they do, but not in a line that is spread.
+        let hangs = if is_last && !is_spread { pieces.len() } else { pieces.iter().rposition(|piece| piece.solid > 0.0).unwrap_or(0) };
+        let end = pieces.get(hangs).map_or(self.pen, |piece| piece.x0 + piece.solid);
+        let is_centred = is_spread && !self.spread(&mut pieces, hangs, wide - end);
         for (n, piece) in pieces.iter_mut().enumerate() {
             if n < hangs {
-                piece.solid = piece.x1;
+                piece.solid = piece.wide();
             } else {
-                piece.x1 = piece.x1.min(wide.max(piece.solid));
+                piece.x1 = piece.x1.min(wide.max(piece.x0 + piece.solid));
             }
         }
         let right = x + match self.of.align {
             ParaAlign::Center => (wide - end) / 2.0,
             ParaAlign::Right => wide - end,
-            ParaAlign::Left | ParaAlign::Justify => 0.0,
+            _ if is_centred => (wide - end) / 2.0,
+            _ => 0.0,
         };
-        for piece in &mut pieces {
-            piece.x0 += right;
-            piece.x1 += right;
-            piece.solid += right;
-        }
+        pieces.iter_mut().for_each(|piece| piece.move_by(right));
 
         // A break has the size of the letters before it, and counts where there are none.
         let is_end = |piece: &Piece| piece.bytes.is_empty() || self.of.runs[piece.run].text.starts_with(BREAK);
@@ -453,6 +625,73 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
         self.full = full;
         self.pen = self.rest;
     }
+
+    /// Spread the `pieces` of a line, of which `last` is the last one with letters, over `free`
+    /// px more than they take. Gives whether that is done, or is not to be. It is not for one
+    /// word alone in a distributed paragraph, which stands in the middle, as measured in Word.
+    ///
+    /// The standard has it between the words of a justified line and of one that is distributed,
+    /// and between all letters for Thai (§20.1.10.59). Guessed: each East Asian letter is a
+    /// word, and after a tab only what follows the last one is spread.
+    fn spread(&self, pieces: &mut [Piece], last: usize, free: f64) -> bool {
+        let text = self.text;
+        let of = |piece: &Piece| &text[piece.bytes.clone()];
+        let first = pieces.iter().rposition(|piece| of(piece).starts_with('\t')).map_or(0, |tab| tab + 1);
+        if free <= SLACK || first > last {
+            return true;
+        }
+        // How many of the parts that `free` has are in each piece. Letters that join, or stand
+        // over each other, stay together.
+        let by_letters = self.of.align == ParaAlign::DistributeLetters;
+        let is_east_asian = |c: char| font_slot_class(c) == FontSlot::EastAsia;
+        let parts = |n: usize| {
+            let own = of(&pieces[n]);
+            if by_letters {
+                return if text_has_complex(own) { 1 } else { own.chars().filter(|&c| !is_mark(c)).count() };
+            }
+            let blanks = own.chars().rev().take_while(|&c| is_blank(c)).count();
+            blanks.max(usize::from(own.ends_with(is_east_asian) || of(&pieces[n + 1]).starts_with(is_east_asian)))
+        };
+        let mut parts: Vec<usize> = (first..last).map(parts).collect();
+        if by_letters {
+            let own = of(&pieces[last]).trim_end_matches(is_blank);
+            parts.push(if text_has_complex(own) { 0 } else { own.chars().filter(|&c| !is_mark(c)).count().saturating_sub(1) });
+        }
+        let all: usize = parts.iter().sum();
+        if all == 0 {
+            let is_word = first == 0 && self.laid.of.bullet.is_none();
+            return self.of.align == ParaAlign::Justify || !is_word;
+        }
+        let part = free / all as f64;
+        let mut right = 0.0;
+        for (n, piece) in pieces[first..].iter_mut().enumerate() {
+            let more = part * parts.get(n).copied().unwrap_or(0) as f64;
+            piece.x0 += right;
+            right += more;
+            piece.x1 += right;
+            if by_letters && !text_has_complex(of(piece)) {
+                piece.apart = part;
+                piece.solid += more;
+            }
+        }
+        true
+    }
+}
+
+/// Where the decimal sign of the first number in `text` is, `None` if that has none.
+///
+/// Guessed, as the standard does not say which sign it is and a slide not which country it is
+/// for: the last full stop or comma in the number. It is none if the number has it twice, or
+/// if it is a comma before the last three digits, as in 1,234. Those part the thousands.
+fn decimal_sign(text: &str) -> Option<usize> {
+    let is_sign = |c: char| matches!(c, '.' | ',');
+    let digit = text.find(|c: char| c.is_ascii_digit())?;
+    let from = text[..digit].trim_end_matches(is_sign).len();
+    let number = text[from..].split(|c: char| !c.is_ascii_digit() && !is_sign(c)).next()?.trim_end_matches(is_sign);
+    let at = number.rfind(is_sign)?;
+    let sign = &number[at..at + 1];
+    let parts_thousands = sign == "," && number.len() - at == 4 && !number.starts_with(['0', ',']) && !number.contains('.');
+    (number.matches(sign).count() == 1 && !parts_thousands).then_some(from + at)
 }
 
 impl Ruler<'_> {
@@ -490,7 +729,9 @@ impl<'l, 'f> Stops<'l, 'f> {
 
     fn shown(&mut self, piece: &Piece) -> &Shown {
         if self.last.as_ref().is_none_or(|(at, _)| *at != piece.bytes.start) {
-            let shown = self.ruler.show(&self.of.of.runs[piece.run], &self.text[piece.bytes.clone()]);
+            let mut shown = self.ruler.show(&piece.run_in(self.of.of), &self.text[piece.bytes.clone()]);
+            // Its last blank is wider in a line that is spread.
+            shown.stops.last_mut().expect("the end").2 = piece.wide();
             self.last = Some((piece.bytes.start, shown));
         }
         &self.last.as_ref().expect("the last piece").1
@@ -643,9 +884,9 @@ impl Letters {
             let text = of.text();
             for line in lines {
                 for piece in &line.pieces {
-                    let (run, own) = (&of.runs[piece.run], &text[piece.bytes.clone()]);
-                    letters.add(run, own, (piece.x0, line.baseline), &ruler);
-                    letters.add_lines(run, piece, line.baseline);
+                    let run = piece.run_in(of);
+                    letters.add(&run, &text[piece.bytes.clone()], (piece.x0, line.baseline), &ruler);
+                    letters.add_lines(&run, piece, line.baseline);
                 }
             }
         }
@@ -682,7 +923,7 @@ impl Letters {
 
     /// Add the lines under and through `piece` (`rPr@u` and `@strike`, §21.1.2.3.9).
     fn add_lines(&mut self, run: &BodyRun, piece: &Piece, baseline: f64) {
-        let wide = piece.solid - piece.x0;
+        let wide = piece.solid;
         if wide <= 0.0 {
             return;
         }

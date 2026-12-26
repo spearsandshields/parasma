@@ -1407,19 +1407,18 @@ fn a_text_too_tall_for_its_outline_is_held_where_a_short_one_is() {
 }
 
 /// Insets that are wider than the rectangle in an outline leave its text in the
-/// middle of it, a word on each line, and do not let it run out in one.
+/// middle of it, a letter on each line, and do not let it run out in one.
 #[test]
 fn a_text_without_width_in_its_outline_still_wraps() {
     let (x, _, w, _) = shape_frame();
     let slide = shape_slide("ellipse", "", r#"lIns="762000" rIns="762000""#)
         .replace("<a:p><a:r>", r#"<a:p><a:pPr algn="ctr"/><a:r>"#)
-        .replace(">Turned<", ">Turned Turned<");
+        .replace(">Turned<", ">nun<");
     let drawn = shape_drawn(one_slide_deck(&slide)).text;
-    let [(_, _, first), (_, _, second)] = &drawn[..] else { panic!("two lines: {drawn:?}") };
-    // The blank that ends the first line counts in its width.
-    assert!(first.1 < second.1 && (0.0..5.0).contains(&(second.0 - first.0)), "{drawn:?}");
+    let [(_, _, first), (_, _, second), (_, _, third)] = &drawn[..] else { panic!("three lines: {drawn:?}") };
+    assert!(first.1 < second.1 && second.1 < third.1 && first.0 == second.0 && second.0 == third.0, "{drawn:?}");
     let half = x + w / 2.0 - first.0;
-    assert!((10.0..30.0).contains(&half), "half a word is left of the middle: {half}");
+    assert!((2.0..10.0).contains(&half), "half a letter is left of the middle: {half}");
 }
 
 /// A click and a drag find the text of an oval where it is drawn.
@@ -1963,7 +1962,7 @@ fn an_unturned_group_draws_its_children_as_if_placed_on_the_slide() {
         seen
     };
     let (grouped, placed) = (record(grouped), record(placed));
-    assert!(grouped[0].contains("\"Arrow") && grouped[0].contains("\"Nested"), "both shapes draw: {}", grouped[0]);
+    assert!(grouped[0].contains("\"Arrow") && grouped[0].contains("\"Ne"), "both shapes draw: {}", grouped[0]);
     assert_eq!(grouped, placed);
 }
 

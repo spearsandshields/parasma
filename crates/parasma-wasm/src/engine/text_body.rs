@@ -14,10 +14,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use ooxml_dml::types::{
-    CTFontReference, CTHyperlink, CTTextBodyProperties, CTTextField, CTTextListStyle, CTTextSpacing, EGFillProperties, EGTextBullet, EGTextBulletColor, EGTextBulletSize,
-    EGTextBulletTypeface, EGTextRun, STFontCollectionIndex, STSchemeColorVal, STTextAlignType, STTextAnchoringType, STTextCapsType, STTextVerticalType,
-    STTextWrappingType, SolidColorFill,
-    TextCharacterProperties, TextFont, TextParagraph, TextParagraphProperties,
+    CTFontReference, CTHyperlink, CTTextBodyProperties, CTTextField, CTTextListStyle, CTTextSpacing, CTTextTabStop, EGFillProperties, EGTextBullet, EGTextBulletColor, EGTextBulletSize,
+    EGTextBulletTypeface, EGTextRun, STFontCollectionIndex, STSchemeColorVal, STTextAlignType, STTextAnchoringType, STTextCapsType, STTextTabAlignType,
+    STTextVerticalType, STTextWrappingType, SolidColorFill, TextCharacterProperties, TextFont, TextParagraph, TextParagraphProperties,
 };
 
 use super::color::parse_dml_pct;
@@ -343,15 +342,28 @@ pub(crate) fn text_quarter(body: &CTTextBodyProperties) -> Option<Quarter> {
 
 // ─── Paragraphs and runs ───────────────────────────────────────────────────────
 
-/// Horizontal alignment of a paragraph (`pPr@algn`, §21.1.2.2.1).
-/// Resolves left/centre/right/justify; `justLow`/`dist`/`thaiDist` collapse to
-/// the nearest of these (justify→justify, the script-specific ones→left).
+/// How the lines of a paragraph stand between the sides of the box (`pPr@algn`, §20.1.10.59).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ParaAlign {
     Left,
     Center,
     Right,
+    /// From one side to the other, with wider gaps between the words, but for a line that is
+    /// short. Declared: `justLow`, which is to make the joins between Arabic letters longer, is
+    /// the same, as Word lengthens none for it.
     Justify,
+    /// The same with the line that is short (`dist`).
+    Distribute,
+    /// As [`Self::Justify`], but with wider gaps between all letters (`thaiDist`).
+    DistributeLetters,
+}
+
+/// A tab stop (`a:tab`, §21.1.2.2.13): how far in it is, px, and what part of the text that
+/// follows the tab stands there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TabStop {
+    pub at: f64,
+    pub align: STTextTabAlignType,
 }
 
 /// A height that a paragraph has for its lines or beside them (`a:CT_TextSpacing`).
@@ -396,8 +408,8 @@ pub(crate) struct BodyParagraph {
     /// What is above and below it (`a:spcBef` and `a:spcAft`, §21.1.2.2.10 and .9).
     pub before: Height,
     pub after: Height,
-    /// Its tab stops, px from the left of the box, and how far apart those after them are.
-    pub tabs: Vec<f64>,
+    /// Its tab stops, from the left of the box, and how far apart those after them are, px.
+    pub tabs: Vec<TabStop>,
     pub tab_every: f64,
 }
 
@@ -693,6 +705,7 @@ pub(crate) fn read_blank_too(paragraphs: &[TextParagraph], rules: &BodyRules, ch
         let indent = i64::from(styles.p(|p| p.indent).unwrap_or(0));
         let line = styles.p(|p| Height::read(p.ln_spc.as_deref()?)).unwrap_or(Height::Share(1.0));
         let stops = styles.p(|p| p.tab_lst.as_deref()).into_iter().flat_map(|list| &list.tab);
+        let stop = |tab: &CTTextTabStop| Some(TabStop { at: coordinate_px(tab.pos.as_deref()?)?, align: tab.algn.unwrap_or(STTextTabAlignType::L) });
         BodyParagraph {
             align: paragraph_align(styles.p(|p| p.algn)),
             bullet: bullet.map(Box::new),
@@ -704,7 +717,7 @@ pub(crate) fn read_blank_too(paragraphs: &[TextParagraph], rules: &BodyRules, ch
             },
             before: styles.p(|p| Height::read(p.spc_bef.as_deref()?)).unwrap_or(Height::Px(0.0)),
             after: styles.p(|p| Height::read(p.spc_aft.as_deref()?)).unwrap_or(Height::Px(0.0)),
-            tabs: stops.take(MAX_TABS).filter_map(|tab| coordinate_px(tab.pos.as_deref()?)).collect(),
+            tabs: stops.take(MAX_TABS).filter_map(stop).collect(),
             tab_every: styles.p(|p| coordinate_px(p.def_tab_sz.as_deref()?)).filter(|every| *every >= 1.0).unwrap_or(TAB_EVERY),
             runs,
         }
@@ -757,14 +770,15 @@ fn read_run<'a>(styles: &Styles<'a>, props: RunProps<'a>, text: &str, rules: &Bo
     }
 }
 
-/// The alignment that `pPr@algn` says. `justLow` is `just`, and `dist` and `thaiDist`, which
-/// spread the letters of a line, are left.
+/// The alignment that `pPr@algn` says, left if it says none.
 fn paragraph_align(own: Option<STTextAlignType>) -> ParaAlign {
     match own {
         Some(STTextAlignType::Ctr) => ParaAlign::Center,
         Some(STTextAlignType::R) => ParaAlign::Right,
         Some(STTextAlignType::Just | STTextAlignType::JustLow) => ParaAlign::Justify,
-        _ => ParaAlign::Left,
+        Some(STTextAlignType::Dist) => ParaAlign::Distribute,
+        Some(STTextAlignType::ThaiDist) => ParaAlign::DistributeLetters,
+        Some(STTextAlignType::L) | None => ParaAlign::Left,
     }
 }
 

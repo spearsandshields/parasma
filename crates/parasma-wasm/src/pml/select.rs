@@ -256,13 +256,14 @@ fn upright_selection_rects(page: &SlidePage, sel: &PmlSelection, font_cache: &Fo
 // ─── Extraction (reuses the shared engine::fragment::DocFragment) ───────────
 
 /// Map a PML paragraph alignment to the `DocFragment` alignment token the shared
-/// TS flavors consume (`left`/`center`/`right`/`both`).
+/// TS flavors consume (`left`/`center`/`right`/`both`/`distribute`).
 fn align_str(a: ParaAlign) -> String {
     match a {
         ParaAlign::Left => "left",
         ParaAlign::Center => "center",
         ParaAlign::Right => "right",
         ParaAlign::Justify => "both",
+        ParaAlign::Distribute | ParaAlign::DistributeLetters => "distribute",
     }
     .to_string()
 }

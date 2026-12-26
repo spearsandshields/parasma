@@ -318,12 +318,11 @@ fn a_text_without_width_in_its_outline_still_wraps() {
         (format!(r#"lIns="{0}" rIns="{0}""#, wide(BOX.0)), (1, 0)),
         (format!(r#"vert="vert" tIns="{0}" bIns="{0}""#, wide(BOX.1)), (0, 1)),
     ] {
-        let seen = seen(&shape(oval, &text_body(&body, "", &paragraphs(&["word word word"]))));
-        let words: Vec<_> = seen.iter().filter(|s| s.text.contains("word")).collect();
-        assert_eq!(words.len(), 3, "{body}: {seen:?}");
-        assert!(words.iter().all(|word| word.way == along), "{body}: {seen:?}");
-        let ahead = |word: &Seen| if along == (1, 0) { word.at.0 } else { word.at.1 };
-        assert!(words.iter().all(|word| near(ahead(word), ahead(words[0]))), "each on its own line, {body}: {seen:?}");
+        let seen = seen(&shape(oval, &text_body(&body, "", &paragraphs(&["nun nun"]))));
+        assert_eq!(seen.iter().map(|letter| &letter.text[..]).collect::<String>(), "nunnun", "{body}: {seen:?}");
+        assert!(seen.iter().all(|letter| letter.way == along), "{body}: {seen:?}");
+        let ahead = |letter: &Seen| if along == (1, 0) { letter.at.0 } else { letter.at.1 };
+        assert!(seen.len() == 6 && seen.iter().all(|letter| near(ahead(letter), ahead(&seen[0]))), "each on its own line, {body}: {seen:?}");
     }
 }
 
@@ -358,7 +357,8 @@ fn a_text_is_cut_at_its_box_if_the_file_says_so() {
     assert!(near(y, CORNER.1) && near(h, 2.0 * ROW as f64), "{y} {h}");
     assert!(x < CORNER.0 && w > 2.0 * COL as f64, "it is free to the sides");
     let wide = ["averyverylongwordthatdoesnotfitatall"];
-    let [[x, y, w, h]] = clips(cuts_x, &wide)[..] else { panic!("one cut") };
+    assert!(clips(cuts_x, &wide).is_empty(), "it is broken and fits");
+    let [[x, y, w, h]] = clips(&format!(r#"{cuts_x} wrap="none""#), &wide)[..] else { panic!("one cut") };
     assert!(near(x, CORNER.0) && near(w, 2.0 * COL as f64) && y < CORNER.1 && h > 2.0 * ROW as f64);
 }
 

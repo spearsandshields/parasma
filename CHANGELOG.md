@@ -473,8 +473,11 @@ are held stable regardless.
   So do lines under and through letters, capitals, raised and lowered letters, letters that
   stand further apart or closer together, tabs, and the number of the slide. Text that runs
   up or down its box does so. One that is too high runs over its box where PowerPoint lets
-  it. Not yet: justified lines, columns, tabs that align to the right or the middle, and
-  words that are wider than their box, which run over it.
+  it. Not yet: columns, and text that runs from right to left.
+- Presentations and spreadsheets: a word in a shape that is wider than its box goes on in
+  the next line, broken between two letters. It ran out of the box. Justified and
+  distributed lines reach from one side to the other, and a tab holds what follows it by
+  its right end, its middle or its decimal sign where the file says so.
 - Presentations: bullets have their own sign, size and colour, and stand at their distance
   from the text. Signs of Wingdings and Symbol show as those signs, in the text too. The
   numbers of a list go on after a blank paragraph and begin again where a new list does.
