@@ -47,6 +47,7 @@ pub(crate) const EMR_ROUNDRECT: u32 = 44;
 pub(crate) const EMR_ARC: u32 = 45;
 pub(crate) const EMR_LINETO: u32 = 54;
 pub(crate) const EMR_BITBLT: u32 = 76;
+pub(crate) const EMR_STRETCHBLT: u32 = 77;
 pub(crate) const EMR_STRETCHDIBITS: u32 = 81;
 pub(crate) const EMR_EXTCREATEFONTINDIRECTW: u32 = 82;
 pub(crate) const EMR_EXTTEXTOUTA: u32 = 83;
@@ -59,6 +60,7 @@ pub(crate) const EMR_POLYLINETO16: u32 = 89;
 pub(crate) const EMR_POLYPOLYLINE16: u32 = 90;
 pub(crate) const EMR_POLYPOLYGON16: u32 = 91;
 pub(crate) const EMR_EXTCREATEPEN: u32 = 95;
+pub(crate) const EMR_ALPHABLEND: u32 = 114;
 
 // ── TA_* text-align flags (MS-EMF §2.1.31) ──────────────────────────────────
 pub(crate) const TA_RIGHT: u32 = 0x0002;
@@ -143,8 +145,14 @@ pub(crate) struct EmrText {
     pub bounds: RectL,
 }
 
+/// How a bitmap goes onto what is there (MS-WMF §2.1.1.31): over it, by AND, by OR, by XOR.
+pub(crate) const ROP_COPY: u32 = 0x00CC_0020;
+pub(crate) const ROP_AND: u32 = 0x0088_00C6;
+pub(crate) const ROP_OR: u32 = 0x00EE_0086;
+pub(crate) const ROP_XOR: u32 = 0x0066_0046;
+
 /// Common source-blit header — the fields the renderer needs, unified across
-/// BITBLT and STRETCHDIBITS. `blit` is the index into `EmfPicture::blits` filled
+/// the records that draw a bitmap. `blit` is the index into `EmfPicture::blits` filled
 /// in by the parse loop after the DIB is decoded (`None` = unsupported DIB).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct BlitHeader {
@@ -156,6 +164,8 @@ pub(crate) struct BlitHeader {
     pub cb_bmi: usize,
     pub off_bits: usize,
     pub cb_bits: usize,
+    /// Whether the fourth byte of its pixels is alpha.
+    pub has_alpha: bool,
 }
 
 /// The decoded record variants the renderer walks. Everything unhandled decodes
@@ -213,6 +223,12 @@ fn rectl(b: &Body, off: usize) -> Option<RectL> {
         right: b.i32(off + 8)?,
         bottom: b.i32(off + 12)?,
     })
+}
+
+/// The place of a bitmap whose corner is at `corner` and its width and height at `size`.
+fn dest(b: &Body, corner: usize, size: usize) -> Option<RectL> {
+    let (left, top) = (b.i32(corner)?, b.i32(corner + 4)?);
+    Some(RectL { left, top, right: left.saturating_add(b.i32(size)?), bottom: top.saturating_add(b.i32(size + 4)?) })
 }
 
 // Every count below comes from the file. Each reader takes the whole array as
@@ -469,49 +485,48 @@ fn decode_inner(itype: u32, b: &Body) -> Option<EmrRecord> {
         EMR_RESTOREDC => EmrRecord::RestoreDc(b.i32(0)?),
         EMR_INTERSECTCLIPRECT => EmrRecord::IntersectClipRect(rectl(b, 0)?),
 
-        EMR_BITBLT => {
-            // rclBounds(16) xDest yDest cxDest cyDest dwRop xSrc ySrc
-            //   xformSrc(24) crBkColorSrc iUsageSrc offBmiSrc cbBmiSrc
-            //   offBitsSrc cbBitsSrc
-            let xd = b.i32(16)?;
-            let yd = b.i32(20)?;
-            let cxd = b.i32(24)?;
-            let cyd = b.i32(28)?;
-            let rop = b.u32(32)?;
+        EMR_BITBLT | EMR_STRETCHBLT | EMR_ALPHABLEND => {
+            // MS-EMF §2.3.1.2, §2.3.1.6, §2.3.1.1: rclBounds(16) xDest yDest cxDest cyDest
+            //   dwRop | blend function, xSrc ySrc xformSrc(24) crBkColorSrc iUsageSrc
+            //   offBmiSrc cbBmiSrc offBitsSrc cbBitsSrc
+            let dest = dest(b, 16, 24)?;
+            let last = b.u32(32)?;
+            // Declared: of a blend function only the alpha of the pixels counts, and not that
+            // of the whole bitmap.
+            let (rop, has_alpha) = if itype == EMR_ALPHABLEND { (ROP_COPY, last >> 24 == 1) } else { (last, false) };
             let off_bmi = b.u32(76)? as usize;
             let cb_bmi = b.u32(80)? as usize;
             let off_bits = b.u32(84)? as usize;
             let cb_bits = b.u32(88)? as usize;
             EmrRecord::Blit(BlitHeader {
-                dest: RectL { left: xd, top: yd, right: xd + cxd, bottom: yd + cyd },
+                dest,
                 blit: None,
                 rop,
                 off_bmi,
                 cb_bmi,
                 off_bits,
                 cb_bits,
+                has_alpha,
             })
         }
         EMR_STRETCHDIBITS => {
             // MS-EMF §2.3.1.7: rclBounds(16) xDest yDest xSrc ySrc cxSrc cySrc
             //   offBmiSrc cbBmiSrc offBitsSrc cbBitsSrc iUsageSrc dwRop cxDest cyDest
-            let xd = b.i32(16)?;
-            let yd = b.i32(20)?;
+            let dest = dest(b, 16, 64)?;
             let off_bmi = b.u32(40)? as usize;
             let cb_bmi = b.u32(44)? as usize;
             let off_bits = b.u32(48)? as usize;
             let cb_bits = b.u32(52)? as usize;
             let rop = b.u32(60)?;
-            let cxd = b.i32(64)?;
-            let cyd = b.i32(68)?;
             EmrRecord::Blit(BlitHeader {
-                dest: RectL { left: xd, top: yd, right: xd + cxd, bottom: yd + cyd },
+                dest,
                 blit: None,
                 rop,
                 off_bmi,
                 cb_bmi,
                 off_bits,
                 cb_bits,
+                has_alpha: false,
             })
         }
 

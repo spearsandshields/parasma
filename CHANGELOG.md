@@ -392,6 +392,8 @@ are held stable regardless.
   where the file puts it, in its colours and with the fonts of its text. What the box has
   no room for is cut off; the comments panel has all of it. On paper such boxes are only if
   the page setup of the sheet asks for them where they lie. They did not show.
+- Spreadsheets: EMF pictures are drawn, on the grid and on paper, and are as sharp as the
+  zoom asks for. A placeholder stood in their place.
 - The comments panel can be used with the keyboard: Tab goes to a comment and Enter to its
   place, and Tab goes on from there. A panel that is closed no longer takes part in this.
   The comment that was chosen last has its frame, which never showed, and a panel with
@@ -800,8 +802,10 @@ are held stable regardless.
   every page but the first.
 - Documents: EMF pictures in headers and footers are drawn, as in the body.
   They showed a placeholder.
-- Documents: a bitmap inside an EMF picture, such as a photo, a logo or a shadow, is
-  drawn when the picture holds it in the most common way. It was left out.
+- Documents: a bitmap inside an EMF picture, such as a photo, a logo, a shadow or the
+  icon of an embedded file, is drawn with its own colours and shows what lies below where it
+  is transparent. It was left out if the picture held it in one of the more common ways, if
+  it had few colours or if it was transparent.
 - Documents: text after a right tab stop at the right margin stays on its
   line, flush with the margin. Depending on the exact text widths, a rounding
   error could wrap it to a line of its own, as with the right-hand part of a

@@ -2500,25 +2500,10 @@ impl Viewer {
         drop((images, charts));
         HYPERLINK_RELS.with(|h| *h.borrow_mut() = links);
 
-        // Decode every EMF picture once, now that the body's, the chart
-        // fallbacks' and the header and footer parts' are all loaded, into
-        // the drawing program the painter replays (not per repaint or zoom).
+        // Now that the body's, the chart fallbacks' and the header and footer
+        // parts' are all loaded.
         #[cfg(feature = "emf")]
-        {
-            let mut pics = self.emf_pics.borrow_mut();
-            let images = self.images.borrow();
-            let metafiles = || images.iter().filter(|(_, img)| img.mime == "image/x-emf");
-            for (key, img) in metafiles().filter(|(key, img)| **key == img.data.first) {
-                if let Some(pic) = emf::parse(&img.data) {
-                    pics.insert(key.clone(), std::rc::Rc::new(emf::EmfPicture { rel: key.clone(), ..pic }));
-                }
-            }
-            for (key, img) in metafiles() {
-                if let Some(pic) = pics.get(&img.data.first).cloned() {
-                    pics.insert(key.clone(), pic);
-                }
-            }
-        }
+        self.read_metafiles();
 
         // Retain the image-rel SET independently of
         // the bytes: `clearImageBytes` frees the values but this survives so the
@@ -2581,6 +2566,8 @@ impl Viewer {
         self.image_rel_ids.borrow_mut().clear(); // clear the retained image-rel set
         self.image_bitmaps.borrow_mut().clear();
         self.chart_xml.borrow_mut().clear();
+        #[cfg(feature = "emf")]
+        self.emf_pics.borrow_mut().clear();
         let mut renderer = sml::SmlRenderer::from_xlsx(bytes)?;
         // Drain the picture media bytes into the shared `images` map for the
         // JS decode pipeline (imageRefs → createImageBitmap → setImageBitmap) —
@@ -2588,6 +2575,8 @@ impl Viewer {
         for (key, img) in renderer.take_images() {
             self.images.borrow_mut().insert(key, img);
         }
+        #[cfg(feature = "emf")]
+        self.read_metafiles();
         // Drain the renderer's chart part XML into the shared `chart_xml` map so
         // the grid/print paint and the copy seams (`chartData` /
         // `renderChartToCanvas`) feed the SHARED `crate::chart::render_chart`
@@ -2628,6 +2617,8 @@ impl Viewer {
         self.image_rel_ids.borrow_mut().clear(); // clear the retained image-rel set
         self.image_bitmaps.borrow_mut().clear();
         self.chart_xml.borrow_mut().clear();
+        #[cfg(feature = "emf")]
+        self.emf_pics.borrow_mut().clear();
 
         let mut renderer = pml::PmlRenderer::from_pptx(bytes)?;
         // Drain the renderer's picture media bytes into the shared `images` map
@@ -6162,6 +6153,8 @@ impl Viewer {
         scroll_y: f64, view_w: f64, view_h: f64, zoom: f64,
     ) -> Result<(), JsValue> {
         if let LoadedDoc::Sml(s) = &self.loaded {
+            #[cfg(feature = "emf")]
+            emf::set_active(&self.emf_pics.borrow());
             let ctx = canvas
                 .get_context("2d")?
                 .ok_or_else(|| JsValue::from_str("no 2d context"))?
@@ -6315,6 +6308,8 @@ impl Viewer {
         let p = slice.as_ref().map_or(p, |slice| slice as &dyn Painter);
         #[cfg(feature = "sml")]
         if let LoadedDoc::Sml(s) = &self.loaded {
+            #[cfg(feature = "emf")]
+            emf::set_active(&self.emf_pics.borrow());
             let query = self.search_query.borrow();
             let (active, shape) = (self.sml_active_cell_for(idx as usize), s.active_shape());
             return s.paint_page(
@@ -6419,6 +6414,26 @@ impl Viewer {
             LoadedDoc::Pml(p) => crate::chart::with_scheme(p.chart_scheme(), f),
             #[allow(unreachable_patterns)]
             _ => f(),
+        }
+    }
+
+    /// Decodes every EMF picture of the document once into the drawing program that the painter
+    /// replays (not per repaint or zoom).
+    #[cfg(feature = "emf")]
+    fn read_metafiles(&self) {
+        let mut pics = self.emf_pics.borrow_mut();
+        let images = self.images.borrow();
+        let metafiles = || images.iter().filter(|(_, img)| img.mime == "image/x-emf");
+        let mut left = emf::MAX_BITMAP_BYTES;
+        for (key, img) in metafiles().filter(|(key, img)| **key == img.data.first) {
+            if let Some(pic) = emf::parse(&img.data, &mut left) {
+                pics.insert(key.clone(), std::rc::Rc::new(emf::EmfPicture { rel: key.clone(), ..pic }));
+            }
+        }
+        for (key, img) in metafiles() {
+            if let Some(pic) = pics.get(&img.data.first).cloned() {
+                pics.insert(key.clone(), pic);
+            }
         }
     }
 
@@ -7907,6 +7922,8 @@ impl Viewer {
         let LoadedDoc::Sml(s) = &self.loaded else {
             return Err(JsValue::from_str("recordGridViewport is SML-only"));
         };
+        #[cfg(feature = "emf")]
+        emf::set_active(&self.emf_pics.borrow());
         // Source the 3 live overlays from engine state on `self`, mirroring the
         // in-process `paint_grid_viewport` path exactly (all RPC-synced to the
         // worker before this record via setSearchHighlight/docSetSelection/

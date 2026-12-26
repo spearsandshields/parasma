@@ -314,6 +314,35 @@ describe("worker-mode grid paint (record + replay, NOT unsupported)", () => {
     expect(w.calls).not.toContain("recordGridViewport"); // never records in-process
   });
 
+  it("a metafile on a grid is drawn as large as it shows, in both modes", async () => {
+    // Its frame is 30 by 40, at two device pixels each and a zoom of 3, and half as much again
+    // for the next zoom.
+    const size = ["emf-pic:sml::0::rId1", 30 * 6 * 1.5, 40 * 6 * 1.5];
+    const grid = () => {
+      let a = 2;
+      const known: Record<string, unknown> = { scale: (x: number) => void (a *= x), restore: () => void (a = 2), getTransform: () => ({ a }) };
+      const ctx = new Proxy({}, { get: (_, name) => known[name as string] ?? (() => undefined) });
+      return { getContext: () => ctx } as unknown as HTMLCanvasElement;
+    };
+    const drawn: unknown[][] = [];
+    const wasm = Object.assign(new FakeWasm(), {
+      // OP_DRAW_IMAGE, the image, x, y, width, height
+      recordGridViewport: () => ({ opcodes: new Float64Array([34, 0, 1, 2, 30, 40]), strings: ["emf-pic:sml::0::rId1"] }),
+      takeEmfPaintRequests: () => [{ key: "emf-pic:sml::0::rId1", dw: 30, dh: 40 }],
+      rasterizeEmf: (...of: unknown[]) => void drawn.push(of),
+      renderEmfToCanvas: (key: string, _ctx: unknown, w: number, h: number) => !drawn.push([key, w, h]),
+    });
+    await workerViewer(new MockTransport(wasm)).paintGridViewport(0, grid(), 0, 0, 100, 100, 3);
+    await vi.waitFor(() => expect(drawn).toEqual([size]), 5000);
+    vi.stubGlobal("OffscreenCanvas", class { getContext = () => ({}); });
+    try {
+      await inProcViewer(wasm).paintGridViewport(0, grid(), 0, 0, 100, 100, 3);
+      await vi.waitFor(() => expect(drawn).toEqual([size, size]), 5000);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("recordGridViewport round-trips both arms; a non-SML wasm returns an empty list", async () => {
     // InProcess arm forwards to the wasm export.
     const w = new FakeWasm();

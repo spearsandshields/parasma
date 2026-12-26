@@ -24,8 +24,14 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use wasm_bindgen::JsValue;
+
+use crate::engine::images::{crop_draw, draw_picture, PictureStyle};
+use crate::engine::paint::Painter;
+use crate::engine::transform::Xywh;
+
 use reader::Cursor;
-use records::{BlitHeader, EmrRecord, RectL};
+use records::{BlitHeader, EmrRecord, RectL, ROP_AND, ROP_OR, ROP_XOR};
 use transform::MapState;
 
 /// `dSignature` in EMR_HEADER — the ASCII " EMF" (little-endian u32).
@@ -88,10 +94,14 @@ impl EmfPicture {
     }
 }
 
-/// Parse an EMF byte stream into a cached drawing program. Returns `None` on any
-/// framing error (bad `nSize`, misalignment, overflow) or when there is nothing
-/// paintable to draw.
-pub(crate) fn parse(bytes: &[u8]) -> Option<EmfPicture> {
+/// The most bytes that the decoded bitmaps of a document take. Declared: those after them are
+/// left out of their pictures.
+pub(crate) const MAX_BITMAP_BYTES: usize = 256 * 1024 * 1024;
+
+/// Parse an EMF byte stream into a cached drawing program, its bitmaps being at most `left` bytes
+/// large, which become fewer by them. Returns `None` on any framing error (bad `nSize`,
+/// misalignment, overflow) or when there is nothing paintable to draw.
+pub(crate) fn parse(bytes: &[u8], left: &mut usize) -> Option<EmfPicture> {
     let mut cur = Cursor::new(bytes);
 
     // ── EMR_HEADER (iType 1) ────────────────────────────────────────────────
@@ -142,7 +152,8 @@ pub(crate) fn parse(bytes: &[u8]) -> Option<EmfPicture> {
 
         // Blit records: decode the inline DIB from its record-relative offsets.
         if let EmrRecord::Blit(ref mut hdr) = rec {
-            decode_blit(bytes, rec_start, rec_end, hdr, &mut blits);
+            decode_blit(bytes, rec_start, rec_end, hdr, &mut blits, left);
+            join(&mut records_out, hdr, &mut blits);
         }
 
         let is_eof = matches!(rec, EmrRecord::Eof);
@@ -172,7 +183,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Option<EmfPicture> {
 
 /// Decode a blit's DIB (offsets are record-relative) and, on success, register
 /// it in `blits` and point `hdr.blit` at it.
-fn decode_blit(bytes: &[u8], rec_start: usize, rec_end: usize, hdr: &mut BlitHeader, blits: &mut Vec<EmfBlit>) {
+fn decode_blit(bytes: &[u8], rec_start: usize, rec_end: usize, hdr: &mut BlitHeader, blits: &mut Vec<EmfBlit>, left: &mut usize) {
     let slice = |off: usize, len: usize| -> Option<&[u8]> {
         if off == 0 || len == 0 {
             return None;
@@ -193,19 +204,58 @@ fn decode_blit(bytes: &[u8], rec_start: usize, rec_end: usize, hdr: &mut BlitHea
         Some(s) => s,
         None => return,
     };
-    if let Some(d) = dib::decode(bmi, bits) {
+    if let Some(mut d) = dib::decode(bmi, bits, hdr.has_alpha, *left) {
+        *left -= d.rgba.len();
+        if let Some(nothing) = no_change(hdr.rop) {
+            for pixel in d.rgba.chunks_exact_mut(4).filter(|pixel| pixel[..3] == [nothing; 3]) {
+                pixel[3] = 0;
+            }
+        }
         hdr.blit = Some(blits.len());
         blits.push(EmfBlit { w: d.w, h: d.h, rgba: d.rgba });
     }
 }
 
+/// Which pixels leave what is there as it is when a bitmap is drawn by the operation `rop`: the
+/// white ones by AND, the black ones by OR and XOR. The canvas has no such operations, and those
+/// pixels are holes in the bitmap instead.
+///
+/// Declared: any other pixel covers what is there, which is what comes out where that is all
+/// black under OR and XOR, or all white under AND.
+fn no_change(rop: u32) -> Option<u8> {
+    match rop {
+        ROP_AND => Some(255),
+        ROP_OR | ROP_XOR => Some(0),
+        _ => None,
+    }
+}
+
+/// Makes one bitmap of the last one in `blits`, that of `hdr`, and the one before it if both
+/// have holes and lie at one place. So GDI draws an icon: first the shape that it cuts out, then
+/// its colours, and the edge of the first must not show under that of the second.
+fn join(records: &mut [EmrRecord], hdr: &mut BlitHeader, blits: &mut Vec<EmfBlit>) {
+    if hdr.blit.is_none() || no_change(hdr.rop).is_none() {
+        return;
+    }
+    let before = records.iter_mut().rev().find_map(|record| if let EmrRecord::Blit(hdr) = record { Some(hdr) } else { None });
+    let Some(before) = before.filter(|before| before.dest == hdr.dest && no_change(before.rop).is_some()) else { return };
+    let (Some(at), Some([.., under, over])) = (before.blit, blits.get_mut(..)) else { return };
+    if (under.w, under.h) != (over.w, over.h) {
+        return;
+    }
+    for (under, over) in under.rgba.chunks_exact_mut(4).zip(over.rgba.chunks_exact(4)).filter(|(_, over)| over[3] > 0) {
+        under.copy_from_slice(over);
+    }
+    blits.pop();
+    (before.blit, hdr.blit) = (None, Some(at));
+}
+
 // ── live-render dispatch (thread-local registry) ────────────────────────────
 //
 // The Viewer sets the active pictures before painting a page (parse-once cache →
-// cheap `Rc` clones here) so the WML render path can dispatch an `image/x-emf`
-// rel WITHOUT threading a new parameter through every render function.
-// Populated per page render; overwritten each time so it never goes stale
-// across documents.
+// cheap `Rc` clones here) so that [`draw`] can dispatch an `image/x-emf` rel WITHOUT a new
+// parameter through every render function. Populated per page or grid render; overwritten each
+// time so it never goes stale across documents.
 //
 // Raster-cache model: the page paint no longer inlines the EMF vector program
 // (`render::paint`) — it emits ONE `draw_image` op under the synthetic
@@ -250,6 +300,24 @@ pub(crate) fn pic_key(rel: &str) -> String {
 /// [`EmfPicture::rel`]; None when `rel_id` names no active EMF picture.
 pub(crate) fn active_rel(rel_id: &str) -> Option<String> {
     ACTIVE.with(|a| a.borrow().get(rel_id).map(|pic| pic.rel.clone()))
+}
+
+/// Draws the picture `key` in `frame` if it is an active EMF picture, and gives `None` if it is
+/// not.
+pub(crate) fn draw(p: &dyn Painter, key: &str, frame: Xywh, style: Option<&PictureStyle>) -> Option<Result<(), JsValue>> {
+    let rel = active_rel(key)?;
+    // A cropped raster is asked for at the size the WHOLE picture draws
+    // at this scale, so the part shown is as sharp as an uncropped
+    // picture; none is asked for when none of it shows. The worker replay
+    // reports the same size.
+    let whole = match style.and_then(|s| s.crop.as_ref()) {
+        None => Some((frame.2, frame.3)),
+        Some(crop) => crop_draw(frame, crop).map(|((_, _, sw, sh), (_, _, dw, dh))| (dw / sw, dh / sh)),
+    };
+    if let Some((rw, rh)) = whole {
+        note_request(&rel, rw, rh);
+    }
+    Some(draw_picture(p, &pic_key(&rel), frame, style))
 }
 
 /// Log one EMF draw request: the picture's drawn footprint `(dw, dh)` in

@@ -230,19 +230,8 @@ pub(crate) fn paint_picture(
     charts: &HashMap<String, PartBytes>,
 ) -> Result<(), JsValue> {
     #[cfg(feature = "emf")]
-    if let Some(rel) = crate::emf::active_rel(key) {
-        // A cropped raster is asked for at the size the WHOLE picture draws
-        // at this scale, so the part shown is as sharp as an uncropped
-        // picture; none is asked for when none of it shows. The worker replay
-        // reports the same size.
-        let whole = match style.and_then(|s| s.crop.as_ref()) {
-            None => Some((frame.2, frame.3)),
-            Some(crop) => crate::engine::images::crop_draw(frame, crop).map(|((_, _, sw, sh), (_, _, dw, dh))| (dw / sw, dh / sh)),
-        };
-        if let Some((rw, rh)) = whole {
-            crate::emf::note_request(&rel, rw, rh);
-        }
-        return draw_picture(p, &crate::emf::pic_key(&rel), frame, style);
+    if let Some(drawn) = crate::emf::draw(p, key, frame, style) {
+        return drawn;
     }
     // A chart is not a `pic:pic`: it draws itself, and its style holds only
     // how the groups that hold it turn it.

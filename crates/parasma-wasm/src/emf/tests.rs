@@ -10,7 +10,11 @@ use wasm_bindgen::JsValue;
 use crate::engine::paint::Painter;
 
 use super::records::{self, EmrRecord};
-use super::{dib, parse, render};
+use super::{dib, render, EmfPicture};
+
+fn parse(bytes: &[u8]) -> Option<EmfPicture> {
+    super::parse(bytes, &mut usize::MAX.clone())
+}
 
 // ── the recording mock ──────────────────────────────────────────────────────
 #[derive(Clone, Debug, PartialEq)]
@@ -484,7 +488,7 @@ fn decodes_bottom_up_24bpp_dib() {
         1, 2, 3, 4, 5, 6, 0, 0, // row0 (bottom)
         7, 8, 9, 10, 11, 12, 0, 0, // row1 (top)
     ];
-    let d = dib::decode(&bmi, &bits).expect("decode");
+    let d = dib::decode(&bmi, &bits, false, 100).expect("decode");
     assert_eq!(d.w, 2);
     assert_eq!(d.h, 2);
     // Top-down output: dest row0 = src top row (B/R swapped), dest row1 = bottom.
@@ -564,7 +568,7 @@ fn image_line(rel: &str) -> crate::wml::page::PagedLine {
 }
 
 /// The synthetic picture as the Viewer caches it for the image `rel`.
-fn named(rel: &str) -> std::rc::Rc<super::EmfPicture> {
+fn named(rel: &str) -> std::rc::Rc<EmfPicture> {
     let mut pic = parse(&synth_emf()).expect("parse");
     pic.rel = rel.to_string();
     std::rc::Rc::new(pic)
@@ -742,7 +746,7 @@ fn polygon_fills_with_brush_then_strokes() {
 
 /// A picture holding the given record, then a LINETO so it stays paintable.
 /// The header is not kept as a record, so the given one is `records[0]`.
-fn emf_with(itype: u32, body: &[u8]) -> Vec<u8> {
+pub(crate) fn emf_with(itype: u32, body: &[u8]) -> Vec<u8> {
     let mut w = EmfWriter::new();
     w.record(records::EMR_HEADER, &header_body((0, 0, 10, 10)));
     w.record(itype, body);
@@ -825,7 +829,7 @@ fn dib_whose_row_size_would_wrap_is_refused() {
     bmi[4..8].copy_from_slice(&b_i32(0x0AAA_AAAB));
     bmi[8..12].copy_from_slice(&b_i32(1));
     bmi[14..16].copy_from_slice(&24u16.to_le_bytes());
-    assert_eq!(dib::decode(&bmi, &[0u8; 4]), None);
+    assert_eq!(dib::decode(&bmi, &[0u8; 4], false, usize::MAX), None);
 }
 
 /// The body of a record that draws a bitmap of `w` by `h` at (1, 5): the fields that it has
@@ -836,7 +840,7 @@ fn bitmap_body(itype: u32, rop: u32, (w, h, bits): (i32, i32, u16), colors: &[u8
     bmi.extend_from_slice(colors);
     let is_stretch = itype == records::EMR_STRETCHDIBITS;
     // Offsets are from the start of the record, whose type and size take 8 bytes.
-    let at = if is_stretch { 80 } else { 100 };
+    let at = if is_stretch { 80 } else if itype == records::EMR_BITBLT { 100 } else { 108 };
     let place = [at, bmi.len() as i32, at + bmi.len() as i32, pixels.len() as i32];
     let mut fields = vec![0; 4]; // rclBounds
     if is_stretch {
@@ -847,6 +851,7 @@ fn bitmap_body(itype: u32, rop: u32, (w, h, bits): (i32, i32, u16), colors: &[u8
         fields.extend([1, 5, w, h, rop as i32]);
         fields.extend([0; 10]); // the point in the source, its transform, colour and usage
         fields.extend(place);
+        fields.resize(at as usize / 4 - 2, 1); // the size of the source, if it has one
     }
     let mut body: Vec<u8> = fields.into_iter().flat_map(b_i32).collect();
     assert_eq!(body.len(), at as usize - 8);
@@ -855,15 +860,120 @@ fn bitmap_body(itype: u32, rop: u32, (w, h, bits): (i32, i32, u16), colors: &[u8
     body
 }
 
+/// What is drawn of a picture with `bodies`, each a type and the body of its record: the places
+/// of its bitmaps, with their pixels.
+fn drawn_bitmaps(bodies: &[(u32, Vec<u8>)]) -> Vec<([f64; 4], Vec<u8>)> {
+    let mut w = EmfWriter::new();
+    w.record(records::EMR_HEADER, &header_body((0, 0, 10, 10)));
+    for (itype, body) in bodies {
+        w.record(*itype, body);
+    }
+    w.record(records::EMR_EOF, &[0u8; 12]);
+    let pic = parse(&w.finish()).expect("a picture");
+    let rec = RecordingPainter::default();
+    render::paint(&pic, &rec, 0.0, 0.0, 10.0, 10.0).unwrap();
+    let bitmap = |op: &Op| match op {
+        Op::DrawImage(key, x, y, w, h) => {
+            let at: usize = key.trim_start_matches("emf::").parse().expect("its number");
+            Some(([*x, *y, *w, *h], pic.blits[at].rgba.clone()))
+        }
+        _ => None,
+    };
+    rec.ops().iter().filter_map(bitmap).collect()
+}
+
+const COPY: u32 = records::ROP_COPY;
+
 #[test]
 fn a_bitmap_is_drawn_from_each_record_that_has_one() {
     let pixels = [1, 2, 3, 0, 4, 5, 6, 0]; // two rows of one pixel, the bottom one first
-    for itype in [records::EMR_STRETCHDIBITS, records::EMR_BITBLT] {
-        let body = bitmap_body(itype, 0x00CC_0020, (1, 2, 24), &[], &pixels);
-        let pic = parse(&emf_with(itype, &body)).unwrap();
-        assert_eq!(pic.blits.first().expect("a bitmap").rgba, [6, 5, 4, 255, 3, 2, 1, 255], "itype {itype}");
-        let rec = RecordingPainter::default();
-        render::paint(&pic, &rec, 0.0, 0.0, 10.0, 10.0).unwrap();
-        assert!(rec.ops().contains(&Op::DrawImage("emf::0".into(), 1.0, 5.0, 1.0, 2.0)), "itype {itype}: {:?}", rec.ops());
+    for itype in [records::EMR_STRETCHDIBITS, records::EMR_BITBLT, records::EMR_STRETCHBLT, records::EMR_ALPHABLEND] {
+        let drawn = drawn_bitmaps(&[(itype, bitmap_body(itype, COPY, (1, 2, 24), &[], &pixels))]);
+        assert_eq!(drawn, [([1.0, 5.0, 1.0, 2.0], vec![6, 5, 4, 255, 3, 2, 1, 255])], "itype {itype}");
     }
+}
+
+#[test]
+fn a_pixel_of_few_bits_has_a_colour_of_the_palette() {
+    let palette: Vec<u8> = (0..16).flat_map(|n| [n, 2 * n, 3 * n, 0]).collect();
+    let color = |n: u8| [3 * n, 2 * n, n, 255];
+    let rgba = |bits: u16, colors: &[u8], w: i32, row: [u8; 4]| {
+        let mut drawn = drawn_bitmaps(&[(records::EMR_BITBLT, bitmap_body(records::EMR_BITBLT, COPY, (w, 1, bits), colors, &row))]);
+        drawn.pop().map(|(_, rgba)| rgba)
+    };
+    assert_eq!(rgba(1, &palette[..8], 9, [0b0100_0001, 0x80, 0, 0]).expect("one bit"), [0, 1, 0, 0, 0, 0, 0, 1, 1].map(color).concat());
+    assert_eq!(rgba(4, &palette, 3, [0x5f, 0x30, 0, 0]).expect("four bits"), [5, 15, 3].map(color).concat());
+    assert_eq!(rgba(8, &palette, 2, [7, 2, 0, 0]).expect("eight bits"), [7, 2].map(color).concat());
+    assert_eq!(rgba(8, &palette, 2, [7, 16, 0, 0]), None, "no such colour");
+    // Five bits of red, green and blue.
+    let row = [(31u16 << 10).to_le_bytes(), (31u16 << 5 | 1).to_le_bytes()].concat();
+    assert_eq!(rgba(16, &[], 2, [row[0], row[1], row[2], row[3]]).expect("sixteen bits"), [255, 0, 0, 255, 0, 255, 8, 255]);
+}
+
+#[test]
+fn a_blended_bitmap_has_its_alpha_and_its_whole_colours() {
+    let itype = records::EMR_ALPHABLEND;
+    let row = [0, 0, 64, 128, 0, 0, 0, 0];
+    let rgba = |blend: u32| drawn_bitmaps(&[(itype, bitmap_body(itype, blend, (2, 1, 32), &[], &row))]).remove(0).1;
+    assert_eq!(rgba(0x01FF_0000), [127, 0, 0, 128, 0, 0, 0, 0]);
+    assert_eq!(rgba(0x00FF_0000), [64, 0, 0, 255, 0, 0, 0, 255], "the fourth byte is no alpha");
+    // The same with masks that say what is the case without them.
+    let mut body = bitmap_body(itype, 0x01FF_0000, (2, 1, 32), &[0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 0], &row);
+    body[108 - 8 + 16] = 3;
+    assert_eq!(drawn_bitmaps(&[(itype, body.clone())])[0].1, [127, 0, 0, 128, 0, 0, 0, 0]);
+    body[108 - 8 + 40] = 1;
+    assert!(drawn_bitmaps(&[(itype, body), (records::EMR_LINETO, [b_i32(5), b_i32(5)].concat())]).is_empty(), "other masks");
+}
+
+/// The four pixels of an icon: a red one, a black one, and two through which one sees.
+#[test]
+fn an_icon_is_one_bitmap_with_holes() {
+    let black_white = [0, 0, 0, 0, 255, 255, 255, 0];
+    let shape = |itype, rop, row: u8| (itype, bitmap_body(itype, rop, (4, 1, 1), &black_white, &[row, 0, 0, 0]));
+    let colors = |rop, ground: u8| {
+        let row = [&[0, 0, 200], &[0, 0, 0], &[ground; 3], &[ground; 3]].map(|pixel| pixel.to_vec()).concat();
+        (records::EMR_STRETCHDIBITS, bitmap_body(records::EMR_STRETCHDIBITS, rop, (4, 1, 24), &[], &row))
+    };
+    let icon = [200, 0, 0, 255, 0, 0, 0, 255];
+    let cases = [
+        // The icon is black in the first, and its ground is in the second.
+        [shape(records::EMR_BITBLT, records::ROP_AND, 0b0011_0000), colors(records::ROP_OR, 0)],
+        [shape(records::EMR_STRETCHBLT, records::ROP_AND, 0b0011_0000), colors(records::ROP_XOR, 0)],
+        [shape(records::EMR_BITBLT, records::ROP_OR, 0b1100_0000), colors(records::ROP_AND, 255)],
+    ];
+    for case in cases {
+        let drawn = drawn_bitmaps(&case);
+        assert_eq!(drawn.len(), 1, "one bitmap");
+        assert_eq!(drawn[0].1[..8], icon);
+        assert_eq!((drawn[0].1[11], drawn[0].1[15]), (0, 0), "holes");
+    }
+    // Two that do not belong together are two.
+    let mut apart = [shape(records::EMR_BITBLT, records::ROP_AND, 0b0011_0000), colors(records::ROP_OR, 0)];
+    apart[1].1[16] = 3;
+    assert_eq!(drawn_bitmaps(&apart).len(), 2);
+    assert_eq!(drawn_bitmaps(&[colors(COPY, 0), colors(records::ROP_OR, 0)]).len(), 2);
+    // One of half as many pixels over the same place.
+    let mut smaller = bitmap_body(records::EMR_STRETCHDIBITS, records::ROP_OR, (2, 1, 24), &[], &[9; 8]);
+    smaller[64] = 4;
+    let smaller = (records::EMR_STRETCHDIBITS, smaller);
+    assert_eq!(drawn_bitmaps(&[shape(records::EMR_BITBLT, records::ROP_AND, 0b0011_0000), smaller]).len(), 2);
+}
+
+#[test]
+fn a_bitmap_at_the_end_of_the_plane_does_no_harm() {
+    for itype in [records::EMR_BITBLT, records::EMR_STRETCHDIBITS] {
+        let mut body = bitmap_body(itype, COPY, (1, 1, 24), &[], &[9; 4]);
+        body[16..20].copy_from_slice(&i32::MAX.to_le_bytes());
+        assert_eq!(drawn_bitmaps(&[(itype, body)]).len(), 1);
+    }
+}
+
+/// One bit of a file is four bytes of memory.
+#[test]
+fn the_bitmaps_of_a_document_take_only_so_much_memory() {
+    let itype = records::EMR_BITBLT;
+    let one = emf_with(itype, &bitmap_body(itype, COPY, (64, 64, 1), &[0; 8], &[0; 8 * 64]));
+    let mut left = 64 * 64 * 4 * 2 + 1;
+    let has = |left: &mut usize| super::parse(&one, left).expect("a picture").blits.len();
+    assert_eq!([has(&mut left), has(&mut left), has(&mut left)], [1, 1, 0]);
 }

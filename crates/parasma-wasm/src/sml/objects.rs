@@ -703,7 +703,13 @@ impl Shown<'_> {
         let (x, y, w, h) = self.object.frame;
         let at = (origin.0 + x, origin.1 + y, w, h);
         match &self.object.what {
-            Placed::Picture { key, style } => draw_picture(p, key, at, style.as_deref()),
+            Placed::Picture { key, style } => {
+                #[cfg(feature = "emf")]
+                if let Some(drawn) = crate::emf::draw(p, key, at, style.as_deref()) {
+                    return drawn;
+                }
+                draw_picture(p, key, at, style.as_deref())
+            }
             // It paints its own ground, white if it says nothing else, so that the grid
             // does not show through.
             Placed::Chart(key) => {

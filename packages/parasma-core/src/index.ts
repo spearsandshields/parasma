@@ -2166,6 +2166,7 @@ export class Viewer {
     // identical to before, keeping the docx-only typeof guard inside.
     if (this.#localPaint) {
       this.#localPaint.paintGridViewport(sheet, canvas, scrollX, scrollY, viewW, viewH, zoom);
+      this.#drainEmfPaintRequests(this.#ctxScale(canvas) * zoom);
       return;
     }
     // Worker mode: RECORD the viewport off-thread + REPLAY it here, the
@@ -2186,7 +2187,10 @@ export class Viewer {
     if (!ctx) throw new Error("paintGridViewport: no 2d context");
     ctx.save();
     ctx.scale(zoom, zoom);
-    replayDisplayList(ctx, enc.opcodes, enc.strings, this.#imageBitmaps);
+    const scale = this.#ctxScale(canvas); // with the zoom
+    replayDisplayList(ctx, enc.opcodes, enc.strings, this.#imageBitmaps, (key, dw, dh) =>
+      this.#noteEmfDraw(key, dw * scale, dh * scale),
+    );
     ctx.restore();
     if (probe) {
       const t2 = performance.now();
@@ -2392,7 +2396,7 @@ export class Viewer {
 
   // ── EMF raster cache (paint-driven, no timers) ─────────────────────────────
   //
-  // The WML page paint emits ONE `draw_image` op per EMF under the synthetic
+  // The paint of a page or of a grid emits ONE `draw_image` op per EMF under the synthetic
   // key `"emf-pic:{rel}"` instead of inlining the ~1000+-op vector program.
   // Every paint reports the EMF's drawn footprint (in-process: the wasm
   // paint-request drain; worker: replay's `onImageDraw`); the pure policy in
@@ -2424,7 +2428,7 @@ export class Viewer {
    * on the page, and `set_active(clear)→paint→drain` with no interleaving
    * `await` is the only isolation guarantee. `scale` is page-logical →
    * device px (zoom·dpr for windowed paints; ctx-transform readback for
-   * full-page paints).
+   * full-page paints, and times the zoom for a grid).
    */
   #drainEmfPaintRequests(scale: number): void {
     if (!this.#localPaint) return;

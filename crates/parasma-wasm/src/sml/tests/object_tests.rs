@@ -10,6 +10,8 @@ use crate::engine::units::EMU_PER_PX;
 use crate::sml::grid::{gutter_dims, SheetPage};
 use crate::sml::objects::{Member, Placed, PlacedShape, What, MAX_IN_VIEW, MAX_OBJECTS};
 use crate::sml::{render, SmlRenderer};
+#[cfg(feature = "emf")]
+use crate::{LoadedDoc, Viewer};
 
 use super::look_tests::NS;
 use super::{calibri_font_cache, chart_tests::CHART_PART, tab_tests::package, STYLES};
@@ -32,6 +34,11 @@ pub(super) fn drawn(data: &str, anchors: &str) -> SmlRenderer {
 /// A workbook of one sheet with `data` in it, on which `anchors` are drawn. `rId1` is a
 /// picture and `rId2` a chart.
 pub(super) fn workbook(data: &str, anchors: &str) -> Vec<u8> {
+    workbook_with(("image1.png", "a picture"), data, anchors)
+}
+
+/// The same with the picture `picture`, its name and what it is.
+fn workbook_with(picture: (&str, &str), data: &str, anchors: &str) -> Vec<u8> {
     let sheet = format!(r#"<worksheet xmlns="{NS}" xmlns:r="{REL}">{data}<drawing r:id="rId1"/></worksheet>"#);
     let book = format!(r#"<workbook xmlns="{NS}" xmlns:r="{REL}"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>"#);
     let drawing = format!(
@@ -47,8 +54,8 @@ pub(super) fn workbook(data: &str, anchors: &str) -> Vec<u8> {
         ("xl/theme/theme1.xml", THEME),
         ("xl/worksheets/_rels/sheet1.xml.rels", &rels(&[("drawing", "../drawings/drawing1.xml")])),
         ("xl/drawings/drawing1.xml", &drawing),
-        ("xl/drawings/_rels/drawing1.xml.rels", &rels(&[("image", "../media/image1.png"), ("chart", "../charts/chart1.xml")])),
-        ("xl/media/image1.png", "a picture"),
+        ("xl/drawings/_rels/drawing1.xml.rels", &rels(&[("image", &format!("../media/{}", picture.0)), ("chart", "../charts/chart1.xml")])),
+        (&*format!("xl/media/{}", picture.0), picture.1),
         ("xl/charts/chart1.xml", CHART_PART),
     ];
     package(&book, STYLES, &[sheet], &parts)
@@ -529,4 +536,36 @@ fn a_view_draws_at_most_so_many_objects_the_topmost() {
     let seen = grid_from(&mut drawn(&cells("H60"), &[&elsewhere, &pile, &elsewhere].map(String::as_str).concat()), (0.0, 0.0), (800.0, 400.0));
     assert_eq!(seen.len(), MAX_IN_VIEW);
     assert!(seen.iter().all(|mark| mark.0 == "fill #ff0000"), "the one under them all is left out");
+}
+
+/// The names under which the pictures of a file are drawn on the grid and on its first page.
+#[cfg(feature = "emf")]
+fn pictures(viewer: &mut Viewer, picture: (&str, &str)) -> [Vec<String>; 2] {
+    viewer.load_xlsx(workbook_with(picture, &cells("H30"), &between((1, 3), (3, 5), PICTURE))).expect("a workbook");
+    let LoadedDoc::Sml(sml) = &viewer.loaded else { panic!("no spreadsheet") };
+    *viewer.sml_pages.borrow_mut() = sml.paginate_all(&viewer.font_cache);
+    let names = |list: &[DrawCmd]| list.iter().filter_map(|cmd| if let DrawCmd::DrawImage { key, .. } = cmd { Some(key.clone()) } else { None }).collect();
+    [names(&viewer.record_grid(0, 0.0, 0.0, 900.0, 600.0, 1.0).expect("grid")), names(&viewer.record_page(0, None).expect("page"))]
+}
+
+/// The page draws the metafile itself when it is told how large, and has the result under that
+/// name. A picture of the next file with the same name is not one.
+#[cfg(feature = "emf")]
+#[test]
+fn a_metafile_is_drawn_from_what_it_says() {
+    use crate::emf::{records, take_requests, tests::emf_with};
+    let mut viewer = Viewer::new().expect("a viewer");
+    viewer.font_cache = calibri_font_cache();
+    let mut metafile = emf_with(records::EMR_LINETO, &[5, 0, 0, 0, 5, 0, 0, 0]);
+    // The parts of a file are text here, so the sizes of its screen are small numbers.
+    metafile[72..88].copy_from_slice(&[100, 0, 0, 0].repeat(4));
+    let metafile = String::from_utf8(metafile).expect("only small numbers");
+    let [grid, page] = pictures(&mut viewer, ("image1.emf", &metafile));
+    assert_eq!(grid.len(), 1);
+    assert!(grid[0].starts_with("emf-pic:"), "{grid:?}");
+    assert_eq!(grid, page);
+    assert_eq!(take_requests(), [(grid[0].clone(), 2.0 * COL as f64, 2.0 * ROW as f64)]);
+    let [grid, page] = pictures(&mut viewer, ("image1.png", "a picture"));
+    assert!(grid.len() == 1 && !grid[0].contains("emf"), "{grid:?}");
+    assert_eq!(grid, page);
 }
