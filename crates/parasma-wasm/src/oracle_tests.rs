@@ -32589,7 +32589,7 @@ fn box_words(v: &Viewer) -> Vec<String> {
     }
     fn in_lines<'a>(lines: impl Iterator<Item = &'a PagedLine>, out: &mut Vec<String>) {
         for item in lines.flat_map(|l| &l.segments).flat_map(|s| &s.items) {
-            if let Some(TextBoxContent { height_px, lines, rows, floats, .. }) = &item.text_box {
+            if let Some(TextBoxContent { height_px, lines, rows, floats, .. }) = item.text_box.as_deref() {
                 show(*height_px, lines, rows, floats, out);
             }
         }

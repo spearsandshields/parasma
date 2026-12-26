@@ -599,6 +599,10 @@ pub(crate) fn collect_items(
         if style.small_caps {
             style.font_pt -= 2.0_f64.max(0.0);
         }
+        let style = Rc::new(style);
+        // The styles its words have: the run's in the face and with the features
+        // that each is set with.
+        let mut word_styles: Vec<Rc<RunStyle>> = Vec::new();
 
         let font = font_cache.resolve(
             &style.family,
@@ -730,14 +734,24 @@ pub(crate) fn collect_items(
                     seg_family = family;
                     seg_font = font_cache.resolve(family, weight, style.italic);
                 }
-                let set = |text: &str, family: &str, font| {
-                    let mut style = RunStyle {
-                        family: family.to_owned(),
-                        ..style.clone()
-                    };
-                    if face.is_some_and(|f| f.base_metrics) {
-                        style.line_metrics_family = Some(run_family.clone());
-                    }
+                let mut set = |text: &str, family: &str, font| {
+                    let glyph_features = style.glyph_features.for_text(text);
+                    let base_metrics = face.is_some_and(|f| f.base_metrics);
+                    let known = word_styles.iter().find(|known| {
+                        known.family == family
+                            && known.glyph_features == glyph_features
+                            && known.line_metrics_family.is_some() == base_metrics
+                    });
+                    let mut style = known.cloned().unwrap_or_else(|| {
+                        let word_style = Rc::new(RunStyle {
+                            family: family.to_owned(),
+                            glyph_features,
+                            line_metrics_family: base_metrics.then(|| run_family.clone()),
+                            ..RunStyle::clone(&style)
+                        });
+                        word_styles.push(word_style.clone());
+                        word_style
+                    });
                     let (width, content_width, shaped) =
                         measure_text_in(font, text, &mut style, &faces);
                     Item {
@@ -836,7 +850,7 @@ pub(crate) fn collect_items(
                 } else {
                     let room = Room::of(drawing, (width_px, height_px), turn);
                     items.push(Item {
-                        image: Some(ImageItem { rel_id, width_px, height_px, room, style: picture, list_marker: false }),
+                        image: Some(Box::new(ImageItem { rel_id, width_px, height_px, room, style: picture, list_marker: false })),
                         ..Item::drawing(&style, (width_px, height_px), room)
                     });
                 }
@@ -874,7 +888,7 @@ pub(crate) fn collect_items(
                 (Legacy::Picture { rel_id, size: (width_px, height_px), style: picture }, None) => {
                     let room = Room::default();
                     items.push(Item {
-                        image: Some(ImageItem { rel_id, width_px, height_px, room, style: picture, list_marker: false }),
+                        image: Some(Box::new(ImageItem { rel_id, width_px, height_px, room, style: picture, list_marker: false })),
                         ..Item::drawing(&style, (width_px, height_px), room)
                     });
                 }
@@ -917,8 +931,9 @@ pub(crate) fn collect_items(
             };
             let mut mark_style = style.clone();
             if mark_style.vert_align == VertAlign::Baseline {
-                mark_style.vert_align = VertAlign::Superscript;
-                mark_style.font_pt *= crate::engine::paint::SCRIPT_SCALE;
+                let raised = Rc::make_mut(&mut mark_style);
+                raised.vert_align = VertAlign::Superscript;
+                raised.font_pt *= crate::engine::paint::SCRIPT_SCALE;
             }
             let (width, content_width, shaped) =
                 measure_item_text(&text, &mut mark_style, font_cache, &faces);
@@ -2059,7 +2074,10 @@ pub(crate) fn pack_lines(items: Vec<Item>, available_width: f64, first_line_inde
     for line in &mut lines {
         line.splits = bidi_reorder_line(&mut line.items, base_rtl);
         line.drawing_extra = fit_drawings(line.items.iter(), &mut line.max_ascent, &mut line.max_descent, font_cache);
+        // A line of a narrow cell has one word, and a list that grows has room for four.
+        line.items.shrink_to_fit();
     }
+    lines.shrink_to_fit();
     lines
 }
 
@@ -2276,7 +2294,9 @@ pub(crate) enum DrawnMark {
 #[derive(Clone)]
 pub(crate) struct Item {
     pub(crate) text: String,
-    pub(crate) style: RunStyle,
+    /// Shared by the words of its run and by the copies of them that the pages and
+    /// the selection keep: a document has a million words and few styles.
+    pub(crate) style: Rc<RunStyle>,
     pub(crate) width: f64,
     /// Width excluding trailing whitespace. Used by the line packer to decide
     /// whether an item fits — trailing whitespace hangs off the line edge.
@@ -2288,10 +2308,11 @@ pub(crate) struct Item {
     /// `Some` when this item represents an inline image (rendered via
     /// `drawImage` instead of `fillText`). `text` is empty in this case;
     /// `width` is the image's display width in CSS pixels.
-    pub(crate) image: Option<ImageItem>,
+    /// Boxed, like a text box: few items have one, and each has the room for it.
+    pub(crate) image: Option<Box<ImageItem>>,
     pub(crate) field: Option<FieldCode>,
     pub(crate) tab: Option<TabInfo>,
-    pub(crate) text_box: Option<TextBoxContent>,
+    pub(crate) text_box: Option<Box<TextBoxContent>>,
     pub(crate) footnote_id: Option<i64>,
     pub(crate) endnote_id: Option<i64>,
     /// `Some` when this item is a laid-out OMML math atom ([`Item::equation`]).
@@ -2371,6 +2392,10 @@ pub(crate) struct Item {
     pub(crate) join: Option<Box<Join>>,
 }
 
+thread_local! {
+    static NEUTRAL_STYLE: Rc<RunStyle> = Rc::default();
+}
+
 impl Default for Item {
     /// A neutral sentinel item: empty text, the default run style, zero widths,
     /// no payload. Cannot be `#[derive]`d — a derived `char_start` would be `0`,
@@ -2382,7 +2407,7 @@ impl Default for Item {
     fn default() -> Self {
         Item {
             text: String::new(),
-            style: RunStyle::default(),
+            style: NEUTRAL_STYLE.with(Rc::clone),
             width: 0.0,
             content_width: 0.0,
             break_after: BreakAfter::Allowed,
@@ -2533,7 +2558,7 @@ impl Item {
         // drawn, but a picture's `list_marker`, which affects what selects it.
         if let Some(ImageItem {
             rel_id, width_px, height_px, room: Room { left, top, right, bottom }, style, list_marker,
-        }) = image {
+        }) = image.as_deref() {
             let _ = write!(out, " img{rel_id:?} h{height_px:.2} dist{left:.2},{top:.2},{right:.2},{bottom:.2}");
             if *list_marker {
                 out.push_str(" marker");
@@ -2588,7 +2613,7 @@ impl Item {
         }
         // `lines` and `rows` are emitted as COUNTS here and walked in full by
         // `PagedLine::dump_into`, which recurses into the interior stream.
-        if let Some(TextBoxContent { raw, lines, rows, floats, width_px, height_px, room, frame, rule }) = text_box {
+        if let Some(TextBoxContent { raw, lines, rows, floats, width_px, height_px, room, frame, rule }) = text_box.as_deref() {
             let _ = write!(out, " tbx{width_px:.2}x{height_px:.2} raw{} lines{} ",
                 raw.is_some() as u8, lines.len());
             frame.dump_into(out);
@@ -3227,7 +3252,7 @@ fn hyperlink_target(h: &ooxml_wml::types::Hyperlink) -> Option<Rc<str>> {
 /// to measure passes a fresh `FaceCache`.
 pub(crate) fn measure_item_text<'f>(
     text: &str,
-    style: &mut RunStyle,
+    style: &mut Rc<RunStyle>,
     font_cache: &'f FontCache,
     faces: &FaceCache<'f>,
 ) -> (f64, f64, Option<ShapedRun>) {
@@ -3245,10 +3270,13 @@ pub(crate) fn measure_item_text<'f>(
 fn measure_text_in<'f>(
     font: Option<&'f LoadedFont>,
     text: &str,
-    style: &mut RunStyle,
+    style: &mut Rc<RunStyle>,
     faces: &FaceCache<'f>,
 ) -> (f64, f64, Option<ShapedRun>) {
-    style.glyph_features = style.glyph_features.for_text(text);
+    let glyph_features = style.glyph_features.for_text(text);
+    if style.glyph_features != glyph_features {
+        Rc::make_mut(style).glyph_features = glyph_features;
+    }
     if text.is_empty() {
         return (0.0, 0.0, None);
     }
@@ -3268,6 +3296,24 @@ fn measure_text_in<'f>(
         let est = cc * pt_to_px(style.font_pt) * 0.5 + cc * style.char_spacing_px;
         (est, est, None)
     }
+}
+
+/// Change the style of an item, and share the new one among the items that shared
+/// it: `last` is the style changed before, as it was and as it is.
+pub(crate) fn change_style(
+    style: &mut Rc<RunStyle>,
+    last: &mut Option<[Rc<RunStyle>; 2]>,
+    change: impl FnOnce(&mut RunStyle),
+) {
+    if let Some([was, is]) = last {
+        if Rc::ptr_eq(was, style) {
+            *style = is.clone();
+            return;
+        }
+    }
+    let was = style.clone();
+    change(Rc::make_mut(style));
+    *last = Some([was, style.clone()]);
 }
 
 /// Resolve a field instruction string to a renderer-substituted live field
@@ -3391,7 +3437,7 @@ impl Item {
     /// as a frame `size` px big and its `room`. The caller adds the picture or
     /// the text box it holds. It is no paragraph text, so its `char_start` is
     /// the sentinel.
-    fn drawing(style: &RunStyle, size: (f64, f64), room: Room) -> Self {
+    fn drawing(style: &Rc<RunStyle>, size: (f64, f64), room: Room) -> Self {
         let (_, _, width, _) = room.around((0.0, 0.0, size.0, size.1));
         Item { style: style.clone(), width, content_width: width, ..Default::default() }
     }
@@ -3402,8 +3448,11 @@ impl Item {
     /// is the sentinel.
     ///
     /// Declared, not measured in Word: it is as wide as its em.
-    fn check_box(style: &RunStyle, check_box: field::CheckBox) -> Self {
-        let style = RunStyle { font_pt: check_box.size_pt.unwrap_or(style.font_pt), ..style.clone() };
+    fn check_box(style: &Rc<RunStyle>, check_box: field::CheckBox) -> Self {
+        let mut style = style.clone();
+        if let Some(size_pt) = check_box.size_pt {
+            Rc::make_mut(&mut style).font_pt = size_pt;
+        }
         let em = pt_to_px(style.font_pt);
         let mark = DrawnMark::CheckBox { checked: check_box.checked };
         Item { style, width: em, content_width: em, drawn_mark: Some(mark), ..Default::default() }
@@ -3412,7 +3461,7 @@ impl Item {
     /// The item of the rule a separator note draws in a run styled `style`,
     /// as wide as nothing until it is laid in a line
     /// ([`fit_rule`](Self::fit_rule)).
-    fn note_rule(style: &RunStyle, whole_line: bool) -> Self {
+    fn note_rule(style: &Rc<RunStyle>, whole_line: bool) -> Self {
         Item { style: style.clone(), drawn_mark: Some(DrawnMark::NoteRule { whole_line }), ..Default::default() }
     }
 
@@ -3435,7 +3484,7 @@ impl Item {
     /// one of text in the size of its letters.
     pub(crate) fn equation(math: MathBox, break_after: BreakAfter) -> Self {
         Item {
-            style: RunStyle { font_pt: math.letters, ..Default::default() },
+            style: Rc::new(RunStyle { font_pt: math.letters, ..Default::default() }),
             width: math.width + math.gap(),
             content_width: math.width_at_end(),
             break_after,
@@ -3451,7 +3500,7 @@ impl Item {
 
     /// The item of a text box, shape or group set in a line, taking `room`
     /// there, its content not laid out yet.
-    fn text_box(style: &RunStyle, etb: ExtractedTextBox, room: Room) -> Self {
+    fn text_box(style: &Rc<RunStyle>, etb: ExtractedTextBox, room: Room) -> Self {
         let (width_px, height_px) = etb.size;
         let content = TextBoxContent {
             raw: etb.content,
@@ -3464,13 +3513,13 @@ impl Item {
             frame: etb.frame,
             rule: None,
         };
-        Item { text_box: Some(content), ..Item::drawing(style, etb.size, room) }
+        Item { text_box: Some(Box::new(content)), ..Item::drawing(style, etb.size, room) }
     }
 
     /// The item of the horizontal rule `rule` in a run styled `style`, `etb`
     /// its paint and its height: as wide as nothing until it is laid in a
     /// line ([`fit_rule`](Self::fit_rule)).
-    fn rule(style: &RunStyle, etb: ExtractedTextBox, rule: VmlRule) -> Self {
+    fn rule(style: &Rc<RunStyle>, etb: ExtractedTextBox, rule: VmlRule) -> Self {
         let mut item = Item::text_box(style, etb, Room::default());
         if let Some(content) = item.text_box.as_mut() {
             content.rule = Some(rule);

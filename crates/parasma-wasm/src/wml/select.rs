@@ -146,7 +146,7 @@ pub(crate) struct ParaMeta {
 pub(crate) struct RunMeta {
     pub(crate) char_start: u32,
     pub(crate) char_len: u32,
-    pub(crate) style: RunStyle,
+    pub(crate) style: Rc<RunStyle>,
     pub(crate) link: Option<Rc<str>>,
     pub(crate) image: Option<ImageRef>,
     pub(crate) footnote_mark: Option<String>,
@@ -194,7 +194,7 @@ pub(crate) fn anchored_image_refs(
 
 impl RunMeta {
     /// Build a TEXT run from a non-sentinel collected item (the common case).
-    /// STYLE is cloned; TEXT is sliced from `logical_text` at extract time.
+    /// STYLE is shared; TEXT is sliced from `logical_text` at extract time.
     pub(crate) fn text_run(it: &Item) -> RunMeta {
         RunMeta {
             char_start: it.char_start,
@@ -374,6 +374,7 @@ pub(crate) fn build_para_runs(items: &[Item]) -> Vec<RunMeta> {
             });
         }
     }
+    runs.shrink_to_fit();
     runs
 }
 
@@ -968,7 +969,7 @@ fn anchored_box(ai: &AnchoredImageLayout) -> Placed {
 /// a list's picture bullet, which is its paragraph's numbering, as a bullet
 /// character is.
 fn object_picture(it: &Item) -> Option<&ImageItem> {
-    it.image.as_ref().filter(|img| !img.list_marker)
+    it.image.as_deref().filter(|img| !img.list_marker)
 }
 
 /// Painted bitmap box for one inline-image `Item`, where the renderer draws
@@ -2043,8 +2044,9 @@ mod tests {
             color: "#FF0000".to_string(),
             highlight: Some("yellow".to_string()),
             run_shading: Some("#EEEEEE".to_string()),
-            ..RunStyle::marker()
-        };
+            ..RunStyle::default()
+        }
+        .into();
         let run = RunMeta {
             char_start: 0,
             char_len: 4,
@@ -2462,14 +2464,14 @@ mod tests {
     fn mk_image_item(rel_id: &str, width: f64, height_px: f64) -> Item {
         let mut it = mk_item("", width, &[], false, 0);
         it.char_len = 0;
-        it.image = Some(ImageItem {
+        it.image = Some(Box::new(ImageItem {
             rel_id: rel_id.to_string(),
             width_px: width,
             height_px,
             room: Default::default(),
             style: None,
             list_marker: false,
-        });
+        }));
         it
     }
 

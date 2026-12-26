@@ -596,14 +596,14 @@ fn image_line(rel: &str) -> crate::wml::page::PagedLine {
     let item = Item {
         width: 100.0,
         content_width: 100.0,
-        image: Some(ImageItem {
+        image: Some(Box::new(ImageItem {
             rel_id: rel.to_string(),
             width_px: 100.0,
             height_px: 50.0,
             room: Default::default(),
             style: None,
             list_marker: false,
-        }),
+        })),
         ..Item::default()
     };
     PagedLine {

@@ -1177,6 +1177,7 @@ impl WmlRenderer {
 /// is behind the line.
 fn resolve_auto_text_colour(line: &mut PagedLine, backdrop: Option<&str>) {
     let paragraph = line.para_shading.clone();
+    let mut last = None;
     for item in line.segments.iter_mut().flat_map(|s| s.items.iter_mut()) {
         if let Some(tb) = item.text_box.as_mut() {
             let behind = paragraph.as_deref().or(backdrop);
@@ -1190,7 +1191,7 @@ fn resolve_auto_text_colour(line: &mut PagedLine, backdrop: Option<&str>) {
             .or(paragraph.as_deref())
             .or(backdrop);
         if behind.is_some_and(crate::engine::color::is_dark_background) {
-            item.style.color = "#FFFFFF".to_owned();
+            wml::linebreak::change_style(&mut item.style, &mut last, |style| style.color = "#FFFFFF".to_owned());
         }
     }
 }
@@ -1928,7 +1929,7 @@ pub struct Viewer {
     /// point, and after each block that is laid out before its section's first
     /// page; when exceeded, layout returns the pages laid so far and stamps
     /// `layout_truncated_at = Some(page_count)`. Default 2 GiB: a
-    /// measured 2.31 MB/page puts that near 900 pages, and it leaves the same
+    /// measured 0.7 MB/page puts that near 2,900 pages, and it leaves the same
     /// again in headroom to the 4 GiB wasm32 wall for paint buffers and
     /// images. THE NUMBER IS PROVISIONAL and may be retuned; embedders can
     /// override it. `set_memory_budget(0)` disables.
@@ -8587,8 +8588,8 @@ impl RunStyle {
     /// thin alias for [`RunStyle::default`] — production code spreads the default
     /// directly, so this survives only as a test-helper spelling.
     #[cfg(test)]
-    pub(crate) fn marker() -> Self {
-        Self::default()
+    pub(crate) fn marker() -> std::rc::Rc<Self> {
+        std::rc::Rc::default()
     }
 
     pub(crate) fn from_resolved(

@@ -122,6 +122,29 @@ fn the_items_of_a_link_share_its_target() {
     assert_eq!(targets.len(), 3);
 }
 
+/// A document has a million words, and each stands in the lines of its paragraph,
+/// on its page and in what a copy reads.
+#[test]
+fn the_words_of_a_run_share_its_style() {
+    // An item has the rarer things that it can hold in a box: a text box takes
+    // 728 bytes, and each word had room for one.
+    assert!(std::mem::size_of::<Item>() <= 304, "{}", std::mem::size_of::<Item>());
+
+    let dark = r#"<w:pPr><w:shd w:val="clear" w:color="auto" w:fill="000000"/></w:pPr>"#;
+    let run = format!("<w:r><w:t>{}</w:t></w:r>", "one two three ".repeat(100));
+    let viewer = open(&format!("<w:p>{run}</w:p><w:p>{dark}{run}</w:p>"), &[]);
+    let styles = body_items(&viewer, |item| item.style.clone());
+    assert_eq!(styles.len(), 600);
+    let (plain, white) = styles.split_at(300);
+    assert!(plain.iter().all(|style| Rc::ptr_eq(style, &plain[0])));
+    let copied = &viewer.para_meta.borrow()[0].runs;
+    assert!(copied.len() == 300 && copied.iter().all(|run| Rc::ptr_eq(&run.style, &plain[0])));
+    // Automatic text is white on black, and the words of a line share that.
+    assert!(plain[0].color == "#000000" && white.iter().all(|style| style.color == "#FFFFFF"));
+    let kept: HashSet<_> = white.iter().map(Rc::as_ptr).collect();
+    assert!(kept.len() < 60, "{}", kept.len());
+}
+
 #[test]
 fn text_stands_in_so_many_comments() {
     let mark = |kind: &str, i: i64| format!(r#"<w:commentRange{kind} w:id="{i}"/>"#);

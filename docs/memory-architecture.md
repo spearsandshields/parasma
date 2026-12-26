@@ -17,9 +17,10 @@ decisions so they read as choices with reasons, not accidents.
   judgment counts the entire tab (JS heap, canvases, decoded images, GPU,
   wasm). Nothing inside wasm can prevent that; the layers below only shrink
   our contribution to it.
-- **Measured cost of our layout: ~2.31 MB retained per page** (13→1,063-page
-  fit, rsd 0.3–1.4%). Derived ceilings: ~1,850 pages at the 4 GiB wall,
-  ~925 at a 2 GB practical cap. Layout is a COPY of the document, not a view
+- **Measured cost of our layout: ~0.7 MB for a page of dense text**
+  (2026-12-26, the shipped wasm: 403 MB for 571 pages of 700 words). It was
+  2.1 MB until the words of a run shared their style. Derived ceilings:
+  ~5,900 pages at the 4 GiB wall, ~2,900 at the 2 GiB budget. Layout is a COPY of the document, not a view
   over it — items hold their text and glyph geometry. That is a deliberate
   trade (see "Why pages are fat").
 
@@ -94,6 +95,11 @@ Per-page cost is constant: **0.486 MB walked** across a 22× range. Findings:
   624 B (RunStyle 184 B inline, seven cold `Option`s inline) vs ~5 B mean
   text payload. Glyphs are 22%. The intra-page lever is slimming `Item`,
   worth potentially 2–3× on top of windowing.
+- **That lever is pulled (2026-12-26).** `Item` had grown to 1,344 B, 728 of
+  them the room for a text box. It is 304 B now: a run's words share its
+  `RunStyle`, on the page, in the caches and in what a copy reads, and the
+  rare payloads are boxed. The same census: 0.308 MB walked per page (text-2k
+  79.6 MB, text-10k 398.1 MB), of which glyphs are 37%.
 
 Instruments: the cfg(test) counting global allocator (`alloc_census`,
 lib.rs) + payload walkers (`memory_census`, oracle_tests.rs) — both

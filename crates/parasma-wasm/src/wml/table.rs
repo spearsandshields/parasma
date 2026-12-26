@@ -2167,9 +2167,9 @@ fn build_table<'a>(
     let cells_by_row: Vec<_> = table_rows.iter().map(|r| collect_row_cells(r)).collect();
     let merges = vertical_merges(&cells_by_row, &grid.rows);
     for (((row_idx, row), shape), row_cells) in table_rows.iter().enumerate().zip(&grid.rows).zip(&cells_by_row) {
-        let mut cells = Vec::new();
-        let mut row_direct = Vec::new();
         let num_cols = row_cells.len();
+        let mut cells = Vec::with_capacity(num_cols);
+        let mut row_direct = Vec::with_capacity(num_cols);
 
         // §17.4.60 tblPrEx: the row's table-level exceptions override the
         // table's borders and default cell margins edge by edge. Declared:
@@ -2313,6 +2313,7 @@ fn build_table<'a>(
                 box_stories: floating_box_stories(&cell_blocks, font_cache, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels)?,
                 nested: nested_drafts,
             });
+            cell_blocks.shrink_to_fit();
             let mut cached = TableCellCache {
                 blocks: cell_blocks,
                 col_start: slot.col,

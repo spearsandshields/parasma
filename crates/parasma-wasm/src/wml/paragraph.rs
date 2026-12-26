@@ -25,6 +25,7 @@
 //! must not drift on a pure move.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use wasm_bindgen::JsValue;
 
@@ -734,7 +735,7 @@ pub(crate) fn layout_paragraph(
         // fallback seeds the three family slots with DEFAULT_FONT_FAMILY — those
         // feed shaping/measurement of the empty-para-with-marker line, so they
         // MUST stay explicit before the spread.
-        let mut style = items.first().map(|i| i.style.clone()).unwrap_or_else(|| RunStyle {
+        let mut style = items.first().map(|i| RunStyle::clone(&i.style)).unwrap_or_else(|| RunStyle {
             family: DEFAULT_FONT_FAMILY.to_owned(),
             family_east_asia: DEFAULT_FONT_FAMILY.to_owned(),
             family_complex: DEFAULT_FONT_FAMILY.to_owned(),
@@ -862,6 +863,7 @@ pub(crate) fn layout_paragraph(
             || style.strikethrough
             || style.double_strike;
         let marker_content_width = if marker_deco { marker_cw } else { marker_width };
+        let style = Rc::new(style);
         match pictures {
             // Each picture is as wide as itself, and the last takes the rest
             // of the slot, so the text after them begins where it begins
@@ -875,7 +877,7 @@ pub(crate) fn layout_paragraph(
                 let picture_items = (0..n).map(|i| {
                     let width = if i + 1 < n { w } else { marker_width - w * (n - 1) as f64 };
                     Item {
-                        image: Some(ImageItem { rel_id: pic.key.clone(), width_px: w, height_px: h, room: Room::default(), style: pic.style.clone(), list_marker: true }),
+                        image: Some(Box::new(ImageItem { rel_id: pic.key.clone(), width_px: w, height_px: h, room: Room::default(), style: pic.style.clone(), list_marker: true })),
                         style: style.clone(),
                         width,
                         content_width: width,

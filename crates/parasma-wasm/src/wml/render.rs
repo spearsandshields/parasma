@@ -15,6 +15,7 @@
 //! to fill the text boxes set in the paragraph.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use wasm_bindgen::JsValue;
 use web_sys::ImageBitmap;
@@ -37,7 +38,7 @@ use crate::engine::paint::{
 use crate::engine::units::pt_to_px;
 use crate::wml::drawing::{is_layout_control, BoxContent, GroupMember, TextBoxAnchor, TextBoxFrame};
 use crate::wml::linked::Part;
-use crate::wml::linebreak::{measure_item_text, DrawnMark, Item, PageFields, CHAR_START_SENTINEL, OPEN_COMMENT_IDS};
+use crate::wml::linebreak::{change_style, measure_item_text, DrawnMark, Item, PageFields, CHAR_START_SENTINEL, OPEN_COMMENT_IDS};
 use crate::wml::numbering::NumberingLevelDef;
 use crate::engine::vml::VmlTextPath;
 use crate::wml::page::{
@@ -497,11 +498,14 @@ pub(crate) fn layout_text_box(
     }
     // Text that set no colour of its own takes the shape style's.
     if let Some(color) = &frame.text_color {
+        let mut last = None;
         let cell_lines = rows.iter_mut().flat_map(|r| r.cells.iter_mut()).flat_map(|c| c.lines.iter_mut());
         for item in lines.iter_mut().chain(cell_lines).flat_map(|l| l.segments.iter_mut()).flat_map(|s| s.items.iter_mut()) {
             if item.style.auto_color {
-                item.style.color = color.clone();
-                item.style.auto_color = false;
+                change_style(&mut item.style, &mut last, |style| {
+                    style.color = color.clone();
+                    style.auto_color = false;
+                });
             }
         }
     }
@@ -521,7 +525,7 @@ pub(crate) fn layout_text_box(
 /// font is drawn in the one a run is.
 fn fit_text_path(path: &VmlTextPath, color: &str, opacity: f64, height_px: f64, font_cache: &FontCache) -> FittedTextPath {
     let family = path.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY);
-    let mut style = RunStyle {
+    let mut style = Rc::new(RunStyle {
         bold: path.bold,
         italic: path.italic,
         font_pt: (height_px / 0.72).max(1.0) * 72.0 / 96.0,
@@ -530,7 +534,7 @@ fn fit_text_path(path: &VmlTextPath, color: &str, opacity: f64, height_px: f64, 
         // As `fill_text` draws on a page.
         glyph_features: GlyphFeatures::new(Kerning::Off, true),
         ..RunStyle::default()
-    };
+    });
     let (_, _, shaped) = measure_item_text(&path.text, &mut style, font_cache, &FaceCache::new());
     FittedTextPath { text: path.text.clone(), style, opacity, natural_width: shaped.map(|run| run.total_advance) }
 }

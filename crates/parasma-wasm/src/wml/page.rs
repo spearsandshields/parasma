@@ -160,7 +160,7 @@ pub(crate) struct StoryFloats {
 #[derive(Clone)]
 pub(crate) struct FittedTextPath {
     pub(crate) text: String,
-    pub(crate) style: crate::engine::paint::RunStyle,
+    pub(crate) style: std::rc::Rc<crate::engine::paint::RunStyle>,
     pub(crate) opacity: f64,
     pub(crate) natural_width: Option<f64>,
 }
