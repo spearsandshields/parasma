@@ -333,13 +333,16 @@ impl Pivot {
     ///
     /// The standard names the elements (§18.18.77) and says which goes over which (§18.8.41), but
     /// not which cells each is for. That is as its pictures of the built-in styles have it: one
-    /// field on columns and two on rows, in the compact form. Measured in Excel for Mac: the row
-    /// stripes count the rows that show, as those of a table do.
+    /// field on columns and two on rows, in the compact form. Measured in Excel for Mac:
+    /// - The row stripes count the rows that show, as those of a table do.
+    /// - Where the row fields have columns of their own, a subheading and a subtotal begin in
+    ///   that of their field.
+    /// - In the tabular form a subheading is only the cell with its item and the empty ones below
+    ///   it, down to the end of the item. In the outline form it is one row.
     ///
     /// Declared, since it is in no picture and was not seen in Excel: the first column has all
-    /// columns of labels and their header too. Where the row fields have columns of their own, a
-    /// subheading and a subtotal begin in that of their field, and an item with another one right
-    /// of it in its row is a subheading in its own cell alone.
+    /// columns of labels and their header too. The cells down to the end of an item are one range,
+    /// so no line is between them, and a blank row inside the item does not part them.
     pub(super) fn spot(&self, cells: MergeRegion, sizes: [u32; 4], hidden: &[u32], row: u32, col: u32) -> Spot {
         let MergeRegion { min_row, min_col, max_row, max_col } = cells;
         let (rows, cols) = ((min_row, max_row), (min_col, max_col));
@@ -383,23 +386,26 @@ impl Pivot {
             }
         }
 
-        if let Some(line) = row.checked_sub(self.first_row).and_then(|place| self.rows.get(place as usize)) {
+        if let [Some(line), next] = [0, 1].map(|after| self.rows.get((row + after).checked_sub(self.first_row)? as usize)) {
             let from = |field: u8| self.row_fields.get(usize::from(field)).map_or(min_col, |field| field.col);
             let subheading = |field: u8| level([FirstRowSubheading, SecondRowSubheading, ThirdRowSubheading], field);
             match line.kind {
                 Kind::Grand => at.range(TotalRow, (row, row), cols),
                 Kind::Blank => at.range(BlankRow, (row, row), cols),
                 Kind::Subtotal => at.range(level([FirstSubtotalRow, SecondSubtotalRow, ThirdSubtotalRow], line.last), (row, row), (from(line.last), max_col)),
-                Kind::Item if self.row_headers => {
-                    for field in line.first..line.last {
-                        at.range(subheading(field), (row, row), (from(field), from(field)));
-                    }
-                    // Those of the last field have none inside.
-                    if usize::from(line.last) + 1 < self.row_fields.len() {
-                        at.range(subheading(line.last), (row, row), (from(line.last), max_col));
-                    }
+                // Those of the last field have none inside.
+                Kind::Item if self.row_headers && usize::from(line.last) + 1 < self.row_fields.len() => {
+                    at.range(subheading(line.last), (row, row), (from(line.last), max_col));
                 }
                 Kind::Item => {}
+            }
+            if self.row_headers {
+                // Whether a line is in the item of the one before it, in the tabular form.
+                let goes_on = |line: &Line, field: u8| field < line.first && self.row_fields.get(usize::from(field)).is_some_and(|field| !field.outline);
+                let has_item = |field: &u8| *field >= line.first && line.kind == Kind::Item;
+                for field in (0..line.last).filter(|field| from(*field) == col && (has_item(field) || goes_on(line, *field))) {
+                    at.sides(subheading(field), [true, true, !goes_on(line, field), !next.is_some_and(|next| goes_on(next, field))]);
+                }
             }
         }
         at.spot

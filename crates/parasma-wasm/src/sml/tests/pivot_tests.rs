@@ -93,6 +93,12 @@ fn open(letters: &str, sheet: &str, related: &[(&str, &str)]) -> SmlRenderer {
     open_related(&more, sheet, related)
 }
 
+/// What a workbook says for a style Look that has a thin green line on each side of an element.
+fn boxed(element: &str) -> String {
+    let sides = ["left", "right", "top", "bottom"].map(|side| format!(r#"<{side} style="thin"><color rgb="FF00AA00"/></{side}>"#)).concat();
+    format!(r#"<dxf><border>{sides}</border></dxf></dxfs><tableStyles><tableStyle name="Look"><tableStyleElement type="{element}" dxfId="2"/></tableStyle></tableStyles>"#)
+}
+
 /// The letter of the element whose colour shows in each cell of the first `rows` rows and `cols`
 /// columns, on the grid and on paper. A dot is for none, and an `o` for the cell's own fill.
 fn seen(r: &SmlRenderer, rows: u32, cols: u32) -> Vec<String> {
@@ -146,10 +152,10 @@ fn fields_with_columns_of_their_own_begin_there() {
             ".hhhHH.",
             ".HHHAL.",
             ".12fwL.",
-            ".fffwL.",
-            ".fbbbL.",
-            ".f2fwL.",
-            ".fbbbL.",
+            ".12fwL.",
+            ".1bbbL.",
+            ".12fwL.",
+            ".1bbbL.",
             ".aaaaL.",
             ".____L.",
             ".TTTTT.",
@@ -170,6 +176,32 @@ fn fields_with_columns_of_their_own_begin_there() {
         ".TTTTT.",
         ".......",
     ]);
+}
+
+/// In the tabular form the empty cells below an item look like it, down to its end. A field in
+/// another form has its own look, also next to one in this form.
+#[test]
+fn a_subheading_in_the_tabular_form_goes_on_below_its_item() {
+    let at = r#"ref="B2:E8" firstHeaderRow="1" firstDataRow="1" firstDataCol="3""#;
+    let lines = "i03 b11 i12 i21 s01 g";
+    let part = |forms: [&str; 2], lines: &str, shows: &str| {
+        let part = pivot(at, COMPACT, (&[0, 1, 2], lines), (&[], "i00"), &style(shows));
+        forms.iter().fold(part, |part, form| part.replacen("<pivotField>", &format!("<pivotField{form}>"), 1))
+    };
+    let cases = [
+        ("tabular", part([TABULAR; 2], lines, ALL), [".HHHH.", ".12fw.", ".1___.", ".12fw.", ".12fw.", ".aaaa.", ".TTTT."]),
+        ("without subheadings", part([TABULAR; 2], lines, ""), [".wwww.", ".wwww.", ".____.", ".wwww.", ".wwww.", ".aaaa.", ".TTTT."]),
+        ("tabular, then outline", part([TABULAR, OUTLINE], "i02 i21 i21 i11 i21 g", ALL), [".HHHH.", ".1222.", ".1ffw.", ".1ffw.", ".1222.", ".1ffw.", ".TTTT."]),
+        ("outline, then tabular", part([OUTLINE, TABULAR], "i01 i12 i21 i12 s11 g", ALL), [".HHHH.", ".1111.", ".f2fw.", ".f2fw.", ".f2fw.", ".fbbb.", ".TTTT."]),
+    ];
+    for (name, part, expected) in cases {
+        assert_eq!(seen(&open(STRONG, FAR, &[("pivotTable", &part)]), 8, 6)[1..], expected, "{name}");
+    }
+
+    // Its lines are around all of these cells.
+    for view in views(&open_related(&boxed("firstRowSubheading"), FAR, &[("pivotTable", &part([TABULAR; 2], "i03 i21 i03 i12 s01 g", ALL))]), &calibri_font_cache()) {
+        assert_eq!(lines_of("#00AA00", &view, (3, 8)), [".+|.....", ".||.....", ".+|.....", ".||.....", "._......", "........"]);
+    }
 }
 
 #[test]
@@ -197,7 +229,7 @@ fn several_values_have_captions_on_columns_or_on_rows() {
     let compact = pivot(r#"ref="B2:D7" firstHeaderRow="1" firstDataRow="1" firstDataCol="2""#, COMPACT, (&[-2, 0, 1], "i01 i11 i21 i11 i21"), (&[], "i00"), &style(ALL));
     check(&compact, STRONG, &[".....", ".HHH.", ".111.", ".222.", ".ffw.", ".222.", ".ffw.", "....."]);
     let tabular = pivot(r#"ref="B2:E6" firstHeaderRow="1" firstDataRow="1" firstDataCol="3""#, TABULAR, (&[-2, 0, 1], "i03 i21 i12 i21"), (&[], "i00"), &style(ALL));
-    check(&tabular, STRONG, &["......", ".HHHH.", ".12fw.", ".fffw.", ".f2fw.", ".fffw.", "......"]);
+    check(&tabular, STRONG, &["......", ".HHHH.", ".12fw.", ".12fw.", ".12fw.", ".12fw.", "......"]);
 }
 
 /// The five switches (§18.10.1.74), each off where the four others are on, and then on alone.
@@ -386,11 +418,9 @@ fn gridlines(view: &Drawn, rows: (u32, u32)) -> Vec<String> {
 /// and one down to the end of the header for a subtotal.
 #[test]
 fn a_column_subheading_has_its_lines_around_it() {
-    let sides = ["left", "right", "top", "bottom"].map(|side| format!(r#"<{side} style="thin"><color rgb="FF00AA00"/></{side}>"#)).concat();
-    let more = format!(r#"<dxf><border>{sides}</border></dxf></dxfs><tableStyles><tableStyle name="Look"><tableStyleElement type="firstColumnSubheading" dxfId="2"/></tableStyle></tableStyles>"#);
     let at = r#"ref="A2:H7" firstHeaderRow="1" firstDataRow="3" firstDataCol="1""#;
     let part = pivot(at, COMPACT, (&[0], "i01 i01 g"), (&[1, 2], "i02 i11 s01 i02 i11 s01 g"), &style(ALL));
-    for view in views(&open_related(&more, FAR, &[("pivotTable", &part)]), &calibri_font_cache()) {
+    for view in views(&open_related(&boxed("firstColumnSubheading"), FAR, &[("pivotTable", &part)]), &calibri_font_cache()) {
         assert_eq!(lines_of("#00AA00", &view, (2, 5)), ["........", ".+_++_+|", ".__|+_||", "..._.._."]);
     }
 }
