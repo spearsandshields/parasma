@@ -68,7 +68,7 @@ pub(crate) fn parse_workbook_drawings(
         let mut objects = Vec::new();
 
         // Sheet rels → drawing part(s) (§18.3.1.36; one per sheet in practice).
-        for drawing_path in pkg.related(&sheet_path, REL_DRAWING) {
+        for (nth, drawing_path) in pkg.related(&sheet_path, REL_DRAWING).into_iter().enumerate() {
             let again = !seen.insert(drawing_path.clone());
             if again && repeated > most_repeated {
                 continue;
@@ -78,9 +78,11 @@ pub(crate) fn parse_workbook_drawings(
             let rels = pkg.rels(&drawing_path);
 
             let mut key = |part: Part, id: &str| {
+                // A second drawing can have the ids of the first, for parts of its own.
+                let own = if nth == 0 { id.to_string() } else { format!("{nth}/{id}") };
                 let key = match part {
-                    Part::Picture => image_key(sheet_idx, id),
-                    Part::Chart => chart_key(sheet_idx, id),
+                    Part::Picture => image_key(sheet_idx, &own),
+                    Part::Chart => chart_key(sheet_idx, &own),
                 };
                 if kept.contains(&key) {
                     return Some(key);
@@ -123,7 +125,8 @@ pub(crate) fn parse_workbook_drawings(
 }
 
 /// Sheet-namespaced image key (the `pml::shape::image_key` precedent —
-/// `sml::{sheetIdx}::{relId}`; rel ids are only unique per drawing part).
+/// `sml::{sheetIdx}::{relId}`). An id is only unique in its own part, so one
+/// that is not of the sheet's first drawing comes with its part in front.
 pub(crate) fn image_key(sheet_idx: usize, rel_id: &str) -> String {
     format!("sml::{sheet_idx}::{rel_id}")
 }

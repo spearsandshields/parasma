@@ -246,7 +246,8 @@ are held stable regardless.
   and its borders all the way, on the screen and in print. They were missing
   wherever the file has no cell, for example below the last row with data.
 - Spreadsheets: where the pictures and charts of a sheet stand in several parts of
-  the file, they lie over each other in the same order each time it is opened.
+  the file, they lie over each other in the same order each time it is opened, and
+  each is the one of its own part. One could show in the place of another.
 - Spreadsheets: a range formatted as a table shows its style, on the screen and in
   print. It looked like any other cells.
   - The header, the stripes, the total row, and the first and the last column have their

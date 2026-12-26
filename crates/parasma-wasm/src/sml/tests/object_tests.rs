@@ -441,6 +441,32 @@ fn a_shape_that_a_picture_fills_shows_the_picture() {
     assert_eq!(grid_from(&mut r, (0.0, 0.0), (800.0, 400.0)), [mark("picture", [COL, ROW, 2 * COL, 2 * ROW])]);
 }
 
+/// §12.3.8 has one drawing for a sheet. Where a file has two, their ids can be the same for
+/// other parts.
+#[test]
+fn a_second_drawing_of_a_sheet_keeps_its_own_picture() {
+    let sheet = format!(r#"<worksheet xmlns="{NS}">{}</worksheet>"#, cells("H20"));
+    let book = format!(r#"<workbook xmlns="{NS}" xmlns:r="{REL}"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>"#);
+    let rel = |id: &str, kind: &str, target: &str| format!(r#"<Relationship Id="{id}" Type="{REL}/{kind}" Target="{target}"/>"#);
+    let rels = |all: String| format!("<Relationships>{all}</Relationships>");
+    let drawing = |row| format!("<xdr:wsDr>{}</xdr:wsDr>", between((1, row), (2, row + 1), PICTURE));
+    let parts = [
+        ("xl/worksheets/_rels/sheet1.xml.rels", rels(["1", "2"].map(|n| rel(n, "drawing", &format!("../drawings/drawing{n}.xml"))).concat())),
+        ("xl/drawings/drawing1.xml", drawing(1)),
+        ("xl/drawings/_rels/drawing1.xml.rels", rels(rel("rId1", "image", "../media/1.png"))),
+        ("xl/drawings/drawing2.xml", drawing(4)),
+        ("xl/drawings/_rels/drawing2.xml.rels", rels(rel("rId1", "image", "../media/2.png"))),
+        ("xl/media/1.png", "a picture".into()),
+        ("xl/media/2.png", "another picture".into()),
+    ];
+    let parts = parts.each_ref().map(|(name, xml)| (*name, xml.as_str()));
+    let mut r = SmlRenderer::from_xlsx(package(&book, STYLES, &[sheet], &parts)).expect("from_xlsx");
+    let images: HashMap<_, _> = r.take_images().into_iter().collect();
+    let shown = |cmd: &DrawCmd| if let DrawCmd::DrawImage { key, .. } = cmd { Some(images[key].data.to_vec()) } else { None };
+    let (cmds, _) = grid_cmds(&mut r, (0.0, 0.0), (800.0, 400.0), &calibri_font_cache());
+    assert_eq!(cmds.iter().filter_map(shown).collect::<Vec<_>>(), [&b"a picture"[..], b"another picture"]);
+}
+
 /// Rows that are hidden take a shape with them, and an offset in one is 0.
 #[test]
 fn a_shape_in_hidden_rows_is_hidden() {
