@@ -604,6 +604,8 @@ are held stable regardless.
   nothing. The viewer said "Copy failed". A picture that the document gives other colours, such
   as grey or two tones, is copied in them, cut and turned as it is shown. It was copied as its
   file has it.
+- The viewer is at rest while nobody uses it. The picture for loading went on moving, unseen,
+  behind every open document, and the browser computed it anew in every frame.
 - Presentations: links on shapes, pictures and words work, those to a web or mail address
   and those to another slide. Links that run a program or a macro do nothing.
 - A drag that ends on a link no longer follows it, nor does the second click of a double

@@ -1097,6 +1097,11 @@
   /* 200ms delay: fast loads never flash the overlay; only slow (CJK) loads show it. */
   transition: opacity 220ms ease 200ms, visibility 0s linear 200ms;
 }
+/* What is hidden stands still: an animation costs work in every frame, seen or not. Paused
+ * and not taken away, so that nothing jumps while the overlay fades out. */
+.ps-stage:not([data-loading="1"]) .ps-skeleton * {
+  animation-play-state: paused;
+}
 /* Centred spinner + label over the shimmer paper. */
 .ps-skel-status {
   position: absolute;

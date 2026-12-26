@@ -1,0 +1,52 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Kernel } from "@parasma/headless";
+import type { Viewer } from "@parasma/core";
+import { attachDom } from "../../snippet/src/attach-dom";
+import { createRootScope } from "../../snippet/src/root-scope";
+import { SNIPPET_CSS } from "../../snippet/src/snippet-styles.generated";
+
+/**
+ * The stage of `@parasma/snippet` with its real styles. It is tested here because the tests
+ * of this package have a document, and those of the snippet have none.
+ */
+
+beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+it("the picture for loading moves only while a document loads", () => {
+  const said = new Map<string, Array<(payload: unknown) => void>>();
+  const kernel = {
+    exec: async () => undefined,
+    paint: { onPaintIntent: () => () => {} },
+    bus: {
+      subscribe: (event: string, told: (payload: unknown) => void) => {
+        said.set(event, [...(said.get(event) ?? []), told]);
+        return () => {};
+      },
+    },
+  } as unknown as Kernel;
+  const say = (event: string, payload: unknown) => said.get(event)?.forEach((told) => told(payload));
+  const viewer = new Proxy({}, { get: () => () => () => {} }) as Viewer;
+  const root = document.createElement("div");
+  const { stage } = attachDom(createRootScope(root), { viewer, kernel });
+  const style = document.createElement("style");
+  style.textContent = SNIPPET_CSS;
+  root.append(style, stage);
+  document.body.append(root);
+
+  const moving = () =>
+    [...stage.querySelectorAll(".ps-skeleton *")]
+      .map((e) => getComputedStyle(e))
+      .filter((s) => s.animation && s.animationPlayState !== "paused").length;
+  expect(moving()).toBe(0);
+  say("loader:status-changed", "loading");
+  expect(moving()).toBe(2);
+  say("loader:status-changed", "ready");
+  expect(moving()).toBe(0);
+  say("loader:status-changed", "loading");
+  say("loader:error", new Error("not a document"));
+  expect(moving()).toBe(0);
+});
