@@ -130,6 +130,9 @@ fn dump_ops(cmds: &[DrawCmd]) -> String {
             DrawCmd::DrawImageRecolored { key, recolor, src: (sx, sy, sw, sh), dest: (dx, dy, dw, dh) } => {
                 let _ = write!(out, "DrawImageRecolored {key:?} {recolor} src{sx:.4} {sy:.4} {sw:.4} {sh:.4} {dx:.2} {dy:.2} {dw:.2} {dh:.2}");
             }
+            DrawCmd::DrawWithEffects { effects, extent: (w, h, ink), object } => {
+                let _ = write!(out, "DrawWithEffects {effects} {w:.2} {h:.2} {ink:.2} {object:?}");
+            }
             DrawCmd::SetLinearGradient { x0, y0, x1, y1, stops } => {
                 let _ = write!(out, "SetLinearGradient {x0:.2} {y0:.2} {x1:.2} {y1:.2}");
                 for (pos, hex) in stops {

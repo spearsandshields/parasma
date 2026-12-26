@@ -2904,6 +2904,17 @@ mod drawing_tests {
         }
     }
 
+    /// A picture with a glow (§20.1.8.32) draws with it, on the grid and in print.
+    #[test]
+    fn a_sheet_picture_glows() {
+        use crate::engine::displaylist::objects_with_effects;
+        let glow = r#"<a:effectLst><a:glow rad="190500"><a:srgbClr val="FF0000"/></a:glow></a:effectLst>"#;
+        for cmds in sheet_cmds(&styled_drawing("", glow)) {
+            let objects: Vec<_> = objects_with_effects(&cmds).into_iter().map(|(effects, _)| effects).collect();
+            assert_eq!(objects, [r##"{"glow":{"color":"#ff0000","alpha":1,"radius":20}}"##]);
+        }
+    }
+
     // ─── picture transparency (`a:blip/a:alphaModFix`, §20.1.8.6)
 
     /// [`styled_drawing`] with `effects` inside its blip.

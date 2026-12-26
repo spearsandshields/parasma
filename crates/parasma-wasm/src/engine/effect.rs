@@ -1,18 +1,107 @@
 //! DrawingML effects (`a:effectLst`, §20.1.8.26), for every format: what an
 //! object's effect list draws, and the paint that draws it.
 //!
-//! One effect of the list is read, the outer shadow. §20.1.8.26 applies the
-//! effects of a list in a fixed order and feeds the outer shadow the shape
-//! composited with the effects before it, so reading one effect and casting it
-//! from the shape alone is right only while that one is the only effect drawn.
-//! The list's other effects (blur, glow, inner shadow, soft edge, reflection,
-//! the preset shadow and `a:effectDag`) are not drawn at all.
+//! §20.1.8.26 applies the effects of a list in a fixed order, each to the shape
+//! composited with those before it. An outer shadow alone is cast by the canvas,
+//! from the draws of the object ([`cast`]). Any other effect needs the object as
+//! one picture, which only the page can make: it gets the commands that draw the
+//! object, and does the rest ([`Layered`], effects.ts).
+//!
+//! Deviations, declared: the blur, the fill overlay, the inner shadow, the
+//! reflection and the preset shadow of a list are not drawn, nor is an
+//! `a:effectDag` (§20.1.8.25). The text of a shape has no part in its effects.
 
+use std::rc::Rc;
+
+use ooxml_dml::types::EGEffectProperties;
 use wasm_bindgen::JsValue;
 
+use crate::engine::color::resolve_color_choice;
+use crate::engine::displaylist::RecordingPainter;
 use crate::engine::paint::Painter;
-use crate::engine::transform::Transform;
+use crate::engine::shape::{color_css, SchemeColor};
+use crate::engine::transform::{Transform, Xywh};
 use crate::engine::units::emu_to_px;
+
+/// What the effects of an object draw (`a:effectLst`, §20.1.8.26).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Effects {
+    pub(crate) shadow: Option<OuterShadow>,
+    /// `None` for an object with no effect but the shadow, as most are.
+    pub(crate) layered: Option<Rc<Layered>>,
+}
+
+/// The effects of an object that has more than a shadow.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Layered {
+    /// All of them, the shadow too: a JSON object whose members are those of `Effects`
+    /// in packages/parasma-core/src/effects.ts, where they are told and drawn.
+    text: Box<str>,
+    /// How far around the object they reach, px, but for the shadow.
+    reach: f64,
+}
+
+impl Effects {
+    /// What `effects` draw for an object that turns by `turn`, their colours through
+    /// `scheme`. An effect with no radius, or in a colour that the theme lacks, draws nothing.
+    pub(crate) fn of(effects: &EGEffectProperties, scheme: SchemeColor, turn: Transform) -> Self {
+        let EGEffectProperties::EffectLst(list) = effects else { return Effects::default() };
+        let radius = |emu: i64| Some(emu_to_px(emu)).filter(|px| *px > 0.0);
+        let shadow = list.outer_shdw.as_deref().and_then(|shdw| {
+            OuterShadow::of(
+                color_css(shdw.color_choice.as_deref(), scheme),
+                shdw.blur_rad,
+                shdw.dist,
+                shdw.dir.map(i64::from),
+                shdw.rot_with_shape,
+                turn,
+            )
+        });
+        let glow = list.glow.as_deref().and_then(|glow| {
+            let (color, alpha) = resolve_color_choice(glow.color_choice.as_deref()?, scheme)?;
+            Some((color, alpha, radius(glow.rad?)?))
+        });
+        let soft_edge = list.soft_edge.as_deref().and_then(|edge| radius(edge.rad));
+        if glow.is_none() && soft_edge.is_none() {
+            return Effects { shadow, layered: None };
+        }
+        let parts = [
+            shadow.as_ref().map(|OuterShadow { color, dx, dy, blur }| format!(r#""shadow":{{"color":"{color}","dx":{dx},"dy":{dy},"blur":{blur}}}"#)),
+            glow.as_ref().map(|(color, alpha, radius)| format!(r#""glow":{{"color":"{color}","alpha":{alpha},"radius":{radius}}}"#)),
+            soft_edge.map(|radius| format!(r#""softEdge":{radius}"#)),
+        ];
+        let parts: Vec<String> = parts.into_iter().flatten().collect();
+        let layered = Layered { text: format!("{{{}}}", parts.join(",")).into(), reach: glow.map_or(0.0, |(_, _, radius)| radius) };
+        Effects { shadow, layered: Some(Rc::new(layered)) }
+    }
+
+    /// How far past the ink of the object they can draw, px.
+    pub(crate) fn reach(&self) -> f64 {
+        let shadow = self.shadow.as_ref().map_or(0.0, |s| s.dx.abs().max(s.dy.abs()) + s.blur);
+        self.layered.as_ref().map_or(0.0, |layered| layered.reach) + shadow
+    }
+
+    /// Have the page draw an object with all of its effects, if it has more than a shadow:
+    /// what `object` draws at the frame that it gets, for the object in `frame`, whose ink
+    /// reaches at most `ink` px out of that. False, and nothing drawn, if it has not, or if `p`
+    /// cannot: then the caller draws the object with its shadow.
+    pub(crate) fn draw(
+        &self,
+        p: &dyn Painter,
+        (x, y, w, h): Xywh,
+        ink: impl FnOnce() -> f64,
+        object: impl FnOnce(&dyn Painter, Xywh) -> Result<(), JsValue>,
+    ) -> Result<bool, JsValue> {
+        let Some(layered) = &self.layered else { return Ok(false) };
+        let recorder = RecordingPainter::new();
+        object(&recorder, (0.0, 0.0, w, h))?;
+        p.save();
+        let _ = p.translate(x, y);
+        let drawn = p.draw_with_effects(&layered.text, (w, h, ink()), recorder.take());
+        p.restore();
+        Ok(drawn)
+    }
+}
 
 /// The shadow an object casts behind itself (`a:outerShdw`, §20.1.8.45): the
 /// colour it casts in, how far it is offset, and how far it is blurred, in the
@@ -77,6 +166,13 @@ impl OuterShadow {
         let (dx, dy) = (dist * cos, dist * sin);
         (dx != 0.0 || dy != 0.0 || blur > 0.0).then_some(OuterShadow { color, dx, dy, blur })
     }
+}
+
+/// How far out of a frame the ink of an object can reach, px, whose lines have a pen of
+/// twice `pen` and reach `ink` out of it: at a sharp corner a canvas draws a line up to ten
+/// times as far as that is wide (its `miterLimit`).
+pub(crate) fn with_corners(ink: f64, pen: f64) -> f64 {
+    ink + 9.0 * pen
 }
 
 /// Canvas `shadowBlur` for an `a:outerShdw@blurRad` of `blur_rad_emu`
@@ -194,6 +290,26 @@ mod tests {
         let shadow = OuterShadow::of(Some("#000000".into()), Some(50_800), None, None, None, Transform::default()).expect("a blurred shadow draws");
         let sigma = 50_800.0 / 9525.0 / 3.0;
         assert!((shadow.blur - 2.0 * sigma).abs() < 1e-9, "got {}", shadow.blur);
+    }
+
+    /// An effect without a radius or in a colour that is not known draws nothing, and a
+    /// shadow alone needs nothing of the page.
+    #[test]
+    fn effects_that_draw_nothing_leave_the_object_as_it_is() {
+        use super::Effects;
+        use ooxml_dml::types::EGEffectProperties;
+        let of = |inner: &str| -> Effects {
+            let list = crate::engine::typed_xml::read_first(format!("<a:effectLst>{inner}</a:effectLst>").as_bytes()).expect("a list");
+            Effects::of(&EGEffectProperties::EffectLst(Box::new(list)), &|_| None, Transform::default())
+        };
+        let red = r#"<a:srgbClr val="FF0000"/>"#;
+        for nothing in ["", &format!("<a:glow>{red}</a:glow>"), &format!(r#"<a:glow rad="-9525">{red}</a:glow>"#), r#"<a:glow rad="9525"><a:schemeClr val="accent1"/></a:glow>"#, r#"<a:softEdge rad="0"/>"#] {
+            assert_eq!(of(nothing), Effects::default(), "{nothing}");
+        }
+        let shadow = format!(r#"<a:outerShdw dist="9525">{red}</a:outerShdw>"#);
+        assert!(matches!(of(&shadow), Effects { shadow: Some(_), layered: None }));
+        let both = of(&format!(r#"{shadow}<a:softEdge rad="9525"/>"#)).layered.expect("both");
+        assert_eq!(&*both.text, r##"{"shadow":{"color":"#ff0000","dx":1,"dy":0,"blur":0},"softEdge":1}"##);
     }
 
     /// Casting scopes the shadow to the one draw: the four shadow values are

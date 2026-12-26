@@ -31,6 +31,7 @@ use std::collections::HashMap;
 use wasm_bindgen::JsValue;
 use web_sys::{CanvasRenderingContext2d, ImageBitmap};
 
+use super::displaylist::{encode_display_list, DisplayList, DrawCmd};
 use super::transform::{Mat, Xywh};
 use super::units::pt_to_px;
 
@@ -497,6 +498,15 @@ pub(crate) trait Painter {
         self.draw_image_crop(key, src.0, src.1, src.2, src.3, dest.0, dest.1, dest.2, dest.3)
     }
 
+    /// Draw an object with `effects` ([`Layered`](crate::engine::effect::Layered)): what the
+    /// commands `object` draw, at a frame whose corner is the origin. `extent` is the width
+    /// and the height of that frame, and how far its ink reaches out of it. False, and
+    /// nothing drawn, for a painter that cannot.
+    fn draw_with_effects(&self, effects: &str, extent: (f64, f64, f64), object: DisplayList) -> bool {
+        let _ = (effects, extent, object);
+        false
+    }
+
     /// From here on (`on`), an image that is not there leaves its place empty: one that only
     /// fills or decorates, whose placeholder would hide what is under it. `save` and `restore`
     /// do not scope it.
@@ -725,9 +735,9 @@ impl<'a> CanvasPainter<'a> {
 
     /// Have the page draw `cmd` on this canvas ([`set_replay`]). False, and nothing drawn,
     /// where it gave no replay.
-    fn replay(&self, cmd: super::displaylist::DrawCmd) -> bool {
+    fn replay(&self, cmd: DrawCmd) -> bool {
         let Some(replay) = REPLAY.with_borrow(Clone::clone) else { return false };
-        let (ops, strings) = super::displaylist::encode_display_list(&vec![cmd]);
+        let (ops, strings) = encode_display_list(&vec![DrawCmd::LeaveMissingImages(self.leaves_missing.get()), cmd]);
         let images = js_sys::Map::new();
         let strings: js_sys::Array = strings.iter().map(|text| {
             let js = JsValue::from_str(text);
@@ -988,11 +998,14 @@ impl Painter for CanvasPainter<'_> {
         }
     }
     fn draw_image_recolored(&self, key: &str, recolor: &str, src: Xywh, dest: Xywh) -> Result<(), JsValue> {
-        let cmd = || super::displaylist::DrawCmd::DrawImageRecolored { key: key.to_owned(), recolor: recolor.into(), src, dest };
+        let cmd = || DrawCmd::DrawImageRecolored { key: key.to_owned(), recolor: recolor.into(), src, dest };
         if self.images.contains_key(key) && self.replay(cmd()) {
             return Ok(());
         }
         self.draw_image_crop(key, src.0, src.1, src.2, src.3, dest.0, dest.1, dest.2, dest.3)
+    }
+    fn draw_with_effects(&self, effects: &str, extent: (f64, f64, f64), object: DisplayList) -> bool {
+        self.replay(DrawCmd::DrawWithEffects { effects: effects.into(), extent, object })
     }
     fn leave_missing_images(&self, on: bool) {
         self.leaves_missing.set(on);
@@ -1362,6 +1375,9 @@ impl Painter for OffsetPainter<'_> {
     }
     fn draw_image_recolored(&self, key: &str, recolor: &str, src: Xywh, (x, y, w, h): Xywh) -> Result<(), JsValue> {
         self.inner.draw_image_recolored(key, recolor, src, (self.ax(x), self.ay(y), w, h))
+    }
+    fn draw_with_effects(&self, effects: &str, extent: (f64, f64, f64), object: DisplayList) -> bool {
+        self.inner.draw_with_effects(effects, extent, object)
     }
     fn leave_missing_images(&self, on: bool) {
         self.inner.leave_missing_images(on);

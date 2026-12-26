@@ -995,6 +995,57 @@ fn a_connector_casts_its_outer_shadow() {
     }
 }
 
+// ─── Glow and soft edge (`a:effectLst`, §20.1.8.32, §20.1.8.53) ─────────────
+
+/// A red glow of 15 pt, 20 px, at 40 %, and a soft edge of 5 pt.
+const GLOW_MARKUP: &str = r#"<a:effectLst><a:glow rad="190500"><a:srgbClr val="FF0000"><a:alpha val="40000"/></a:srgbClr></a:glow><a:softEdge rad="63500"/></a:effectLst>"#;
+const GLOW: &str = r##"{"glow":{"color":"#FF0000","alpha":0.4,"radius":20},"softEdge":6.666666666666667}"##;
+
+/// A shape, a picture and a connector each draw all that they are, and nothing else, as the
+/// one picture that glows.
+#[test]
+fn an_object_on_a_slide_glows_as_one_picture() {
+    use crate::engine::displaylist::{objects_with_effects, DrawCmd};
+    let black = r#"<a:ln w="12700"><a:solidFill><a:srgbClr val="111111"/></a:solidFill><a:prstDash val="dash"/><a:headEnd type="triangle"/><a:tailEnd type="arrow" w="lg" len="lg"/></a:ln>"#;
+    let shape = shape_slide("roundRect", "", "").replace(SHAPE_GREEN_FILL, &format!("{SHAPE_GREEN_FILL}{RED_LINE}{GLOW_MARKUP}"));
+    let is_ink = |cmd: &&DrawCmd| matches!(cmd, DrawCmd::Fill | DrawCmd::Stroke | DrawCmd::StrokeRect { .. } | DrawCmd::DrawImage { .. });
+    let (fill, stroke) = (DrawCmd::Fill, DrawCmd::Stroke);
+    for (what, deck, want) in [
+        ("shape", one_slide_deck(&shape), vec![fill.clone(), stroke.clone()]),
+        ("connector", one_slide_deck(&CXN_SLIDE.replace(black, &format!("{black}{GLOW_MARKUP}"))), vec![stroke, fill.clone(), fill]),
+    ] {
+        let cmds = slide_cmds(deck);
+        let objects = objects_with_effects(&cmds);
+        let [(effects, object)] = objects[..] else { panic!("{what}: one glows: {cmds:?}") };
+        assert_eq!(effects, GLOW, "{what}");
+        assert_eq!(object.iter().filter(is_ink).cloned().collect::<Vec<_>>(), want, "{what}");
+    }
+    let cmds = slide_cmds(styled_picture_deck("", &format!("{RED_LINE}{GLOW_MARKUP}")));
+    let objects = objects_with_effects(&cmds);
+    assert_eq!(objects.iter().map(|(effects, _)| *effects).collect::<Vec<_>>(), [GLOW]);
+    let ink: Vec<_> = objects[0].1.iter().filter(is_ink).collect();
+    assert!(matches!(ink[..], [DrawCmd::DrawImage { dx: 0.0, dy: 0.0, .. }, DrawCmd::StrokeRect { x: 0.0, y: 0.0, .. }]), "{ink:?}");
+    assert_eq!(cmds.iter().filter(is_ink).count(), 0, "and nothing beside it");
+}
+
+/// A glow is drawn in a window that the shape itself does not reach, and none where it ends.
+#[test]
+fn a_glow_shows_in_a_window_beside_its_shape() {
+    use crate::engine::displaylist::{objects_with_effects, RecordingPainter};
+    let slide = shape_slide("roundRect", "", "").replace(SHAPE_GREEN_FILL, &format!("{SHAPE_GREEN_FILL}{GLOW_MARKUP}"));
+    let renderer = PmlRenderer::from_pptx(one_slide_deck(&slide)).expect("pptx loads");
+    let fonts = crate::engine::fonts::FontCache::new();
+    let pages = std::cell::RefCell::new(renderer.build_pages_for_test(&fonts));
+    let (x, y, _, h) = pages.borrow()[0].shapes()[0].frame();
+    let glows = |left: f64| {
+        let window = crate::cull::Rect { x0: left, y0: y, x1: left + 5.0, y1: y + h };
+        let rec = RecordingPainter::new();
+        renderer.render_page_clipped(0, &pages, &fonts, &Default::default(), &rec, Some(&window), None, None, None).expect("the slide paints");
+        objects_with_effects(&rec.take()).len()
+    };
+    assert_eq!([x - 40.0, x - 20.0, x + 5.0].map(glows), [0, 1, 1]);
+}
+
 // ─── Picture transparency (`a:blip/a:alphaModFix`, §20.1.8.6) ───────────────
 
 /// [`styled_picture_deck`] with `effects` inside its blip.

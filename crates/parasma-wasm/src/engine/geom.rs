@@ -26,6 +26,20 @@ use crate::engine::transform::Mat;
 use crate::engine::units::{emu_to_px, EMU_PER_PX};
 use PathCmd::*;
 
+/// How far the points of `paths` lie out of a frame `w` by `h` px, px. The ones that bend a
+/// curve count as well, which it may not reach.
+pub(crate) fn outside<'a>(paths: impl IntoIterator<Item = &'a [PathCmd]>, (w, h): (f64, f64)) -> f64 {
+    let out = |x: f64, y: f64| (-x).max(x - w).max(-y).max(y - h);
+    let each = |cmd: &PathCmd| match *cmd {
+        PathCmd::MoveTo { x, y } | PathCmd::LineTo { x, y } => out(x, y),
+        PathCmd::Cubic { x1, y1, x2, y2, x, y } => out(x1, y1).max(out(x2, y2)).max(out(x, y)),
+        PathCmd::Quad { x1, y1, x, y } => out(x1, y1).max(out(x, y)),
+        PathCmd::Arc { cx, cy, rx, ry, .. } => out(cx - rx, cy - ry).max(out(cx + rx, cy + ry)),
+        PathCmd::Close => 0.0,
+    };
+    paths.into_iter().flatten().map(each).fold(0.0, f64::max)
+}
+
 /// One path command in shape-local px. The painter maps these 1:1 onto canvas
 /// `moveTo/lineTo/bezierCurveTo/quadraticCurveTo/ellipse/closePath`.
 #[derive(Debug, Clone, PartialEq)]

@@ -282,9 +282,9 @@ fn a_shape_has_the_styles_of_the_theme() {
     assert!(matches!(&picture.paint.fill, Some(ShapeFill::Picture(_))));
     let outline = gradient.paint.outline.as_ref().expect("a line");
     assert_eq!((outline.color.as_str(), outline.width_px), ("#ed7d31", 2.0));
-    assert_eq!(gradient.paint.shadow.as_ref().map(|shadow| (shadow.dx, shadow.color.as_str())), Some((1.0, "#112233")));
+    assert_eq!(gradient.paint.effects.shadow.as_ref().map(|shadow| (shadow.dx, shadow.color.as_str())), Some((1.0, "#112233")));
     let line = &page.connectors()[0];
-    assert_eq!((line.outline.color.as_str(), line.outline.width_px, line.shadow.is_some()), ("#ed7d31", 2.0, true));
+    assert_eq!((line.outline.color.as_str(), line.outline.width_px, line.effects.shadow.is_some()), ("#ed7d31", 2.0, true));
 }
 
 /// §20.1.8.46: a gradient that runs from a corner is a circle about it, over white, as far

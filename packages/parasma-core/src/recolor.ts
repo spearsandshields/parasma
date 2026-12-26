@@ -65,7 +65,8 @@ export interface Allowance {
 }
 
 /**
- * The most pixels that a paint makes. Past it, pictures keep their own colours.
+ * The most pixels that a paint makes. Past it, pictures keep their own colours and objects
+ * have no effects.
  */
 const PAINT_PIXELS = 2 ** 26;
 

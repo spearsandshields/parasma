@@ -18,12 +18,12 @@ use std::rc::Rc;
 
 use ooxml_dml::types::{BlipFillProperties, CTShapeProperties, CTTextBodyProperties};
 
-use crate::engine::effect::OuterShadow;
+use crate::engine::effect::Effects;
 use crate::engine::fonts::FontCache;
 use crate::engine::geom::{connector_path, open_path_ends, Insets, PathCmd};
 use crate::engine::images::PictureStyle;
 use crate::engine::shape::{
-    blip_fill_crop, preset_geometry, shape_line, shape_shadow, BlipLook, LineEnds,
+    blip_fill_crop, preset_geometry, shape_effects, shape_line, BlipLook, LineEnds,
     ShapeFill, ShapeOutline, ShapePaint,
 };
 use crate::engine::text_body::{
@@ -203,9 +203,8 @@ pub(crate) struct SlideConnector {
     pub head_arrow: Option<Vec<PathCmd>>,
     /// Filled arrowhead triangle at the line END (`a:tailEnd`), if any.
     pub tail_arrow: Option<Vec<PathCmd>>,
-    /// The shadow the connector casts (`a:effectLst/a:outerShdw`,
-    /// §20.1.8.45), `None` for one that casts none.
-    pub shadow: Option<OuterShadow>,
+    /// Its effects (`a:effectLst`, §20.1.8.26).
+    pub effects: Effects,
 }
 
 /// A `sldSz`-derived default box for a placeholder that resolved to NO layout
@@ -482,6 +481,6 @@ fn build_slide_connector(c: &Sp, group: GroupTransform, slide: &Slide) -> Option
         outline: line.outline,
         head_arrow,
         tail_arrow,
-        shadow: shape_shadow(spr, c.style.as_ref(), format, &scheme, Transform { rot, ..Transform::default() }),
+        effects: shape_effects(spr, c.style.as_ref(), format, &scheme, Transform { rot, ..Transform::default() }),
     })
 }

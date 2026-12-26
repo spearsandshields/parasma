@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use ooxml_xml::{RawXmlElement, RawXmlNode};
 
 use super::color::{css_color, preset_color, system_color};
-use super::effect::OuterShadow;
+use super::effect::{Effects, OuterShadow};
 use super::geom::{connector_path, open_path_ends, preset_outline, Insets, Outline, ShapePath};
 use super::images::{picture_outline, ImageCrop, PictureStyle, RelativeRect};
 use super::raw_xml::{decode_xml_entities, raw_attr, raw_children, xml_local_name};
@@ -913,7 +913,7 @@ impl<'a> VmlShape<'a> {
                 .then(|| ShapeFill::Solid(css_color(&self.fill.color, self.fill.opacity))),
             outline,
             ends,
-            shadow: self.shadow.as_ref().and_then(|s| s.cast(size)),
+            effects: Effects { shadow: self.shadow.as_ref().and_then(|s| s.cast(size)), layered: None },
         }
     }
 
@@ -1774,7 +1774,7 @@ mod tests {
     /// Part 4's default).
     #[test]
     fn a_shadow_falls_two_points_across_and_down_in_grey() {
-        let shadow = |shape: &str| shape_with(&[], shape, |s| s.paint((100.0, 40.0)).shadow);
+        let shadow = |shape: &str| shape_with(&[], shape, |s| s.paint((100.0, 40.0)).effects.shadow);
         let two_pt = pt_to_px(2.0);
         assert_eq!(
             shadow(r#"<v:rect><v:shadow on="t"/></v:rect>"#),

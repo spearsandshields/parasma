@@ -19,8 +19,9 @@ use ooxml_dml::types::{
     STOnOffStyleType,
 };
 
+use crate::engine::effect::Effects;
 use crate::engine::fonts::MAX_OF_A_STYLE;
-use crate::engine::shape::{explicit_fill, gradient_shape_fill, outer_shadow, style_fill, style_shadow, themed_line, SchemeColor, ShapeFill, ShapeOutline, ShapePaint};
+use crate::engine::shape::{explicit_fill, gradient_shape_fill, style_effects, style_fill, themed_line, SchemeColor, ShapeFill, ShapeOutline, ShapePaint};
 use crate::engine::text_body::named_by;
 use crate::engine::transform::Transform;
 use crate::engine::typed_xml::{read_element, xml_reader};
@@ -125,10 +126,11 @@ impl<'a> Look<'a> {
         Look { style, pr, size, format, scheme, parts: Default::default() }
     }
 
-    /// What is drawn behind the cells of a table of `size`: the fill and the shadow of the table
+    /// What is drawn behind the cells of a table of `size`: the fill and the effects of the table
     /// itself (`a:tblPr`), else those of its style (`a:tblBg`, §20.1.4.2.25).
     ///
-    /// Declared: a table without such a fill casts no shadow.
+    /// Declared: they are the effects of that fill, not of the cells, and a table without one
+    /// has none.
     pub(super) fn behind(&self) -> ShapePaint {
         let (pr, bg) = (self.pr, self.style.and_then(|style| style.tbl_bg.as_deref()));
         let (own_fill, own_effect) = (pr.and_then(|pr| pr.fill_properties.as_deref()), pr.and_then(|pr| pr.effect_properties.as_deref()));
@@ -138,11 +140,11 @@ impl<'a> Look<'a> {
                 Some(fill) => explicit_fill(fill, self.scheme),
                 None => bg.and_then(|bg| self.fill(bg.themeable_fill_style.as_deref()?)).flatten(),
             },
-            shadow: match (own_effect, bg.and_then(|bg| bg.themeable_effect_style.as_deref())) {
-                (Some(own), _) => outer_shadow(own, self.scheme, turn),
-                (None, Some(EGThemeableEffectStyle::Effect(own))) => own.effect_properties.as_deref().and_then(|own| outer_shadow(own, self.scheme, turn)),
-                (None, Some(EGThemeableEffectStyle::EffectRef(named))) => style_shadow(named, self.format, self.scheme, turn),
-                (None, None) => None,
+            effects: match (own_effect, bg.and_then(|bg| bg.themeable_effect_style.as_deref())) {
+                (Some(own), _) => Effects::of(own, self.scheme, turn),
+                (None, Some(EGThemeableEffectStyle::Effect(own))) => own.effect_properties.as_deref().map_or_else(Effects::default, |own| Effects::of(own, self.scheme, turn)),
+                (None, Some(EGThemeableEffectStyle::EffectRef(named))) => style_effects(named, self.format, self.scheme, turn),
+                (None, None) => Effects::default(),
             },
             ..ShapePaint::default()
         }

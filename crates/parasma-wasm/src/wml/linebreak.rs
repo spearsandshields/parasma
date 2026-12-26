@@ -2538,15 +2538,18 @@ impl Item {
                 out.push_str(" marker");
             }
             // Written only when set, so pictures without one dump as before.
-            let PictureStyle { outline, crop, recolor, alpha, transform, shape, shadow } = &style.as_deref().cloned().unwrap_or_default();
+            let PictureStyle { outline, crop, recolor, alpha, transform, shape, effects } = &style.as_deref().cloned().unwrap_or_default();
             if let Some(crate::engine::border::Edge { color, width_px, dash, style }) = outline {
                 let _ = write!(out, " ln{color}/{width_px:.2}/{style:?}/{dash:?}");
             }
             if let Some(shape) = shape {
                 let _ = write!(out, " shape{shape:?}");
             }
-            if let Some(shadow) = shadow {
+            if let Some(shadow) = &effects.shadow {
                 let _ = write!(out, " shadow{shadow:?}");
+            }
+            if let Some(layered) = &effects.layered {
+                let _ = write!(out, " {layered:?}");
             }
             if let Some(crate::engine::images::ImageCrop { src, fill }) = crop {
                 let rect = |r: &crate::engine::images::RelativeRect| format!("{:.4},{:.4},{:.4},{:.4}", r.l, r.t, r.r, r.b);

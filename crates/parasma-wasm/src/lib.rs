@@ -115,7 +115,8 @@ use engine::fonts::{
     text_has_complex, text_has_east_asia, DEFAULT_COMPLEX_FAMILY, DEFAULT_EAST_ASIA_FAMILY,
     DEFAULT_FONT_FAMILY, DEFAULT_FONT_PT, FontCache, ThemeFonts,
 };
-use engine::images::{ImageBytes, MediaParts, PartBytes};
+use engine::images::{ImageBytes, MediaParts, PartBytes, PictureStyle};
+use engine::transform::grown;
 use engine::units::{pt_to_px, twips_to_px};
 use wml::balance::{self, PageTop};
 use wml::border::BorderEdge;
@@ -6593,13 +6594,13 @@ impl Viewer {
         // cells; a line or a cell's line is kept, too, for a drawing set in it
         // that draws out of the room it takes there, as a turned one or a
         // group's member can; a picture, anchored or in a line, is the upright
-        // box its frame covers once turned, and a text box is what `keep_box`
-        // says.
+        // box its frame covers once turned, with what it draws around that, and
+        // a text box is what `keep_box` says.
         let keep_drawings = |l: &PagedLine| {
             l.drawings().any(|(item, frame, turn)| match &item.text_box {
                 Some(tb) => keep_box(clip, &tb.frame, frame, &tb.floats.members),
                 None => {
-                    let (x, y, w, h) = turn.bounds(frame);
+                    let (x, y, w, h) = grown(turn.bounds(frame), item.image.as_ref().map_or(0.0, |image| PictureStyle::margin(image.style.as_deref())));
                     cull::keep(clip, x, y, x + w, y + h)
                 }
             })
@@ -6625,14 +6626,17 @@ impl Viewer {
             cull::keep(clip, x0, row.y_top, x1, row.drawn_bottom())
                 || row.cells.iter().flat_map(|c| &c.lines).any(keep_drawings)
         };
+        fn covered(ai: &AnchoredImageLayout) -> engine::transform::Xywh {
+            grown(ai.transform().bounds(ai.frame()), PictureStyle::margin(ai.style.as_deref()))
+        }
         let keep_ai = |ai: &AnchoredImageLayout| {
-            let (x, y, w, h) = ai.transform().bounds(ai.frame());
+            let (x, y, w, h) = covered(ai);
             cull::keep(clip, x, y, x + w, y + h)
         };
         // A text box on the frame `at`, anchored or in a line: the upright box
         // its frame covers once turned (its text turns on its own, so either),
         // grown by the ink its shape draws past its frame (half its pen, its
-        // line ends, its shadow: `ShapePaint::ink_margin`), so a line whose
+        // line ends, its effects: `ShapePaint::ink_margin`), so a line whose
         // frame has no height is kept wherever its stroke shows; or any of the
         // `members` it holds as a group, which may reach out of its box.
         fn keep_box(clip: Option<&cull::Rect>, frame: &wml::drawing::TextBoxFrame, at: engine::transform::Xywh, members: &[PlacedDrawing]) -> bool {
@@ -6642,7 +6646,7 @@ impl Viewer {
                 cull::keep(clip, x - ink, y - ink, x + w + ink, y + h + ink)
             }) || members.iter().any(|m| match m {
                 PlacedDrawing::Image(ai) => {
-                    let (x, y, w, h) = ai.transform().bounds(ai.frame());
+                    let (x, y, w, h) = covered(ai);
                     cull::keep(clip, at.0 + x, at.1 + y, at.0 + x + w, at.1 + y + h)
                 }
                 PlacedDrawing::TextBox(tb) => {

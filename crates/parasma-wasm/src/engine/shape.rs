@@ -17,14 +17,14 @@ use wasm_bindgen::JsValue;
 
 use ooxml_dml::types::{
     Blip, BlipFillProperties, CTLineEndProperties, CTRelativeRect, CTShapeProperties, CTStyleMatrix,
-    CTStyleMatrixReference, EGColorChoice, EGEffectProperties, EGFillProperties,
+    CTStyleMatrixReference, EGColorChoice, EGFillProperties,
     EGLineFillProperties, LineProperties, STCompoundLine, STSchemeColorVal, ShapeStyle,
 };
 
 use crate::engine::border::{stroke_styled, EdgeSide, LineStyle};
-use crate::engine::effect::{self, OuterShadow};
+use crate::engine::effect::{self, Effects, OuterShadow};
 use crate::engine::geom::{
-    open_path_ends, preset_outline, trace_filled, trace_path, trace_stroked, Insets, Outline, PathCmd, PathEnd, PictureShape, ShapePath,
+    open_path_ends, outside, preset_outline, trace_filled, trace_path, trace_stroked, Insets, Outline, PathCmd, PathEnd, PictureShape, ShapePath,
 };
 use crate::engine::images::{blip_alpha, draw_cropped, picture_outline, ImageCrop, PictureStyle, Recolor, RelativeRect};
 use crate::engine::paint::Painter;
@@ -200,9 +200,18 @@ pub(crate) struct ShapePaint {
     /// The decorations at the ends of an open silhouette, drawn with the
     /// outline; none for a closed one or a shape with no outline.
     pub ends: LineEnds,
-    /// The shadow the shape casts (`a:effectLst/a:outerShdw`, §20.1.8.45),
-    /// its own or its style's, `None` for a shape that casts none.
-    pub shadow: Option<OuterShadow>,
+    /// Its effects (`a:effectLst`, §20.1.8.26), its own or its style's.
+    pub effects: Effects,
+}
+
+/// What [`ShapePaint::paint_fill`] has painted of a shape.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Painted {
+    Nothing,
+    /// Its body, which has cast the shadow.
+    Body,
+    /// The outline too, as its effects are those of both.
+    All,
 }
 
 impl ShapePaint {
@@ -211,7 +220,7 @@ impl ShapePaint {
     /// takes from `format`, the host theme's format scheme; `None` when the
     /// theme has none, and then its references draw the approximations of
     /// [`style_fill`] and [`shape_line`]. `turn` is how
-    /// the shape turns on its frame, which turns its shadow with it.
+    /// the shape turns on its frame, which turns its effects with it.
     ///
     /// A shape none of whose paths is filled (`a:path@fill`), as a line's is
     /// not, takes no fill. When the last path its line is drawn along does
@@ -248,24 +257,29 @@ impl ShapePaint {
             fill: if unfilled { None } else { shape_fill(props, style, format, scheme) },
             outline,
             ends,
-            shadow: shape_shadow(sp_pr, style, format, scheme, turn),
+            effects: shape_effects(sp_pr, style, format, scheme, turn),
         }
     }
 
-    /// How far past its `w` by `h` px frame the shape's ink can reach, px:
-    /// half its outline's pen, how far its end decorations stand out of the
-    /// frame, and its shadow's offset and blur. A window that culls the shape
+    /// How far past its `w` by `h` px frame the shape can draw, px: its ink
+    /// and its effects. A window that culls the shape
     /// by its frame grows the frame by this, so a line whose frame has no
     /// height is drawn in every window its stroke reaches.
-    pub(crate) fn ink_margin(&self, (w, h): (f64, f64)) -> f64 {
-        let pen = self.outline.as_ref().map_or(0.0, |o| o.width_px / 2.0);
-        let outside = |c: &PathCmd| match *c {
-            PathCmd::MoveTo { x, y } | PathCmd::LineTo { x, y } => (-x).max(x - w).max(-y).max(y - h).max(0.0),
-            _ => 0.0,
-        };
-        let ends = [&self.ends.head, &self.ends.tail].into_iter().flatten().flatten().map(outside).fold(0.0, f64::max);
-        let shadow = self.shadow.as_ref().map_or(0.0, |s| s.dx.abs().max(s.dy.abs()) + s.blur);
-        pen.max(ends) + shadow
+    pub(crate) fn ink_margin(&self, size: (f64, f64)) -> f64 {
+        self.ink(size) + self.effects.reach()
+    }
+
+    /// How far past its `w` by `h` px frame its ink reaches, px: its silhouette,
+    /// as the tail of a callout, with half its outline's pen, or its end decorations.
+    fn ink(&self, size: (f64, f64)) -> f64 {
+        let silhouette = outside(self.geometry.iter().flatten().map(|path| &path.cmds[..]), size);
+        let ends = outside([&self.ends.head, &self.ends.tail].into_iter().flatten().map(|end| &end[..]), size);
+        (self.pen() + silhouette).max(ends)
+    }
+
+    /// Half the width of its outline, px.
+    fn pen(&self) -> f64 {
+        self.outline.as_ref().map_or(0.0, |o| o.width_px / 2.0)
     }
 
     /// The colour of a [`ShapeFill::Solid`] fill, `None` for any other.
@@ -279,9 +293,9 @@ impl ShapePaint {
 
     /// Fill the shape upright in `frame`: its silhouette, or the frame's
     /// rectangle when it has none, and the shadow (§20.1.8.45) its fill
-    /// casts. The caller turns the frame. Returns whether it painted the
-    /// shape's body, which then has cast the shadow, for
-    /// [`paint_outline`](Self::paint_outline).
+    /// casts. The caller turns the frame. Returns what it painted, for
+    /// [`paint_outline`](Self::paint_outline): the outline too if the shape
+    /// has more effects than a shadow ([`Effects::draw`]).
     ///
     /// The shadow is cast ONCE, by the draw that paints what the shape IS:
     /// its fill, or its outline when it has no fill, or one pass of its
@@ -293,14 +307,28 @@ impl ShapePaint {
     ///
     /// Deviation, declared: a gradient or pattern fill turns with the shape
     /// whatever its `rotWithShape` (§20.1.8.33, §20.1.8.47).
-    pub(crate) fn paint_fill(&self, p: &dyn Painter, (x, y, w, h): Xywh) -> bool {
+    pub(crate) fn paint_fill(&self, p: &dyn Painter, frame: Xywh) -> Painted {
+        let ink = || effect::with_corners(self.ink((frame.2, frame.3)), self.pen());
+        let all = self.effects.draw(p, frame, ink, |p, frame| {
+            self.fill(p, frame, None);
+            self.stroke(p, frame, None);
+            Ok(())
+        });
+        match all {
+            Ok(true) => Painted::All,
+            _ if self.fill(p, frame, self.effects.shadow.as_ref()) => Painted::Body,
+            _ => Painted::Nothing,
+        }
+    }
+
+    /// Fill the shape, its body casting `shadow`. Whether it has one.
+    fn fill(&self, p: &dyn Painter, (x, y, w, h): Xywh, shadow: Option<&OuterShadow>) -> bool {
         let Some(fill) = &self.fill else {
             return false;
         };
         if let ShapeFill::Picture(pic) = fill {
-            return self.paint_picture(p, pic, (x, y, w, h));
+            return self.paint_picture(p, pic, (x, y, w, h), shadow);
         }
-        let shadow = self.shadow.as_ref();
         let Some(paths) = &self.geometry else {
             // No prstGeom / unparseable custGeom → the honest rectangle.
             set_shape_fill_style(p, fill, x, y, w, h);
@@ -351,7 +379,7 @@ impl ShapePaint {
     ///
     /// Deviation, declared: that shadow pass is opaque black under the
     /// bitmap, so a translucent picture fill shows it through.
-    fn paint_picture(&self, p: &dyn Painter, pic: &PictureFill, frame: Xywh) -> bool {
+    fn paint_picture(&self, p: &dyn Painter, pic: &PictureFill, frame: Xywh, shadow: Option<&OuterShadow>) -> bool {
         let (x, y, w, h) = frame;
         let silhouette = || {
             p.begin_path();
@@ -360,8 +388,8 @@ impl ShapePaint {
                 None => p.rect(x, y, w, h),
             }
         };
-        if let Some(shadow) = &self.shadow {
-            let _ = effect::cast(p, Some(shadow), || {
+        if shadow.is_some() {
+            let _ = effect::cast(p, shadow, || {
                 p.set_fill_style_str("#000000");
                 silhouette();
                 p.fill();
@@ -384,14 +412,22 @@ impl ShapePaint {
     /// Stroke the shape's outline upright in `frame`, round its silhouette,
     /// or on the frame's rectangle when it has none: centred on the edge,
     /// as `a:ln@algn` defaults to (`ctr`, §20.1.2.2.24); then fill its end
-    /// decorations ([`LineEnds`]) in its colour. It casts the shadow only
-    /// when [`paint_fill`](Self::paint_fill) painted no body (`filled`
-    /// false). The caller turns the frame.
-    pub(crate) fn paint_outline(&self, p: &dyn Painter, (x, y, w, h): Xywh, filled: bool) {
+    /// decorations ([`LineEnds`]) in its colour, after `painted` by
+    /// [`paint_fill`](Self::paint_fill). It casts the shadow only
+    /// when that painted no body. The caller turns the frame.
+    pub(crate) fn paint_outline(&self, p: &dyn Painter, frame: Xywh, painted: Painted) {
+        match painted {
+            Painted::Nothing => self.stroke(p, frame, self.effects.shadow.as_ref()),
+            Painted::Body => self.stroke(p, frame, None),
+            Painted::All => {}
+        }
+    }
+
+    /// Stroke the outline and fill its end decorations, each casting `shadow`.
+    fn stroke(&self, p: &dyn Painter, (x, y, w, h): Xywh, shadow: Option<&OuterShadow>) {
         let Some(out) = &self.outline else {
             return;
         };
-        let shadow = self.shadow.as_ref().filter(|_| !filled);
         let stroke = || {
             p.set_stroke_style_str(&out.color);
             p.set_line_width(out.width_px);
@@ -960,51 +996,27 @@ fn shape_geometry(sp_pr: &CTShapeProperties, w_px: f64, h_px: f64, custgeom_xml:
 /// its style's `a:effectRef` names (§20.1.4.2.8: `idx` counts the effect
 /// styles of `format` from 1, and 0 names none), in the reference's colour.
 ///
-/// Deviation, declared: the outer shadow alone is read of an effect style
-/// (§20.1.4.1.11); its other effects, its scene and its bevel are not drawn.
-pub(crate) fn shape_shadow(
+/// Deviation, declared: the effects alone are read of an effect style
+/// (§20.1.4.1.11); its scene and its bevel are not drawn.
+pub(crate) fn shape_effects(
     sp_pr: &CTShapeProperties,
     style: Option<&ShapeStyle>,
     format: Option<&CTStyleMatrix>,
     scheme: SchemeColor,
     turn: Transform,
-) -> Option<OuterShadow> {
-    if let Some(own) = sp_pr.effect_properties.as_deref() {
-        return outer_shadow(own, scheme, turn);
+) -> Effects {
+    match (sp_pr.effect_properties.as_deref(), style) {
+        (Some(own), _) => Effects::of(own, scheme, turn),
+        (None, Some(style)) => style_effects(&style.effect_ref, format, scheme, turn),
+        (None, None) => Effects::default(),
     }
-    style_shadow(&style?.effect_ref, format, scheme, turn)
 }
 
-/// The shadow of the effect style that `r` names.
-pub(crate) fn style_shadow(r: &CTStyleMatrixReference, format: Option<&CTStyleMatrix>, scheme: SchemeColor, turn: Transform) -> Option<OuterShadow> {
-    let theme = format?.effect_style_lst.effect_style.get((r.idx as usize).checked_sub(1)?)?;
-    outer_shadow(theme.effect_properties.as_deref()?, &with_placeholder(r, scheme), turn)
-}
-
-/// The shadow an object's `effects` cast (`a:effectLst/a:outerShdw`,
-/// §20.1.8.26, §20.1.8.45), turned with the object by `turn`, read by
-/// [`OuterShadow::of`]. `None` for an effect list with no outer shadow, or a
-/// shadow that draws nothing.
-///
-/// Deviation, declared: an `a:effectDag` (§20.1.8.25) is not read, so a
-/// shadow inside an effect graph draws nothing.
-pub(crate) fn outer_shadow(
-    effects: &EGEffectProperties,
-    scheme: SchemeColor,
-    turn: Transform,
-) -> Option<OuterShadow> {
-    let EGEffectProperties::EffectLst(list) = effects else {
-        return None;
-    };
-    let shdw = list.outer_shdw.as_deref()?;
-    OuterShadow::of(
-        color_css(shdw.color_choice.as_deref(), scheme),
-        shdw.blur_rad,
-        shdw.dist,
-        shdw.dir.map(i64::from),
-        shdw.rot_with_shape,
-        turn,
-    )
+/// The effects of the effect style that `r` names.
+pub(crate) fn style_effects(r: &CTStyleMatrixReference, format: Option<&CTStyleMatrix>, scheme: SchemeColor, turn: Transform) -> Effects {
+    let styles = format.map(|format| &format.effect_style_lst.effect_style);
+    let named = (r.idx as usize).checked_sub(1).and_then(|at| styles?.get(at)?.effect_properties.as_deref());
+    named.map_or_else(Effects::default, |named| Effects::of(named, &with_placeholder(r, scheme), turn))
 }
 
 /// How wide or how long a line's end decoration is: DrawingML's `sm`, `med`
@@ -1157,7 +1169,7 @@ pub(crate) fn stroke_dashed<T>(
 /// §19.3.1.37) from the crop of its fill and the `look` of its blip, which the host reads
 /// from its `blipFill`, its shape properties (`spPr`, §20.2.2.6): its
 /// outline (`a:ln`, coloured by [`line_fill_css`]), the preset it is cropped
-/// to (`a:prstGeom`) and the shadow it casts, and how it turns, `transform`:
+/// to (`a:prstGeom`) and its effects, and how it turns, `transform`:
 /// by its own `a:xfrm`, and by the groups that hold it where the host places
 /// it so. `sp_pr` is `None` for properties the host could not read, which
 /// give it none of these.
@@ -1185,7 +1197,7 @@ pub(crate) fn picture_style(
             .flat_map(|l| &l.gd)
             .map(|g| (g.name.as_str(), g.fmla.as_str())),
     );
-    let shadow = sp_pr.and_then(|sp| outer_shadow(sp.effect_properties.as_deref()?, scheme, transform));
+    let effects = sp_pr.and_then(|sp| sp.effect_properties.as_deref()).map_or_else(Effects::default, |own| Effects::of(own, scheme, transform));
     let color = ln.and_then(|l| line_fill_css(l.line_fill_properties.as_deref(), scheme));
     PictureStyle {
         outline: picture_outline(color, ln.and_then(|l| l.width).map(i64::from)),
@@ -1194,7 +1206,7 @@ pub(crate) fn picture_style(
         alpha: look.alpha,
         transform,
         shape,
-        shadow,
+        effects,
     }
     .kept()
 }
@@ -1356,6 +1368,14 @@ mod line_tests {
         assert!((level("") - 1.5).abs() < 1e-9, "half the pen: {}", level(""));
         let wide = level(r#"<a:tailEnd type="triangle" w="lg" len="lg"/>"#);
         assert!((wide - 7.5).abs() < 1e-9, "half the head's width: {wide}");
+    }
+
+    /// The tail of a callout can lie far out of its frame.
+    #[test]
+    fn the_ink_reaches_as_far_as_the_silhouette() {
+        let callout = r#"<a:prstGeom prst="wedgeRectCallout"><a:avLst><a:gd name="adj1" fmla="val 0"/><a:gd name="adj2" fmla="val 150000"/></a:avLst></a:prstGeom>"#;
+        let reach = paint_in(callout, None, (200.0, 100.0)).ink_margin((200.0, 100.0));
+        assert!((reach - 100.0).abs() < 1e-9, "a height below the frame: {reach}");
     }
 
     /// MEASURED IN WORD: an arrowhead is 2, 3 or 5 line widths long and

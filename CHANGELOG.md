@@ -58,8 +58,15 @@ are held stable regardless.
 
 - Documents, spreadsheets and presentations: a picture has the colours that its file gives
   it: greyscale, black and white, two tones, more or less brightness and contrast, or one
-  colour of it transparent. It had its own colours. In the app that wrote the file the
-  tones can differ a little.
+  colour of it transparent. It had its own colours. The tones can differ from those in
+  Office.
+- Documents, spreadsheets and presentations: a picture, a shape or a line with a glow or
+  with soft edges has them. Neither was drawn. How they fade out can differ from Office. A
+  shape's text stays as it is, and on a page with more than some 250 such objects the last
+  ones have none.
+- Documents, spreadsheets and presentations: what a shape draws out of its box, as the tail
+  of a callout or, on a slide, a shadow, is there when the page is enlarged so far that the
+  box itself is out of view. It was missing then.
 - The page in view stays in view when a window or a panel changes the room for the pages and
   they are fitted to it again. It could be the one before.
 - Documents and presentations: every preset shape has its own outline, that of the

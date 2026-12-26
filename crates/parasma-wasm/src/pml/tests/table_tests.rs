@@ -309,7 +309,7 @@ fn a_table_has_a_background_behind_its_cells() {
     let shown = first(&of(""));
     assert_eq!(shown.frame, (10.0, 20.0, 200.0, 40.0));
     assert!(matches!(&shown.behind.fill, Some(ShapeFill::Gradient { stops, .. }) if stops[0].1 == "#112233"), "the second fill of the theme");
-    assert!(shown.behind.shadow.is_some(), "and its second effect");
+    assert!(shown.behind.effects.shadow.is_some(), "and its second effect");
     assert_eq!([solid(&shown.cells[0]), solid(&shown.cells[1])], [None, Some("#550000")]);
     assert_eq!(marks(&drawn(&of(&color("660000")))[0])[1..], ["#660000", "#550000", "a", "b"]);
 }

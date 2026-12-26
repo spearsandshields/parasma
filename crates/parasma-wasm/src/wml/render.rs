@@ -27,6 +27,7 @@ use crate::engine::border::{stroke_styled, wave_span, EdgeSide};
 use crate::engine::fonts::{resolve_font_with_fallbacks, FaceCache, FontCache, ShapedRun, ThemeFonts, DEFAULT_FONT_FAMILY};
 use crate::engine::geom::Insets;
 use crate::engine::images::{draw_picture, PartBytes, PictureStyle};
+use crate::engine::shape::Painted;
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::paint::{
     GlyphFeatures, Kerning, Painter, RunStyle, Underline, SECOND_LINE_PX, STRIKE_RISE, UNDERLINE_DROP,
@@ -579,7 +580,7 @@ pub(crate) fn render_text_box(
     let frame = (tb.x, tb.y, tb.width_px, tb.height_px);
     p.save();
 
-    let filled = tb.frame.transform.paint(p, frame, || Ok(tb.frame.paint.paint_fill(p, frame)))?;
+    let painted = tb.frame.transform.paint(p, frame, || Ok(tb.frame.paint.paint_fill(p, frame)))?;
 
     let has_content = !(tb.lines.is_empty() && tb.rows.is_empty() && tb.floats.images.is_empty() && tb.floats.text_boxes.is_empty());
     if has_content {
@@ -622,7 +623,7 @@ pub(crate) fn render_text_box(
 
     // The outline, outside the clip so it's crisp on the edge.
     tb.frame.transform.paint(p, frame, || {
-        tb.frame.paint.paint_outline(p, frame, filled);
+        tb.frame.paint.paint_outline(p, frame, painted);
         Ok(())
     })?;
 
@@ -1049,7 +1050,7 @@ fn paint_check_box(p: &dyn Painter, checked: bool, x: f64, baseline_y: f64, styl
         outline: Some(ShapeOutline { color: style.color.clone(), width_px: em / 16.0, ..Default::default() }),
         ..Default::default()
     };
-    paint.paint_outline(p, (x + (em - side) / 2.0, baseline_y - side, side, side), false);
+    paint.paint_outline(p, (x + (em - side) / 2.0, baseline_y - side, side, side), Painted::Nothing);
 }
 
 /// Draw the rule of a separator note (§17.11.23, §17.11.1) from `x`, `width`
@@ -1347,12 +1348,29 @@ mod tests {
                 paint: crate::engine::shape::ShapePaint {
                     fill: fill.map(|c| crate::engine::shape::ShapeFill::Solid(c.to_string())),
                     outline: border.map(|c| crate::engine::shape::ShapeOutline { color: c.to_string(), width_px: 1.0, ..Default::default() }),
-                    shadow,
+                    effects: crate::engine::effect::Effects { shadow, layered: None },
                     ..Default::default()
                 },
                 ..TextBoxFrame::default()
             },
         }
+    }
+
+    /// The outline of a text box with a glow is in the picture that glows, and is not drawn
+    /// over its text again.
+    #[test]
+    fn a_glowing_text_box_has_one_outline() {
+        use crate::engine::displaylist::{objects_with_effects, DrawCmd, RecordingPainter};
+        let mut tb = text_box(Some("#eeeeee"), Some("#333333"), None);
+        let list = crate::engine::typed_xml::read_first(br#"<a:effectLst><a:softEdge rad="9525"/></a:effectLst>"#).expect("a list");
+        let effects = ooxml_dml::types::EGEffectProperties::EffectLst(Box::new(list));
+        tb.frame.paint.effects = crate::engine::effect::Effects::of(&effects, &|_| None, Default::default());
+        let rec = RecordingPainter::new();
+        render_text_box(&rec, &tb, &HashMap::new(), &HashMap::new(), false).expect("the box paints");
+        let cmds = rec.take();
+        let is_outline = |cmd: &&DrawCmd| matches!(cmd, DrawCmd::StrokeRect { .. });
+        assert_eq!(objects_with_effects(&cmds)[0].1.iter().filter(is_outline).count(), 1);
+        assert_eq!(cmds.iter().filter(is_outline).count(), 0);
     }
 
     /// A Word text box casts its `a:outerShdw` (§20.1.8.45) from its fill, or

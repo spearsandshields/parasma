@@ -14,6 +14,11 @@ use crate::engine::units::emu_to_px;
 /// A rectangle as `(x, y, width, height)`.
 pub(crate) type Xywh = (f64, f64, f64, f64);
 
+/// `rect` with `by` more on each side.
+pub(crate) fn grown((x, y, w, h): Xywh, by: f64) -> Xywh {
+    (x - by, y - by, w + 2.0 * by, h + 2.0 * by)
+}
+
 /// A 2×3 affine map in column-vector form, `x' = a·x + c·y + e` and
 /// `y' = b·x + d·y + f`: the order of the canvas `setTransform(a, b, c, d, e, f)`.
 /// Slide drawings use most of it and the EMF renderer the rest, so a build

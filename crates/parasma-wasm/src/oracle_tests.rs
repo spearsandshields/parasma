@@ -24775,6 +24775,17 @@ fn a_crop_moves_nothing_and_keeps_the_outline_on_the_frame() {
     }
 }
 
+/// A picture with a soft edge (§20.1.8.53) is drawn with it, inline and floating.
+#[test]
+fn a_picture_has_soft_edges() {
+    use crate::engine::displaylist::objects_with_effects;
+    for anchored in [false, true] {
+        let cmds = page_cmds(&picture_body(anchored, r#"<a:effectLst><a:softEdge rad="190500"/></a:effectLst>"#));
+        let objects: Vec<_> = objects_with_effects(&cmds).into_iter().map(|(effects, _)| effects).collect();
+        assert_eq!(objects, [r#"{"softEdge":20}"#], "anchored {anchored}");
+    }
+}
+
 // ── Picture transparency (`a:blip/a:alphaModFix`, §20.1.8.6) ───────────────
 
 /// Word's Picture Transparency at 60 %: the bitmap at 40 % opacity.
@@ -29126,7 +29137,7 @@ fn preset_fill_path(name: &str, adj: &[(String, f64)], frame: (f64, f64, f64, f6
         fill: Some(ShapeFill::Solid("#ff0000".into())),
         ..ShapePaint::default()
     };
-    assert!(paint.paint_fill(&rec, frame), "{name} fills");
+    assert_eq!(paint.paint_fill(&rec, frame), crate::engine::shape::Painted::Body, "{name} fills");
     marks(&rec.take()).remove(0).path
 }
 

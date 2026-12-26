@@ -53,13 +53,13 @@ use wasm_bindgen::JsValue;
 
 use crate::engine::effect;
 use crate::engine::fonts::FontCache;
-use crate::engine::geom::trace_path;
-use crate::engine::images::{draw_picture, ImageBytes, PartBytes};
+use crate::engine::geom::{outside, trace_path};
+use crate::engine::images::{draw_picture, ImageBytes, PartBytes, PictureStyle};
 use crate::engine::paint::Painter;
 use crate::engine::shape::{set_shape_fill_style, stroke_dashed, stroke_edge, ShapeFill, ShapePaint, AT_SHAPE};
 use crate::engine::text_body;
 use crate::engine::text_lines::{count_places, lay, paint_text, BodyHighlight};
-use crate::engine::transform::Xywh;
+use crate::engine::transform::{grown, Xywh};
 use crate::engine::units::emu_to_px;
 
 use shape::{SlideConnector, SlideObject, SlidePage};
@@ -330,7 +330,7 @@ impl PmlRenderer {
             // Cropped, faded, outlined and turned by its style. One without a bitmap is a
             // grey box, which says that something is missing, but not on each slide.
             SlideObject::Picture(pic) => {
-                if shows(pic.transform().bounds(pic.frame())) {
+                if shows(grown(pic.transform().bounds(pic.frame()), PictureStyle::margin(pic.style.as_deref()))) {
                     if is_artwork {
                         p.leave_missing_images(true);
                     }
@@ -343,15 +343,16 @@ impl PmlRenderer {
             }
             SlideObject::Shape(sh) => {
                 // Its text can be larger than its box.
-                if !shows(sh.transform.bounds(sh.frame())) && !shows(sh.text_transform.bounds(sh.covers)) {
+                let drawn = grown(sh.transform.bounds(sh.frame()), sh.paint.ink_margin((sh.w, sh.h)));
+                if !shows(drawn) && !shows(sh.text_transform.bounds(sh.covers)) {
                     return Ok(count_places(&sh.paragraphs, search));
                 }
                 // The geometry, its fill and its outline turn with the shape
                 // (`a:xfrm`, §20.1.7.6): drawn upright under the shape's turn,
                 // the outline over the fill and both under the text.
                 sh.transform.paint(p, || {
-                    let filled = sh.paint.paint_fill(p, sh.frame());
-                    sh.paint.paint_outline(p, sh.frame(), filled);
+                    let painted = sh.paint.paint_fill(p, sh.frame());
+                    sh.paint.paint_outline(p, sh.frame(), painted);
                     Ok(())
                 })?;
 
@@ -430,9 +431,7 @@ struct ObjectPaint<'a> {
 /// line's end.
 fn paint_line(p: &dyn Painter, line: &SlideConnector) {
     let _ = line.transform.paint(p, (line.x, line.y, line.w, line.h), || {
-        p.save();
-        let _ = p.translate(line.x, line.y);
-        let _ = effect::cast(p, line.shadow.as_ref(), || {
+        let draw = |p: &dyn Painter| {
             p.begin_path();
             trace_path(p, &line.path, AT_SHAPE);
             p.set_stroke_style_str(&line.outline.color);
@@ -444,9 +443,19 @@ fn paint_line(p: &dyn Painter, line: &SlideConnector) {
                 trace_path(p, head, AT_SHAPE);
                 p.fill();
             }
-            Ok(())
-        });
-        p.restore();
+            Ok::<(), JsValue>(())
+        };
+        let ink = || {
+            let (pen, size) = (line.outline.width_px / 2.0, (line.w, line.h));
+            let heads = [&line.head_arrow, &line.tail_arrow].into_iter().flatten().map(|head| &head[..]);
+            effect::with_corners((pen + outside([&line.path[..]], size)).max(outside(heads, size)), pen)
+        };
+        if !line.effects.draw(p, (line.x, line.y, line.w, line.h), ink, |p, _| draw(p))? {
+            p.save();
+            let _ = p.translate(line.x, line.y);
+            let _ = effect::cast(p, line.effects.shadow.as_ref(), || draw(p));
+            p.restore();
+        }
         Ok(())
     });
 }

@@ -100,6 +100,8 @@ pub(crate) enum DrawCmd {
     LeaveMissingImages(bool),
     /// Part of an image, as `DrawImageCrop`, in other colours.
     DrawImageRecolored { key: String, recolor: Box<str>, src: Xywh, dest: Xywh },
+    /// What `object` draws, as one picture with effects.
+    DrawWithEffects { effects: Box<str>, extent: (f64, f64, f64), object: DisplayList },
 }
 
 /// An ordered list of draw commands for one render (page / window / grid slice).
@@ -235,6 +237,18 @@ pub(crate) fn shadowed_draws(cmds: &[DrawCmd]) -> Vec<(Shadow, &DrawCmd)> {
     out
 }
 
+/// The objects of `cmds` that are drawn as one picture with effects: the text of the
+/// `Effects` of effects.ts, and the commands that draw the object.
+#[cfg(test)]
+pub(crate) fn objects_with_effects(cmds: &[DrawCmd]) -> Vec<(&str, &DisplayList)> {
+    cmds.iter()
+        .filter_map(|cmd| match cmd {
+            DrawCmd::DrawWithEffects { effects, object, .. } => Some((&**effects, object)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The colours that each image of `cmds` draws in: the text of the `Recolor` of
 /// recolor.ts, empty for its own.
 #[cfg(test)]
@@ -335,6 +349,7 @@ pub(crate) const OP_PATTERN_ON_PIXELS: f64 = 44.0;
 /// 1 = from here on, an image that is not there has no placeholder; 0 = it has one.
 pub(crate) const OP_LEAVE_MISSING_IMAGES: f64 = 45.0;
 pub(crate) const OP_DRAW_IMAGE_RECOLORED: f64 = 46.0;
+pub(crate) const OP_DRAW_WITH_EFFECTS: f64 = 47.0;
 // pattern-tile sub-tags (module-private; discriminate the count-prefixed prims).
 const TILE_LINE: f64 = 0.0;
 const TILE_DOT: f64 = 1.0;
@@ -345,7 +360,13 @@ const TILE_DOT: f64 = 1.0;
 pub(crate) fn encode_display_list(list: &DisplayList) -> (Vec<f64>, Vec<String>) {
     let mut ops: Vec<f64> = Vec::with_capacity(list.len() * 4);
     let mut strings: Vec<String> = Vec::new();
-    let mut interned: std::collections::HashMap<&str, f64> = std::collections::HashMap::new();
+    encode_onto(list, &mut ops, &mut strings, &mut std::collections::HashMap::new());
+    (ops, strings)
+}
+
+/// Encode `list` at the end of `ops`, its strings at their places in `strings`, which
+/// `interned` has.
+fn encode_onto<'a>(list: &'a DisplayList, ops: &mut Vec<f64>, strings: &mut Vec<String>, interned: &mut std::collections::HashMap<&'a str, f64>) {
     // Intern a string, returning its table index as f64.
     macro_rules! s {
         ($v:expr) => {{
@@ -473,12 +494,17 @@ pub(crate) fn encode_display_list(list: &DisplayList) -> (Vec<f64>, Vec<String>)
             DrawCmd::DrawImageCrop { key, sx, sy, sw, sh, dx, dy, dw, dh } => {
                 ops.extend_from_slice(&[OP_DRAW_IMAGE_CROP, s!(key), *sx, *sy, *sw, *sh, *dx, *dy, *dw, *dh])
             }
+            DrawCmd::DrawWithEffects { effects, extent: (w, h, ink), object } => {
+                ops.extend_from_slice(&[OP_DRAW_WITH_EFFECTS, s!(effects), *w, *h, *ink, 0.0]);
+                let from = ops.len();
+                encode_onto(object, ops, strings, interned);
+                ops[from - 1] = (ops.len() - from) as f64;
+            }
             DrawCmd::DrawImageRecolored { key, recolor, src: (sx, sy, sw, sh), dest: (dx, dy, dw, dh) } => {
                 ops.extend_from_slice(&[OP_DRAW_IMAGE_RECOLORED, s!(key), s!(recolor), *sx, *sy, *sw, *sh, *dx, *dy, *dw, *dh])
             }
         }
     }
-    (ops, strings)
 }
 
 #[inline]
@@ -735,6 +761,10 @@ impl Painter for RecordingPainter {
         self.push(DrawCmd::DrawImageRecolored { key: key.to_owned(), recolor: recolor.into(), src, dest });
         Ok(())
     }
+    fn draw_with_effects(&self, effects: &str, extent: (f64, f64, f64), object: DisplayList) -> bool {
+        self.push(DrawCmd::DrawWithEffects { effects: effects.into(), extent, object });
+        true
+    }
     fn leave_missing_images(&self, on: bool) {
         self.push(DrawCmd::LeaveMissingImages(on));
     }
@@ -920,6 +950,11 @@ mod tests {
                 OP_CLEAR_LINE_DASH => DrawCmd::ClearLineDash,
                 OP_SET_FONT_KERNING => DrawCmd::SetFontKerning(a!() != 0.0),
                 OP_LEAVE_MISSING_IMAGES => DrawCmd::LeaveMissingImages(a!() != 0.0),
+                OP_DRAW_WITH_EFFECTS => {
+                    let (effects, extent, count) = (st(a!()).into(), (a!(), a!(), a!()), a!() as usize);
+                    i += count;
+                    DrawCmd::DrawWithEffects { effects, extent, object: decode_display_list(&ops[i - count..i], strings) }
+                }
                 OP_DRAW_IMAGE_RECOLORED => DrawCmd::DrawImageRecolored {
                     key: st(a!()), recolor: st(a!()).into(), src: (a!(), a!(), a!(), a!()), dest: (a!(), a!(), a!(), a!()),
                 },
@@ -1143,6 +1178,13 @@ mod tests {
                     key: "emf-pic:rId9".into(), sx: 0.0, sy: 0.375, sw: 0.75, sh: 0.5, dx: 12.0, dy: -8.5, dw: 64.5, dh: 24.25,
                 },
             ],
+            DrawCmd::DrawWithEffects { .. } => [
+                DrawCmd::DrawWithEffects {
+                    effects: r#"{"softEdge":4}"#.into(),
+                    extent: (30.0, 20.5, 1.5),
+                    object: vec![DrawCmd::SetFillStyle("#1a1a1a".into()), DrawCmd::FillRect { x: 0.0, y: 0.0, w: 30.0, h: 20.5 }],
+                },
+            ],
             DrawCmd::DrawImageRecolored { .. } => [
                 DrawCmd::DrawImageRecolored {
                     key: "emf-pic:rId9".into(), recolor: r#"{"gray":true}"#.into(), src: (0.5, 0.25, 0.375, 0.625), dest: (7.0, -9.5, 48.0, 20.25),
@@ -1299,6 +1341,12 @@ mod tests {
                 OP_DRAW_IMAGE_CROP,
                 vec![S(key.clone()), N(*sx), N(*sy), N(*sw), N(*sh), N(*dx), N(*dy), N(*dw), N(*dh)],
             ),
+            DrawCmd::DrawWithEffects { effects, extent: (w, h, ink), object } => {
+                let object: Vec<WireArg> = object.iter().map(wire_frame).flat_map(|(_, op, args)| std::iter::once(N(op)).chain(args)).collect();
+                let mut args = vec![S(effects.to_string()), N(*w), N(*h), N(*ink), N(object.len() as f64)];
+                args.extend(object);
+                ("OP_DRAW_WITH_EFFECTS", OP_DRAW_WITH_EFFECTS, args)
+            }
             DrawCmd::DrawImageRecolored { key, recolor, src: (sx, sy, sw, sh), dest: (dx, dy, dw, dh) } => (
                 "OP_DRAW_IMAGE_RECOLORED",
                 OP_DRAW_IMAGE_RECOLORED,

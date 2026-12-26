@@ -11,7 +11,7 @@ use wasm_bindgen::JsValue;
 
 use crate::engine::border::{Edge, LineStyle};
 use crate::engine::color::parse_dml_pct;
-use crate::engine::effect::{self, OuterShadow};
+use crate::engine::effect::{self, Effects, OuterShadow};
 use crate::engine::geom::{trace_filled, trace_stroked, PictureShape};
 use crate::engine::paint::Painter;
 use crate::engine::transform::{Transform, Xywh};
@@ -199,9 +199,8 @@ pub(crate) struct PictureStyle {
     /// The shape the bitmap is cropped to (`a:prstGeom`, §20.1.9.18), `None`
     /// for a picture that fills its whole rectangular frame.
     pub(crate) shape: Option<PictureShape>,
-    /// The shadow the picture casts (`a:effectLst/a:outerShdw`, §20.1.8.45),
-    /// `None` for a picture that casts none.
-    pub(crate) shadow: Option<OuterShadow>,
+    /// Its effects (`a:effectLst`, §20.1.8.26).
+    pub(crate) effects: Effects,
 }
 
 impl Transform {
@@ -214,7 +213,7 @@ impl Transform {
 impl Default for PictureStyle {
     /// A picture that sets nothing.
     fn default() -> Self {
-        PictureStyle { outline: None, crop: None, recolor: None, alpha: 1.0, transform: Transform::default(), shape: None, shadow: None }
+        PictureStyle { outline: None, crop: None, recolor: None, alpha: 1.0, transform: Transform::default(), shape: None, effects: Effects::default() }
     }
 }
 
@@ -222,6 +221,17 @@ impl PictureStyle {
     /// This style as a picture carries it: `None` when it sets nothing, as most do.
     pub(crate) fn kept(self) -> Option<Box<Self>> {
         (self != Self::default()).then(|| Box::new(self))
+    }
+
+    /// How far past its frame a picture with this style can draw, px, for a window that
+    /// culls it by its frame: half of its outline, and its effects.
+    pub(crate) fn margin(style: Option<&Self>) -> f64 {
+        style.map_or(0.0, |style| style.ink() + style.effects.reach())
+    }
+
+    /// How far past its frame its outline reaches, px.
+    fn ink(&self) -> f64 {
+        self.outline.as_ref().map_or(0.0, |line| line.width_px / 2.0)
     }
 }
 
@@ -287,7 +297,7 @@ pub(crate) fn draw_cropped(p: &dyn Painter, key: &str, frame: Xywh, crop: Option
     }
 }
 
-/// Draw the shadow picture `key` casts, then its bitmap into its frame at its
+/// Draw the effects of picture `key`, then its bitmap into its frame at its
 /// opacity, then its outline over it, all turned with the frame by its
 /// transform and the last two following the shape the picture is cropped to.
 ///
@@ -318,55 +328,62 @@ pub(crate) fn draw_cropped(p: &dyn Painter, key: &str, frame: Xywh, crop: Option
 /// the bitmap, so a transparent or translucent pixel INSIDE the shape shows
 /// black rather than the page.
 pub(crate) fn draw_picture(p: &dyn Painter, key: &str, frame: Xywh, style: Option<&PictureStyle>) -> Result<(), JsValue> {
-    let (x, y, w, h) = frame;
-    Transform::of_style(style).paint(p, frame, || {
-        let silhouette = style.and_then(|s| s.shape.as_ref()).and_then(|s| s.paths(w, h));
-        let shadow = style.and_then(|s| s.shadow.as_ref());
-        if let (Some(shadow), Some(paths)) = (shadow, &silhouette) {
-            effect::cast(p, Some(shadow), || {
-                p.set_fill_style_str("#000000");
-                p.begin_path();
-                trace_filled(p, paths, (x, y));
-                p.fill();
-                Ok(())
-            })?;
+    let Some(style) = style else { return draw_cropped(p, key, frame, None, None) };
+    style.transform.paint(p, frame, || {
+        if style.effects.draw(p, frame, || effect::with_corners(style.ink(), style.ink()), |p, frame| draw_upright(p, key, frame, style, None))? {
+            return Ok(());
         }
-        if let Some(paths) = &silhouette {
-            p.save();
+        draw_upright(p, key, frame, style, style.effects.shadow.as_ref())
+    })
+}
+
+/// [`draw_picture`] in a frame that is turned already, casting `shadow`.
+fn draw_upright(p: &dyn Painter, key: &str, frame: Xywh, style: &PictureStyle, shadow: Option<&OuterShadow>) -> Result<(), JsValue> {
+    let (x, y, w, h) = frame;
+    let silhouette = style.shape.as_ref().and_then(|s| s.paths(w, h));
+    if let (Some(shadow), Some(paths)) = (shadow, &silhouette) {
+        effect::cast(p, Some(shadow), || {
+            p.set_fill_style_str("#000000");
             p.begin_path();
             trace_filled(p, paths, (x, y));
-            p.clip();
-        }
-        let alpha = style.map_or(1.0, |s| s.alpha);
-        if alpha < 1.0 {
-            p.save();
-            p.set_global_alpha(alpha);
-        }
-        // The bitmap casts the shadow when nothing clips it away.
-        let drawn = effect::cast(p, shadow.filter(|_| silhouette.is_none()), || {
-            draw_cropped(p, key, frame, style.and_then(|s| s.crop.as_ref()), style.and_then(|s| s.recolor.as_ref()))
-        });
-        if alpha < 1.0 {
-            p.restore();
-        }
-        if silhouette.is_some() {
-            p.restore();
-        }
-        drawn?;
-        if let Some(line) = style.and_then(|s| s.outline.as_ref()) {
-            p.set_stroke_style_str(&line.color);
-            p.set_line_width(line.width_px);
-            match &silhouette {
-                Some(paths) => {
-                    p.begin_path();
-                    trace_stroked(p, paths, (x, y));
-                    p.stroke();
-                }
-                None => p.stroke_rect(x, y, w, h),
+            p.fill();
+            Ok(())
+        })?;
+    }
+    if let Some(paths) = &silhouette {
+        p.save();
+        p.begin_path();
+        trace_filled(p, paths, (x, y));
+        p.clip();
+    }
+    if style.alpha < 1.0 {
+        p.save();
+        p.set_global_alpha(style.alpha);
+    }
+    // The bitmap casts the shadow when nothing clips it away.
+    let drawn = effect::cast(p, shadow.filter(|_| silhouette.is_none()), || {
+        draw_cropped(p, key, frame, style.crop.as_ref(), style.recolor.as_ref())
+    });
+    if style.alpha < 1.0 {
+        p.restore();
+    }
+    if silhouette.is_some() {
+        p.restore();
+    }
+    drawn?;
+    if let Some(line) = &style.outline {
+        p.set_stroke_style_str(&line.color);
+        p.set_line_width(line.width_px);
+        match &silhouette {
+            Some(paths) => {
+                p.begin_path();
+                trace_stroked(p, paths, (x, y));
+                p.stroke();
             }
+            None => p.stroke_rect(x, y, w, h),
         }
-        Ok(())
-    })
+    }
+    Ok(())
 }
 
 /// Where a cropped picture in `frame` draws: the part of the bitmap as
@@ -421,7 +438,7 @@ fn crop_span(
 
 #[cfg(test)]
 mod tests {
-    use super::{blip_alpha, crop_draw, picture_outline, Edge, ImageCrop, OuterShadow, PictureShape, PictureStyle, RelativeRect, Transform, Xywh};
+    use super::{blip_alpha, crop_draw, picture_outline, Edge, Effects, ImageCrop, OuterShadow, PictureShape, PictureStyle, RelativeRect, Transform, Xywh};
     use crate::engine::displaylist::{DrawCmd, RecordingPainter};
     use crate::engine::transform::tests::{assert_points, quarter_turned};
 
@@ -679,21 +696,22 @@ mod tests {
     // ── Pictures that cast a shadow (`a:outerShdw`, §20.1.8.45) ─────────────
 
     /// A black shadow 10 pt down-right of the picture, blurred by 4 pt.
-    fn a_shadow() -> OuterShadow {
-        OuterShadow::of(Some("rgba(0, 0, 0, 0.4)".into()), Some(50_800), Some(127_000), Some(2_700_000), Some(false), Transform::default())
-            .expect("a shadow 10 pt away draws")
+    fn a_shadow() -> Effects {
+        let shadow = OuterShadow::of(Some("rgba(0, 0, 0, 0.4)".into()), Some(50_800), Some(127_000), Some(2_700_000), Some(false), Transform::default());
+        assert!(shadow.is_some(), "a shadow 10 pt away draws");
+        Effects { shadow, layered: None }
     }
 
     /// The style of an unoutlined picture cropped to `preset` (`None` for its
     /// whole frame) that casts [`a_shadow`].
     fn shadowed(preset: Option<&str>) -> Option<Box<PictureStyle>> {
         let shape = preset.and_then(|p| PictureShape::of(Some(p), []));
-        PictureStyle { shape, shadow: Some(a_shadow()), ..Default::default() }.kept()
+        PictureStyle { shape, effects: a_shadow(), ..Default::default() }.kept()
     }
 
     /// The shadow [`a_shadow`] casts, as [`shadowed_draws`] reports it.
     fn cast_shadow() -> crate::engine::displaylist::Shadow {
-        let s = a_shadow();
+        let s = a_shadow().shadow.expect("a shadow");
         (s.color, s.dx, s.dy, s.blur)
     }
 
@@ -704,7 +722,7 @@ mod tests {
     fn a_shadowed_picture_casts_it_from_its_bitmap() {
         use crate::engine::displaylist::shadowed_draws;
         let rec = RecordingPainter::new();
-        let style = PictureStyle { outline: red(), shadow: Some(a_shadow()), ..Default::default() }.kept();
+        let style = PictureStyle { outline: red(), effects: a_shadow(), ..Default::default() }.kept();
         super::draw_picture(&rec, "pic", FRAME, style.as_deref()).unwrap();
         let (x, y, w, h) = FRAME;
         let cmds = rec.take();

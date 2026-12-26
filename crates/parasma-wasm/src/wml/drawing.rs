@@ -597,7 +597,7 @@ impl TextBoxFrame {
         use crate::engine::shape::{BlipLook, LineEnds, PictureFill};
         use std::fmt::Write;
         let TextBoxFrame { paint, insets, anchor, text_color, transform, text_transform } = self;
-        let ShapePaint { geometry, text: _, fill, outline, ends, shadow } = paint;
+        let ShapePaint { geometry, text: _, fill, outline, ends, effects } = paint;
         let Insets { left, top, right, bottom } = insets;
         let fill_token = match fill {
             None => "-".to_string(),
@@ -629,8 +629,11 @@ impl TextBoxFrame {
         if let Some(c) = text_color {
             let _ = write!(out, " text{c}");
         }
-        if let Some(s) = shadow {
+        if let Some(s) = &effects.shadow {
             let _ = write!(out, " shadow{s:?}");
+        }
+        if let Some(layered) = &effects.layered {
+            let _ = write!(out, " {layered:?}");
         }
         for (name, turn) in [("turn", transform), ("textturn", text_transform)] {
             if *turn != Transform::default() {
@@ -1099,7 +1102,7 @@ mod text_box_frame_tests {
     fn a_text_box_reads_its_outer_shadow() {
         let shdw = r#"<a:effectLst><a:outerShdw blurRad="50800" dist="127000" dir="2700000" rotWithShape="0"><a:srgbClr val="000000"><a:alpha val="40000"/></a:srgbClr></a:outerShdw></a:effectLst>"#;
         let box_with = |extra: &str, xfrm: &str| {
-            wsp(&format!(r#"<wps:spPr><a:xfrm {xfrm}><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="EEEEEE"/></a:solidFill>{extra}</wps:spPr>"#)).paint.shadow
+            wsp(&format!(r#"<wps:spPr><a:xfrm {xfrm}><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="EEEEEE"/></a:solidFill>{extra}</wps:spPr>"#)).paint.effects.shadow
         };
         let diagonal = emu_to_px(127_000) * std::f64::consts::FRAC_1_SQRT_2;
         let shadow = box_with(shdw, "").expect("the shadow is read");
@@ -1117,7 +1120,7 @@ mod text_box_frame_tests {
         assert_eq!(box_with("<a:effectLst/>", ""), None, "an empty effect list");
         // A box in another preset casts it too, now that its silhouette draws.
         let oval = wsp(&format!(r#"<wps:spPr><a:prstGeom prst="ellipse"/><a:solidFill><a:srgbClr val="EEEEEE"/></a:solidFill>{shdw}</wps:spPr>"#));
-        assert_eq!(oval.paint.shadow, Some(shadow), "the oval's fill casts it");
+        assert_eq!(oval.paint.effects.shadow, Some(shadow), "the oval's fill casts it");
     }
 
     #[test]

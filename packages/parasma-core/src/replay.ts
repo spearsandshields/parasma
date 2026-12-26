@@ -17,6 +17,7 @@
  * constant, or the test cannot see it.
  */
 
+import { drawWithEffects, type Effects } from "./effects.js";
 import { recolored, type Allowance } from "./recolor.js";
 
 // ── Opcode contract — MUST match engine/displaylist.rs OP_* constants ────────-
@@ -78,6 +79,12 @@ export const OP_PATTERN_ON_PIXELS = 44;
 export const OP_LEAVE_MISSING_IMAGES = 45;
 /** As `OP_DRAW_IMAGE_CROP`, with the text of a `Recolor` (recolor.ts) after the key. */
 export const OP_DRAW_IMAGE_RECOLORED = 46;
+/**
+ * An object with effects: the text of its `Effects` (effects.ts), the width and height of
+ * its frame, how far its ink reaches out of that, how many numbers follow, and these: the
+ * commands that draw it, its frame's corner at the origin.
+ */
+export const OP_DRAW_WITH_EFFECTS = 47;
 // pattern-tile sub-tags (mirror engine/displaylist.rs TILE_LINE / TILE_DOT).
 export const TILE_LINE = 0;
 export const TILE_DOT = 1;
@@ -306,8 +313,9 @@ function drawImagePlaceholder(
  * documents without EMF keys (prefix filter).
  *
  * The Rust `CanvasPainter` calls it too, for the commands that need the pixels of a
- * picture, each a list of its own. `allowance` is what the lists of one paint
- * may spend on those together.
+ * picture or a canvas of their own, each a list of its own. `allowance` is what the lists of
+ * one paint may spend on those together. `leavesMissing` is what `OP_LEAVE_MISSING_IMAGES`
+ * says until the list says otherwise.
  */
 export function replayDisplayList(
   ctx: CanvasRenderingContext2D,
@@ -316,6 +324,7 @@ export function replayDisplayList(
   images: Map<string, ImageBitmap>,
   onImageDraw?: (key: string, dw: number, dh: number) => void,
   allowance: Allowance = {},
+  leavesMissing = false,
 ): void {
   const n = opcodes.length;
   let i = 0;
@@ -330,7 +339,6 @@ export function replayDisplayList(
   const patternCache = new Map<string, CanvasPattern | null>();
   // The context's transform, asked for once until the list changes it.
   let matrix: Matrix | undefined;
-  let leavesMissing = false;
   while (i < n) {
     const op = opcodes[i++];
     switch (op) {
@@ -561,6 +569,17 @@ export function replayDisplayList(
       case OP_LEAVE_MISSING_IMAGES:
         leavesMissing = next() !== 0;
         break;
+      case OP_DRAW_WITH_EFFECTS: {
+        const effects = JSON.parse(str()) as Effects;
+        const extent = { w: next(), h: next(), ink: next() };
+        const count = next();
+        const object = opcodes.subarray(i, (i += count));
+        const missing = leavesMissing;
+        const draw = (on: CanvasRenderingContext2D): void =>
+          replayDisplayList(on, object, strings, images, onImageDraw, allowance, missing);
+        drawWithEffects(ctx, effects, extent, draw, allowance);
+        break;
+      }
       default:
         throw new Error(`replayDisplayList: unknown opcode ${op} at ${i - 1}`);
     }

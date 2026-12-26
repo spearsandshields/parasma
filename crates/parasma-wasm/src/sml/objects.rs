@@ -653,7 +653,8 @@ impl PageObject {
     fn ink(&self) -> f64 {
         match &self.what {
             Placed::Shape(shape) => shape.paint().ink_margin(shape.size),
-            _ => 0.0,
+            Placed::Picture { style, .. } => PictureStyle::margin(style.as_deref()),
+            Placed::Chart(_) => 0.0,
         }
     }
 
@@ -704,8 +705,8 @@ impl Shown<'_> {
             }
             Placed::Shape(shape) => {
                 shape.turn.paint(p, at, || {
-                    let filled = shape.paint().paint_fill(p, at);
-                    shape.paint().paint_outline(p, at, filled);
+                    let painted = shape.paint().paint_fill(p, at);
+                    shape.paint().paint_outline(p, at, painted);
                     Ok(())
                 })?;
                 let control = shape.shape.control();
