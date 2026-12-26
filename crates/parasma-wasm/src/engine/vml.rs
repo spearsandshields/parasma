@@ -19,7 +19,7 @@ use ooxml_xml::{RawXmlElement, RawXmlNode};
 use super::color::{css_color, preset_color, system_color};
 use super::effect::OuterShadow;
 use super::geom::{connector_path, open_path_ends, preset_outline, Insets, Outline, ShapePath};
-use super::images::{ImageCrop, PictureStyle, RelativeRect};
+use super::images::{picture_outline, ImageCrop, PictureStyle, RelativeRect};
 use super::raw_xml::{decode_xml_entities, raw_attr, raw_children, xml_local_name};
 use super::shape::{
     EndSize, LineEnd, LineEnds, ShapeFill, ShapeOutline, ShapePaint, DEFAULT_OUTLINE_PX,
@@ -960,15 +960,14 @@ impl<'a> VmlShape<'a> {
         };
         let line = self.stroke.on.then(|| self.stroke.color.clone());
         let line_width_emu = (self.stroke.width_px * EMU_PER_PX).round() as i64;
-        PictureStyle::of(
-            crop,
-            washout_alpha(imagedata),
-            line,
-            Some(line_width_emu),
-            self.transform(),
-            None,
-            None,
-        )
+        PictureStyle {
+            outline: picture_outline(line, Some(line_width_emu)),
+            crop: crop.kept(),
+            alpha: washout_alpha(imagedata),
+            transform: self.transform(),
+            ..Default::default()
+        }
+        .kept()
     }
 }
 

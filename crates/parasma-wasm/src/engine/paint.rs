@@ -488,6 +488,15 @@ pub(crate) trait Painter {
     #[allow(clippy::too_many_arguments)]
     fn draw_image_crop(&self, key: &str, sx: f64, sy: f64, sw: f64, sh: f64, dx: f64, dy: f64, dw: f64, dh: f64) -> Result<(), JsValue>;
 
+    /// Draw the part `src` of image `key` into `dest`, as [`Painter::draw_image_crop`] does,
+    /// in the colours that `recolor` gives it
+    /// ([`Recolor`](crate::engine::images::Recolor)). A painter that holds no
+    /// bitmaps to change draws them as they are.
+    fn draw_image_recolored(&self, key: &str, recolor: &str, src: Xywh, dest: Xywh) -> Result<(), JsValue> {
+        let _ = recolor;
+        self.draw_image_crop(key, src.0, src.1, src.2, src.3, dest.0, dest.1, dest.2, dest.3)
+    }
+
     /// From here on (`on`), an image that is not there leaves its place empty: one that only
     /// fills or decorates, whose placeholder would hide what is under it. `save` and `restore`
     /// do not scope it.
@@ -632,6 +641,19 @@ pub(crate) struct CanvasPainter<'a> {
     matrix: Cell<Option<Mat>>,
     /// Whether an image that is not there has no placeholder.
     leaves_missing: Cell<bool>,
+    /// What the replay has left of its work for this paint, which it keeps itself.
+    allowance: js_sys::Object,
+}
+
+thread_local! {
+    /// The page's replay of a display list ([`set_replay`]).
+    static REPLAY: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
+}
+
+/// Have the page's own replay of a display list draw what only it can: it works on
+/// the pixels of a picture, for the canvas here and for the lists of a worker alike.
+pub(crate) fn set_replay(replay: js_sys::Function) {
+    REPLAY.set(Some(replay));
 }
 
 /// `matrix`, if it neither turns nor mirrors what is drawn.
@@ -698,7 +720,26 @@ pub(crate) fn on_pixels(matrix: Option<Mat>, x0: f64, y0: f64, x1: f64, y1: f64,
 
 impl<'a> CanvasPainter<'a> {
     pub(crate) fn new(ctx: &'a CanvasRenderingContext2d, images: &'a HashMap<String, ImageBitmap>) -> Self {
-        Self { ctx, images, pattern_cache: RefCell::new(HashMap::new()), matrix: Cell::new(None), leaves_missing: Cell::new(false) }
+        Self { ctx, images, pattern_cache: RefCell::new(HashMap::new()), matrix: Cell::new(None), leaves_missing: Cell::new(false), allowance: js_sys::Object::new() }
+    }
+
+    /// Have the page draw `cmd` on this canvas ([`set_replay`]). False, and nothing drawn,
+    /// where it gave no replay.
+    fn replay(&self, cmd: super::displaylist::DrawCmd) -> bool {
+        let Some(replay) = REPLAY.with_borrow(Clone::clone) else { return false };
+        let (ops, strings) = super::displaylist::encode_display_list(&vec![cmd]);
+        let images = js_sys::Map::new();
+        let strings: js_sys::Array = strings.iter().map(|text| {
+            let js = JsValue::from_str(text);
+            if let Some(bitmap) = self.images.get(text) {
+                images.set(&js, bitmap);
+            }
+            js
+        }).collect();
+        let ops = js_sys::Float64Array::from(&ops[..]);
+        let args = js_sys::Array::of5(self.ctx, &ops, &strings, &images, &JsValue::UNDEFINED);
+        args.push(&self.allowance);
+        replay.apply(&JsValue::UNDEFINED, &args).is_ok()
     }
 
     fn missing_image(&self, x: f64, y: f64, w: f64, h: f64) -> Result<(), JsValue> {
@@ -945,6 +986,13 @@ impl Painter for CanvasPainter<'_> {
             }
             None => self.missing_image(dx, dy, dw, dh),
         }
+    }
+    fn draw_image_recolored(&self, key: &str, recolor: &str, src: Xywh, dest: Xywh) -> Result<(), JsValue> {
+        let cmd = || super::displaylist::DrawCmd::DrawImageRecolored { key: key.to_owned(), recolor: recolor.into(), src, dest };
+        if self.images.contains_key(key) && self.replay(cmd()) {
+            return Ok(());
+        }
+        self.draw_image_crop(key, src.0, src.1, src.2, src.3, dest.0, dest.1, dest.2, dest.3)
     }
     fn leave_missing_images(&self, on: bool) {
         self.leaves_missing.set(on);
@@ -1311,6 +1359,9 @@ impl Painter for OffsetPainter<'_> {
     fn draw_image_crop(&self, key: &str, sx: f64, sy: f64, sw: f64, sh: f64, dx: f64, dy: f64, dw: f64, dh: f64) -> Result<(), JsValue> {
         // The source is in bitmap fractions, not page coords: only the dest moves.
         self.inner.draw_image_crop(key, sx, sy, sw, sh, self.ax(dx), self.ay(dy), dw, dh)
+    }
+    fn draw_image_recolored(&self, key: &str, recolor: &str, src: Xywh, (x, y, w, h): Xywh) -> Result<(), JsValue> {
+        self.inner.draw_image_recolored(key, recolor, src, (self.ax(x), self.ay(y), w, h))
     }
     fn leave_missing_images(&self, on: bool) {
         self.inner.leave_missing_images(on);

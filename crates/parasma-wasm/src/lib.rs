@@ -2843,6 +2843,14 @@ impl Viewer {
         array.into()
     }
 
+    /// Give every viewer of this module the function that draws on a canvas what only the
+    /// page can: `replayDisplayList` of `replay.ts`, which works on the pixels of a
+    /// picture. Without it a picture that has other colours in the document keeps its own.
+    #[wasm_bindgen(js_name = setDisplayListReplay)]
+    pub fn set_display_list_replay(replay: js_sys::Function) {
+        crate::engine::paint::set_replay(replay);
+    }
+
     /// Store a decoded ImageBitmap from JS. `&self` because it doesn't need
     /// exclusive access — the bitmap is held in a RefCell.
     #[wasm_bindgen(js_name = setImageBitmap)]

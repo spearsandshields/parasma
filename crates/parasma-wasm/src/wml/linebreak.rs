@@ -2538,10 +2538,7 @@ impl Item {
                 out.push_str(" marker");
             }
             // Written only when set, so pictures without one dump as before.
-            let (outline, crop, alpha, transform, shape, shadow) = style.as_deref().map_or(
-                (None, None, 1.0, Transform::default(), None, None),
-                |PictureStyle { outline, crop, alpha, transform, shape, shadow }| (outline.as_ref(), crop.as_ref(), *alpha, *transform, shape.as_ref(), shadow.as_ref()),
-            );
+            let PictureStyle { outline, crop, recolor, alpha, transform, shape, shadow } = &style.as_deref().cloned().unwrap_or_default();
             if let Some(crate::engine::border::Edge { color, width_px, dash, style }) = outline {
                 let _ = write!(out, " ln{color}/{width_px:.2}/{style:?}/{dash:?}");
             }
@@ -2555,13 +2552,16 @@ impl Item {
                 let rect = |r: &crate::engine::images::RelativeRect| format!("{:.4},{:.4},{:.4},{:.4}", r.l, r.t, r.r, r.b);
                 let _ = write!(out, " crop{}/{}", rect(src), rect(fill));
             }
-            if alpha < 1.0 {
+            if let Some(crate::engine::images::Recolor(text)) = recolor {
+                let _ = write!(out, " recolor{text}");
+            }
+            if *alpha < 1.0 {
                 let _ = write!(out, " alpha{alpha:.4}");
             }
             // The frame's width only for a turned picture: an upright one's
             // is its item's less the room at its sides.
-            if transform != Transform::default() {
-                let Transform { rot, flip_h, flip_v } = transform;
+            if *transform != Transform::default() {
+                let Transform { rot, flip_h, flip_v } = *transform;
                 let _ = write!(out, " turn{rot:.4}/{}/{} w{width_px:.2}", u8::from(flip_h), u8::from(flip_v));
             }
         }

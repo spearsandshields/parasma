@@ -46,7 +46,8 @@
     "OP_FILL_ON_PIXELS": 42,
     "OP_DASH_ON_PIXELS": 43,
     "OP_PATTERN_ON_PIXELS": 44,
-    "OP_LEAVE_MISSING_IMAGES": 45
+    "OP_LEAVE_MISSING_IMAGES": 45,
+    "OP_DRAW_IMAGE_RECOLORED": 46
   },
   "tileTags": {
     "TILE_LINE": 0,
@@ -67,7 +68,8 @@
     "#808080",
     "#000000",
     "dkHorz|#1a1a1a|#fafafa",
-    "#fafafa"
+    "#fafafa",
+    "{\"gray\":true}"
   ],
   "stream": [
     0,
@@ -121,6 +123,7 @@
     45, 0,
     41, 7, 0.25, 0.125, 0.5, 0.625, -3.5, 4.25, 80.75, 60.5,
     41, 8, 0, 0.375, 0.75, 0.5, 12, -8.5, 64.5, 24.25,
+    46, 8, 15, 0.5, 0.25, 0.375, 0.625, 7, -9.5, 48, 20.25,
     42, -7, 8, 9, 11, 0, 0,
     42, 4, -3, 4, 21, 2, 1,
     43, 4, 9, 31, 9, 1, -7, 2, 3, 1,
@@ -179,6 +182,7 @@
     { "op": "OP_LEAVE_MISSING_IMAGES", "args": [false] },
     { "op": "OP_DRAW_IMAGE_CROP", "args": ["rId7", 0.25, 0.125, 0.5, 0.625, -3.5, 4.25, 80.75, 60.5] },
     { "op": "OP_DRAW_IMAGE_CROP", "args": ["emf-pic:rId9", 0, 0.375, 0.75, 0.5, 12, -8.5, 64.5, 24.25] },
+    { "op": "OP_DRAW_IMAGE_RECOLORED", "args": ["emf-pic:rId9", "{\"gray\":true}", 0.5, 0.25, 0.375, 0.625, 7, -9.5, 48, 20.25] },
     { "op": "OP_FILL_ON_PIXELS", "args": [-7, 8, 9, 11, 0, 0] },
     { "op": "OP_FILL_ON_PIXELS", "args": [4, -3, 4, 21, 2, 1] },
     { "op": "OP_DASH_ON_PIXELS", "args": [4, 9, 31, 9, 1, -7, 2, 3, 1] },

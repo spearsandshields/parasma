@@ -213,6 +213,8 @@ const EXPECT: Record<string, (args: Arg[]) => Call[]> = {
       : placeholder(x, y, w, h);
     return [...notify, ...drawn];
   },
+  // The golden's picture is not there; `recolor.test.ts` holds what one that is there draws.
+  OP_DRAW_IMAGE_RECOLORED: ([key, , ...rest]) => EXPECT.OP_DRAW_IMAGE_CROP!([key!, ...rest]),
   OP_SET_LINEAR_GRADIENT: (args) => [
     call("createLinearGradient", ...args.slice(0, 4).map(num)),
     ...colorStops(args.slice(4)),

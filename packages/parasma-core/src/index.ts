@@ -28,6 +28,7 @@ import {
 } from "./engine.js";
 import { planEmfRaster, type EmfRasterEntry } from "./emf-raster-policy.js";
 import { decodePictures } from "./image-decode.js";
+import { forgetClosedPictures } from "./recolor.js";
 
 export {
   createWorkerTransport,
@@ -111,7 +112,7 @@ async function ensureWasmReady(input?: WasmInput): Promise<void> {
       input === undefined
         ? init() // no-config => init() ZERO args, byte-identical to the old seam
         : init({ module_or_path: input }) // object form => no glue deprecation warn
-    ).then(() => undefined);
+    ).then(() => WasmViewer.setDisplayListReplay?.(replayDisplayList));
   } else {
     const prev = (globalThis as Record<symbol, unknown>)[WASM_INPUT_TOKEN] as string | undefined;
     const next = wasmInputKey(input);
@@ -1773,14 +1774,7 @@ export class Viewer {
   async #doLoadXlsx(bytes: Uint8Array, gen: number): Promise<DocumentInfo> {
     this.#assertAlive();
 
-    for (const bitmap of this.#imageBitmaps.values()) bitmap.close?.();
-    this.#imageBitmaps.clear();
-    // EMF raster sidecar: entries are stale for the new doc/teardown; their
-    // bitmaps live in #imageBitmaps under "emf-pic:" keys and were closed by
-    // the loop above. In-flight rasterizeEmf resolutions drop via the
-    // generation guard in #rasterizeEmf.
-    this.#emfRaster.clear();
-    this.#imageBytes.clear(); // drop retained originals on doc switch/destroy
+    this.#releasePictures();
     this.#imageRefsSnapshot = [];
 
     if (this.#layoutPromise) {
@@ -1863,14 +1857,7 @@ export class Viewer {
   async #doLoadPptx(bytes: Uint8Array, gen: number): Promise<DocumentInfo> {
     this.#assertAlive();
 
-    for (const bitmap of this.#imageBitmaps.values()) bitmap.close?.();
-    this.#imageBitmaps.clear();
-    // EMF raster sidecar: entries are stale for the new doc/teardown; their
-    // bitmaps live in #imageBitmaps under "emf-pic:" keys and were closed by
-    // the loop above. In-flight rasterizeEmf resolutions drop via the
-    // generation guard in #rasterizeEmf.
-    this.#emfRaster.clear();
-    this.#imageBytes.clear(); // drop retained originals on doc switch/destroy
+    this.#releasePictures();
     this.#imageRefsSnapshot = [];
 
     if (this.#layoutPromise) {
@@ -1945,14 +1932,7 @@ export class Viewer {
     // `gen` was claimed at load() entry (see load()); prior loads' in-flight
     // decode/font callbacks are already stale. Close GPU-backed bitmaps from
     // the previous doc.
-    for (const bitmap of this.#imageBitmaps.values()) bitmap.close?.();
-    this.#imageBitmaps.clear();
-    // EMF raster sidecar: entries are stale for the new doc/teardown; their
-    // bitmaps live in #imageBitmaps under "emf-pic:" keys and were closed by
-    // the loop above. In-flight rasterizeEmf resolutions drop via the
-    // generation guard in #rasterizeEmf.
-    this.#emfRaster.clear();
-    this.#imageBytes.clear(); // drop retained originals on doc switch/destroy
+    this.#releasePictures();
     this.#imageRefsSnapshot = [];
 
     // A prior document's `runLayout` future holds the Viewer's wasm-bindgen
@@ -2539,6 +2519,7 @@ export class Viewer {
       return;
     }
     this.#imageBitmaps.get(key)?.close?.();
+    forgetClosedPictures();
     this.#imageBitmaps.set(key, bm);
     if (this.#localPaint) this.#localPaint.setImageBitmap(key, bm);
     entry.pxW = pxW;
@@ -3221,6 +3202,19 @@ export class Viewer {
    *
    * Stays SYNC: teardown / cleanup, not a wasm read. `@public`
    */
+  /** Close the bitmaps of the document, with all that was made of them, and drop its image bytes. */
+  #releasePictures(): void {
+    for (const bitmap of this.#imageBitmaps.values()) bitmap.close?.();
+    this.#imageBitmaps.clear();
+    forgetClosedPictures();
+    // EMF raster sidecar: entries are stale for the new doc/teardown; their
+    // bitmaps live in #imageBitmaps under "emf-pic:" keys and were closed by
+    // the loop above. In-flight rasterizeEmf resolutions drop via the
+    // generation guard in #rasterizeEmf.
+    this.#emfRaster.clear();
+    this.#imageBytes.clear(); // the retained originals
+  }
+
   /**
    * Release everything scoped to the LOADED DOCUMENT: the GPU-backed image
    * bitmaps, the retained original bytes, the FontFaces this viewer registered
@@ -3232,14 +3226,7 @@ export class Viewer {
    * Stays SYNC: teardown / cleanup, not a wasm read. `@internal`
    */
   #releaseDocument(): void {
-    for (const bitmap of this.#imageBitmaps.values()) bitmap.close?.();
-    this.#imageBitmaps.clear();
-    // EMF raster sidecar: entries are stale for the new doc/teardown; their
-    // bitmaps live in #imageBitmaps under "emf-pic:" keys and were closed by
-    // the loop above. In-flight rasterizeEmf resolutions drop via the
-    // generation guard in #rasterizeEmf.
-    this.#emfRaster.clear();
-    this.#imageBytes.clear(); // drop retained originals on doc switch/destroy
+    this.#releasePictures();
     // Unregister every retained FontFace so a released doc leaves no orphan
     // faces in the page-global document.fonts (guarded: tests/workers may have
     // no document by teardown time). Per-instance (#registeredFaces), never the

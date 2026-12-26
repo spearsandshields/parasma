@@ -169,8 +169,15 @@ pub(crate) struct ImageCrop {
     pub(crate) fill: RelativeRect,
 }
 
-/// How a picture is drawn other than as its whole bitmap, opaque, upright,
-/// rectangular, unshadowed and stretched over its frame: its crop and
+/// The colours that a document gives a picture in place of its own, by the effects of its
+/// `a:blip` (§20.1.8.13): the text that [`Painter::draw_image_recolored`] takes, a JSON
+/// object whose members are those of `Recolor` in packages/parasma-core/src/recolor.ts,
+/// where they are told and applied to the pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Recolor(pub(crate) Rc<str>);
+
+/// How a picture is drawn other than as its whole bitmap, in its own colours, opaque,
+/// upright, rectangular, unshadowed and stretched over its frame: its crop, colours and
 /// opacity, read from its fill (`a:blipFill`, §20.1.8.14), its outline, the
 /// shape it is cropped to and the shadow it casts, read from its shape
 /// properties, and how it turns, read from their transform. One value for
@@ -182,6 +189,8 @@ pub(crate) struct PictureStyle {
     pub(crate) outline: Option<Edge>,
     /// The crop, `None` when it is all zero.
     pub(crate) crop: Option<ImageCrop>,
+    /// Its colours, `None` for those of the bitmap.
+    pub(crate) recolor: Option<Recolor>,
     /// The opacity the bitmap draws at, from 0 (invisible) to 1 (opaque).
     /// The outline draws at its own colour's opacity instead.
     pub(crate) alpha: f64,
@@ -202,35 +211,38 @@ impl Transform {
     }
 }
 
+impl Default for PictureStyle {
+    /// A picture that sets nothing.
+    fn default() -> Self {
+        PictureStyle { outline: None, crop: None, recolor: None, alpha: 1.0, transform: Transform::default(), shape: None, shadow: None }
+    }
+}
+
 impl PictureStyle {
-    /// The style of a picture cropped by `crop` and to `shape`, casting
-    /// `shadow`, whose bitmap draws at opacity `alpha` (a DrawingML blip's is
-    /// [`blip_alpha`]'s), whose line (`a:ln`, §20.1.2.2.24) draws in
-    /// `line_color` (`None` for no line, a `noFill` line, or a fill not drawn
-    /// here) and is `line_width_emu` (`@w`) wide, and that turns by
-    /// `transform`. `None` when it draws none of them, as most pictures do.
-    ///
-    /// Deviations, declared: a line without `@w` is drawn 9525 EMU (1px)
-    /// wide, where the spec reads an absent width as 0; not measured in
-    /// Office. A line of zero width draws nothing. The dash, compound line,
-    /// pen alignment, caps and joins are not read: the outline is a solid
-    /// single stroke.
-    pub(crate) fn of(
-        crop: ImageCrop,
-        alpha: f64,
-        line_color: Option<String>,
-        line_width_emu: Option<i64>,
-        transform: Transform,
-        shape: Option<PictureShape>,
-        shadow: Option<OuterShadow>,
-    ) -> Option<Box<Self>> {
-        let width_px = emu_to_px(line_width_emu.unwrap_or(9_525));
-        let outline = line_color
-            .filter(|_| width_px > 0.0)
-            .map(|color| Edge { color, width_px, dash: None, style: LineStyle::Single });
-        let crop = (crop != ImageCrop::default()).then_some(crop);
-        (outline.is_some() || crop.is_some() || alpha < 1.0 || transform != Transform::default() || shape.is_some() || shadow.is_some())
-            .then(|| Box::new(PictureStyle { outline, crop, alpha, transform, shape, shadow }))
+    /// This style as a picture carries it: `None` when it sets nothing, as most do.
+    pub(crate) fn kept(self) -> Option<Box<Self>> {
+        (self != Self::default()).then(|| Box::new(self))
+    }
+}
+
+/// The outline of a picture whose line (`a:ln`, §20.1.2.2.24) draws in `color`
+/// (`None` for no line, a `noFill` line, or a fill not drawn here) and is
+/// `width_emu` (`@w`) wide.
+///
+/// Deviations, declared: a line without `@w` is drawn 9525 EMU (1px)
+/// wide, where the spec reads an absent width as 0; not measured in
+/// Office. A line of zero width draws nothing. The dash, compound line,
+/// pen alignment, caps and joins are not read: the outline is a solid
+/// single stroke.
+pub(crate) fn picture_outline(color: Option<String>, width_emu: Option<i64>) -> Option<Edge> {
+    let width_px = emu_to_px(width_emu.unwrap_or(9_525));
+    color.filter(|_| width_px > 0.0).map(|color| Edge { color, width_px, dash: None, style: LineStyle::Single })
+}
+
+impl ImageCrop {
+    /// This crop as a style holds it: `None` when it is all zero.
+    pub(crate) fn kept(self) -> Option<Self> {
+        (self != Self::default()).then_some(self)
     }
 }
 
@@ -242,7 +254,7 @@ impl PictureStyle {
 ///
 /// Deviations, declared: the opacity applies to the whole bitmap at once, so
 /// an `amt` above 100 % cannot raise a translucent pixel of the bitmap itself
-/// and draws it as it is. The blip's other effects are not read.
+/// and draws it as it is.
 pub(crate) fn blip_alpha<'a>(alpha_mod_fix: impl IntoIterator<Item = Option<&'a str>>) -> f64 {
     alpha_mod_fix
         .into_iter()
@@ -251,11 +263,12 @@ pub(crate) fn blip_alpha<'a>(alpha_mod_fix: impl IntoIterator<Item = Option<&'a 
 }
 
 /// Draw picture `key` into `frame`: whole, or the part `crop` keeps where
-/// [`crop_draw`] places it, and nothing when it keeps none.
+/// [`crop_draw`] places it, and nothing when it keeps none; in its own colours or those of
+/// `recolor`.
 ///
 /// Of a metafile it is the bitmap that the page makes of it (`emf::bitmap_of`), at the size
 /// that the whole picture has where only a part of it shows, so that the part is as sharp.
-pub(crate) fn draw_cropped(p: &dyn Painter, key: &str, frame: Xywh, crop: Option<&ImageCrop>) -> Result<(), JsValue> {
+pub(crate) fn draw_cropped(p: &dyn Painter, key: &str, frame: Xywh, crop: Option<&ImageCrop>, recolor: Option<&Recolor>) -> Result<(), JsValue> {
     let part = match crop.map(|crop| crop_draw(frame, crop)) {
         Some(None) => return Ok(()),
         part => part.flatten(),
@@ -265,6 +278,10 @@ pub(crate) fn draw_cropped(p: &dyn Painter, key: &str, frame: Xywh, crop: Option
     #[cfg(feature = "emf")]
     let key = bitmap.as_deref().unwrap_or(key);
     match part {
+        part if recolor.is_some() => {
+            let (src, dest) = part.unwrap_or(((0.0, 0.0, 1.0, 1.0), frame));
+            p.draw_image_recolored(key, recolor.map_or("", |Recolor(text)| text), src, dest)
+        }
         None => p.draw_image(key, frame.0, frame.1, frame.2, frame.3),
         Some(((sx, sy, sw, sh), (dx, dy, dw, dh))) => p.draw_image_crop(key, sx, sy, sw, sh, dx, dy, dw, dh),
     }
@@ -326,7 +343,9 @@ pub(crate) fn draw_picture(p: &dyn Painter, key: &str, frame: Xywh, style: Optio
             p.set_global_alpha(alpha);
         }
         // The bitmap casts the shadow when nothing clips it away.
-        let drawn = effect::cast(p, shadow.filter(|_| silhouette.is_none()), || draw_cropped(p, key, frame, style.and_then(|s| s.crop.as_ref())));
+        let drawn = effect::cast(p, shadow.filter(|_| silhouette.is_none()), || {
+            draw_cropped(p, key, frame, style.and_then(|s| s.crop.as_ref()), style.and_then(|s| s.recolor.as_ref()))
+        });
         if alpha < 1.0 {
             p.restore();
         }
@@ -402,7 +421,7 @@ fn crop_span(
 
 #[cfg(test)]
 mod tests {
-    use super::{blip_alpha, crop_draw, ImageCrop, OuterShadow, PictureShape, PictureStyle, RelativeRect, Transform, Xywh};
+    use super::{blip_alpha, crop_draw, picture_outline, Edge, ImageCrop, OuterShadow, PictureShape, PictureStyle, RelativeRect, Transform, Xywh};
     use crate::engine::displaylist::{DrawCmd, RecordingPainter};
     use crate::engine::transform::tests::{assert_points, quarter_turned};
 
@@ -411,7 +430,16 @@ mod tests {
     /// The opacity of an otherwise plain picture whose blip carries an
     /// `a:alphaModFix` with each of `amts`, 1 for one with no style.
     fn opacity(amts: &[Option<&str>]) -> f64 {
-        PictureStyle::of(ImageCrop::default(), blip_alpha(amts.iter().copied()), None, None, Transform::default(), None, None).map_or(1.0, |s| s.alpha)
+        faded(amts).map_or(1.0, |s| s.alpha)
+    }
+
+    fn faded(amts: &[Option<&str>]) -> Option<Box<PictureStyle>> {
+        PictureStyle { alpha: blip_alpha(amts.iter().copied()), ..Default::default() }.kept()
+    }
+
+    /// The outline of a red line without a width of its own.
+    fn red() -> Option<Edge> {
+        picture_outline(Some("#ff0000".into()), None)
     }
 
     /// §20.1.8.6: each effect multiplies the opacity by its `amt`, 100 % when
@@ -426,7 +454,7 @@ mod tests {
         assert_eq!(opacity(&[Some("200000"), Some("50000")]), 0.5);
         let opaque: [&[Option<&str>]; 5] = [&[], &[None], &[Some("100000")], &[Some("200000")], &[Some("x")]];
         for opaque in opaque {
-            assert!(PictureStyle::of(ImageCrop::default(), blip_alpha(opaque.iter().copied()), None, None, Transform::default(), None, None).is_none(), "{opaque:?} is no style");
+            assert!(faded(opaque).is_none(), "{opaque:?} is no style");
         }
     }
 
@@ -437,7 +465,7 @@ mod tests {
     /// at `(30, 40)`, put back on the page.
     fn drawn_corners(frame: Xywh, turn: Transform) -> [Vec<[(f64, f64); 4]>; 2] {
         use crate::engine::displaylist::corners_of_each_rect;
-        let style = PictureStyle::of(ImageCrop::default(), 1.0, Some("#ff0000".into()), None, turn, None, None);
+        let style = PictureStyle { outline: red(), transform: turn, ..Default::default() }.kept();
         let page = RecordingPainter::new();
         super::draw_picture(&page, "pic", frame, style.as_deref()).unwrap();
         let window = RecordingPainter::new();
@@ -476,7 +504,7 @@ mod tests {
     #[test]
     fn an_unturned_picture_records_no_transform() {
         let rec = RecordingPainter::new();
-        let style = PictureStyle::of(ImageCrop::default(), 1.0, Some("#ff0000".into()), None, Transform::default(), None, None);
+        let style = PictureStyle { outline: red(), ..Default::default() }.kept();
         super::draw_picture(&rec, "pic", FRAME, style.as_deref()).unwrap();
         let (x, y, w, h) = FRAME;
         assert_eq!(
@@ -497,7 +525,7 @@ mod tests {
     fn shaped(preset: &str, guides: &[(&str, &str)], turn: Transform) -> Option<Box<PictureStyle>> {
         let shape = PictureShape::of(Some(preset), guides.iter().copied());
         assert!(shape.is_some(), "{preset} is a shape to crop to");
-        PictureStyle::of(ImageCrop::default(), 1.0, Some("#ff0000".into()), None, turn, shape, None)
+        PictureStyle { outline: red(), transform: turn, shape, ..Default::default() }.kept()
     }
 
     /// The whole ellipse inscribed in `frame`, as the path commands a painter
@@ -559,18 +587,10 @@ mod tests {
             assert_eq!(PictureShape::of(Some(preset), [("adj", "val 50000")]), None, "{preset:?}");
         }
         assert_eq!(PictureShape::of(None, []), None, "no prstGeom at all");
-        let plain = PictureStyle::of(ImageCrop::default(), 1.0, None, None, Transform::default(), PictureShape::of(Some("rect"), []), None);
+        let plain = PictureStyle { shape: PictureShape::of(Some("rect"), []), ..Default::default() }.kept();
         assert!(plain.is_none(), "a rect picture that sets nothing else is no style");
         let rec = RecordingPainter::new();
-        let style = PictureStyle::of(
-            ImageCrop::default(),
-            1.0,
-            Some("#ff0000".into()),
-            None,
-            Transform::default(),
-            PictureShape::of(Some("rect"), []),
-            None,
-        );
+        let style = PictureStyle { outline: red(), shape: PictureShape::of(Some("rect"), []), ..Default::default() }.kept();
         super::draw_picture(&rec, "pic", FRAME, style.as_deref()).unwrap();
         let (x, y, w, h) = FRAME;
         assert_eq!(
@@ -668,7 +688,7 @@ mod tests {
     /// whole frame) that casts [`a_shadow`].
     fn shadowed(preset: Option<&str>) -> Option<Box<PictureStyle>> {
         let shape = preset.and_then(|p| PictureShape::of(Some(p), []));
-        PictureStyle::of(ImageCrop::default(), 1.0, None, None, Transform::default(), shape, Some(a_shadow()))
+        PictureStyle { shape, shadow: Some(a_shadow()), ..Default::default() }.kept()
     }
 
     /// The shadow [`a_shadow`] casts, as [`shadowed_draws`] reports it.
@@ -684,7 +704,7 @@ mod tests {
     fn a_shadowed_picture_casts_it_from_its_bitmap() {
         use crate::engine::displaylist::shadowed_draws;
         let rec = RecordingPainter::new();
-        let style = PictureStyle::of(ImageCrop::default(), 1.0, Some("#ff0000".into()), None, Transform::default(), None, Some(a_shadow()));
+        let style = PictureStyle { outline: red(), shadow: Some(a_shadow()), ..Default::default() }.kept();
         super::draw_picture(&rec, "pic", FRAME, style.as_deref()).unwrap();
         let (x, y, w, h) = FRAME;
         let cmds = rec.take();

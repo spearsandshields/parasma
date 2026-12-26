@@ -17,7 +17,7 @@
 use std::rc::Rc;
 
 use crate::engine::fonts::ThemeFonts;
-use crate::engine::images::{ImageCrop, PictureStyle};
+use crate::engine::images::PictureStyle;
 use crate::engine::shape::{color_css, GroupFill, ShapeFill, ShapePaint, ShapeProps};
 use crate::engine::geom::Insets;
 use crate::engine::transform::{EmuBox, GroupTransform, Transform, Xywh};
@@ -594,7 +594,7 @@ impl TextBoxFrame {
     /// Serialize every field into the oracle ITEM stream. The exhaustive
     /// destructure fails to compile when a field is added and not emitted.
     pub(crate) fn dump_into(&self, out: &mut String) {
-        use crate::engine::shape::{LineEnds, PictureFill};
+        use crate::engine::shape::{BlipLook, LineEnds, PictureFill};
         use std::fmt::Write;
         let TextBoxFrame { paint, insets, anchor, text_color, transform, text_transform } = self;
         let ShapePaint { geometry, text: _, fill, outline, ends, shadow } = paint;
@@ -604,7 +604,10 @@ impl TextBoxFrame {
             Some(ShapeFill::Solid(c)) => c.clone(),
             Some(ShapeFill::Gradient { stops, spread }) => format!("grad{spread:?}{stops:?}"),
             Some(ShapeFill::Pattern { prst, fg, bg }) => format!("patt{prst}:{fg}/{bg}"),
-            Some(ShapeFill::Picture(PictureFill { key, crop, alpha })) => format!("pic{key}{crop:?}a{alpha}"),
+            Some(ShapeFill::Picture(PictureFill { key, crop, look: BlipLook { recolor, alpha } })) => {
+                let recolor = recolor.as_ref().map_or("", |of| &of.0);
+                format!("pic{key}{crop:?}a{alpha}{recolor}")
+            }
         };
         let (border, border_width_px) = outline.as_ref().map_or(("-", 0.0), |o| (o.color.as_str(), o.width_px));
         let _ = write!(out, "fill{fill_token} border{border}/{border_width_px:.2} ins{left:.2},{top:.2},{right:.2},{bottom:.2} anc{anchor:?}");
@@ -804,7 +807,7 @@ fn collect_members(
                 // as it does text, and as on a slide.
                 let (at, turn) = place.place(b, own);
                 let turn = turn.text(None, false);
-                out.push(picture(at, key, PictureStyle::of(ImageCrop::default(), 1.0, None, None, turn, None, None)));
+                out.push(picture(at, key, PictureStyle { transform: turn, ..Default::default() }.kept()));
             }
             _ => {}
         }

@@ -56,6 +56,10 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents, spreadsheets and presentations: a picture has the colours that its file gives
+  it: greyscale, black and white, two tones, more or less brightness and contrast, or one
+  colour of it transparent. It had its own colours. In the app that wrote the file the
+  tones can differ a little.
 - The page in view stays in view when a window or a panel changes the room for the pages and
   they are fitted to it again. It could be the one before.
 - Documents and presentations: every preset shape has its own outline, that of the
@@ -440,10 +444,10 @@ are held stable regardless.
   placeholder stood in its place. A picture that cannot be drawn fills nothing now, and
   what is under the shape can be read.
 - Presentations: a shape, a line or a background that takes its look from a style of the
-  theme has that look: the gradient or the picture, the width and the dashes of the line,
-  and the shadow. A shape had one plain colour and no shadow, a line had the width that
-  Office gives it, and such a background was white. A theme picture that is made from two
-  tones of a colour shows as that colour.
+  theme has that look: the gradient or the picture, in tones of a colour where the theme
+  asks for them, the width and the dashes of the line, and the shadow. A shape had one
+  plain colour and no shadow, a line had the width that Office gives it, and such a
+  background was white.
 - Presentations: the fonts of the text in tables are loaded, so it no longer stands in
   another font than the same text in a shape.
 - Presentations: a table looks as its style says, also where the file only names one that

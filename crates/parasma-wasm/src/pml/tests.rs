@@ -1032,6 +1032,20 @@ fn an_opaque_picture_draws_as_before() {
     }
 }
 
+/// A picture draws in the colours that its blip gives it (§20.1.8.13), cropped or whole.
+#[test]
+fn a_picture_draws_in_the_colours_of_its_blip() {
+    use crate::engine::displaylist::recolor_of_each_image;
+    let drawn = |effects: &str, crop: &str| {
+        let cmds = slide_cmds(translucent_picture_deck(effects, crop, ""));
+        recolor_of_each_image(&cmds).join("|")
+    };
+    let tones = r#"<a:duotone><a:prstClr val="black"/><a:srgbClr val="4472C4"/></a:duotone>"#;
+    assert_eq!(drawn(tones, ""), r#"{"duotone":[[0,0,0],[68,114,196]]}"#);
+    assert_eq!(drawn("<a:grayscl/>", r#"<a:srcRect l="25000"/>"#), r#"{"gray":true}"#, "a cropped one");
+    assert_eq!(drawn("", ""), "", "a plain one");
+}
+
 // ─── Turned pictures (`p:spPr/a:xfrm`: `rot`, `flipH`, `flipV`, §20.1.7.6) ───
 
 /// The picture deck of [`styled_picture_slide`] with `ln`, `attrs` on its

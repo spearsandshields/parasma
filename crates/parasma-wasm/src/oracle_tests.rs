@@ -24835,6 +24835,21 @@ fn transparency_moves_nothing_and_an_opaque_picture_draws_as_before() {
     }
 }
 
+/// A picture draws in the colours that its blip gives it (§20.1.8.13), cropped or whole,
+/// inline, floating, and floating in a table cell, and takes the room it took without them.
+#[test]
+fn a_picture_draws_in_the_colours_of_its_blip() {
+    use crate::engine::displaylist::recolor_of_each_image;
+    for (what, plain) in picture_bodies("") {
+        for crop in ["", SIDE_CROP] {
+            let plain = with_blip_fill(plain.clone(), crop);
+            let level = with_blip_effects(plain.clone(), r#"<a:biLevel thresh="25000"/>"#);
+            assert_eq!(recolor_of_each_image(&page_cmds(&level)), [r#"{"threshold":0.25}"#], "{what}, crop {crop:?}");
+            assert_eq!(recolor_of_each_image(&page_cmds(&plain)), [""], "{what}, crop {crop:?}");
+        }
+    }
+}
+
 // ── Turned pictures (`pic:spPr/a:xfrm`: `rot`, `flipH`, `flipV`, §20.1.7.6) ─
 
 /// A quarter turn clockwise, and an eighth.

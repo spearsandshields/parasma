@@ -12,7 +12,7 @@ use ooxml_xml::{RawXmlElement, RawXmlNode};
 use crate::engine::fonts::ThemeFonts;
 use crate::engine::images::{ImageCrop, PictureStyle, RelativeRect};
 use crate::engine::raw_xml::{child, elements, raw_attr, xml_local_name};
-use crate::engine::shape::{GroupFill, ShapeProps};
+use crate::engine::shape::{BlipLook, GroupFill, ShapeProps};
 use crate::engine::transform::{EmuBox, Transform};
 use crate::engine::typed_xml::parse_as;
 
@@ -140,9 +140,9 @@ pub(crate) fn scheme_hex(theme: &ThemeFonts, val: &STSchemeColorVal) -> Option<S
 }
 
 /// The style of a picture (`pic:pic`, §20.2.2.5, `xdr:pic`, §20.5.2.25) that
-/// turns by `turn`, or by its own `a:xfrm` alone when `None`: the crop and
-/// opacity of its fill (`blipFill`, §20.2.2.1, §20.5.2.2: the `a:alphaModFix`
-/// effects of its `a:blip`) and what its shape properties (`spPr`) give it, read by the
+/// turns by `turn`, or by its own `a:xfrm` alone when `None`: the crop of
+/// its fill (`blipFill`, §20.2.2.1, §20.5.2.2), what the effects of its `a:blip` make of the
+/// picture ([`BlipLook`]) and what its shape properties (`spPr`) give it, read by the
 /// shared [`crate::engine::shape::picture_style`]. `None` when it sets
 /// nothing drawn here.
 ///
@@ -155,9 +155,10 @@ pub(crate) fn pic_style(pic: &RawXmlElement, turn: Option<Transform>, theme: &Th
     let turn = turn.unwrap_or_else(|| Transform::of_xfrm(sp_pr.as_ref().and_then(|sp| sp.transform.as_deref())));
     let blip_fill = child(pic, "blipFill");
     let crop = blip_fill.map_or_else(ImageCrop::default, blip_crop);
-    let effects = blip_fill.and_then(|f| child(f, "blip")).into_iter().flat_map(elements);
-    let alpha_mod_fix = effects.filter(|e| xml_local_name(&e.name) == "alphaModFix").map(|e| raw_attr(e, "amt"));
-    crate::engine::shape::picture_style(sp_pr.as_ref(), turn, crop, alpha_mod_fix, &|v| scheme_hex(theme, v))
+    let scheme = |v: &_| scheme_hex(theme, v);
+    let blip = blip_fill.and_then(|f| child(f, "blip")).filter(|blip| elements(blip).any(|e| xml_local_name(&e.name) != "extLst"));
+    let look = BlipLook::of(blip.and_then(parse_as).as_ref(), &scheme);
+    crate::engine::shape::picture_style(sp_pr.as_ref(), turn, crop, look, &scheme)
 }
 
 /// The crop of a picture's fill (`blipFill`): its `a:srcRect` and its

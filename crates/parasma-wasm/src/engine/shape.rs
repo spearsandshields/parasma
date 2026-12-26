@@ -16,7 +16,7 @@ use std::rc::Rc;
 use wasm_bindgen::JsValue;
 
 use ooxml_dml::types::{
-    BlipFillProperties, CTLineEndProperties, CTRelativeRect, CTShapeProperties, CTStyleMatrix,
+    Blip, BlipFillProperties, CTLineEndProperties, CTRelativeRect, CTShapeProperties, CTStyleMatrix,
     CTStyleMatrixReference, EGColorChoice, EGEffectProperties, EGFillProperties,
     EGLineFillProperties, LineProperties, STCompoundLine, STSchemeColorVal, ShapeStyle,
 };
@@ -26,7 +26,7 @@ use crate::engine::effect::{self, OuterShadow};
 use crate::engine::geom::{
     open_path_ends, preset_outline, trace_filled, trace_path, trace_stroked, Insets, Outline, PathCmd, PathEnd, PictureShape, ShapePath,
 };
-use crate::engine::images::{blip_alpha, draw_cropped, ImageCrop, PictureStyle, RelativeRect};
+use crate::engine::images::{blip_alpha, draw_cropped, picture_outline, ImageCrop, PictureStyle, Recolor, RelativeRect};
 use crate::engine::paint::Painter;
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::units::{emu_to_px, pt_to_px};
@@ -153,8 +153,8 @@ pub(crate) struct PictureFill {
     /// The part of the picture drawn, and where in the shape's box
     /// ([`blip_fill_crop`]); `None` for the whole picture over the whole box.
     pub crop: Option<ImageCrop>,
-    /// The opacity it draws at ([`blip_alpha`]).
-    pub alpha: f64,
+    /// Its colours and the opacity it draws at.
+    pub look: BlipLook,
 }
 
 /// The decorations at a line's two ends, each a filled path in SHAPE-LOCAL
@@ -371,11 +371,11 @@ impl ShapePaint {
         p.save();
         silhouette();
         p.clip();
-        if pic.alpha < 1.0 {
-            p.set_global_alpha(pic.alpha);
+        if pic.look.alpha < 1.0 {
+            p.set_global_alpha(pic.look.alpha);
         }
         p.leave_missing_images(true);
-        let _ = draw_cropped(p, &pic.key, frame, pic.crop.as_ref());
+        let _ = draw_cropped(p, &pic.key, frame, pic.crop.as_ref(), pic.look.recolor.as_ref());
         p.leave_missing_images(false);
         p.restore();
         true
@@ -506,22 +506,74 @@ pub(crate) fn explicit_fill(fill: &EGFillProperties, scheme: SchemeColor) -> Opt
         F::SolidFill(sf) => color_css(sf.color_choice.as_deref(), scheme).map(ShapeFill::Solid),
         F::GradFill(gf) => gradient_shape_fill(gf, MAX_STOPS, scheme),
         F::PattFill(pf) => pattern_shape_fill(pf, scheme),
-        F::BlipFill(bf) => picture_fill(bf).map(ShapeFill::Picture),
+        F::BlipFill(bf) => picture_fill(bf, scheme).map(ShapeFill::Picture),
         F::NoFill(_) | F::GrpFill(_) => None,
     }
 }
 
 /// A picture that fills (`a:blipFill`, §20.1.8.14): its blip's picture,
-/// crop and opacity. `None` for a fill with no embedded picture (a linked
+/// crop, colours and opacity. `None` for a fill with no embedded picture (a linked
 /// one, `r:link`, is not read).
-fn picture_fill(bf: &BlipFillProperties) -> Option<PictureFill> {
+fn picture_fill(bf: &BlipFillProperties, scheme: SchemeColor) -> Option<PictureFill> {
     let blip = bf.blip.as_deref()?;
-    let crop = blip_fill_crop(bf);
-    Some(PictureFill {
-        key: blip.embed.clone()?,
-        crop: (crop != ImageCrop::default()).then_some(crop),
-        alpha: blip_alpha(blip_alpha_mod_fix(bf)),
-    })
+    Some(PictureFill { key: blip.embed.clone()?, crop: blip_fill_crop(bf).kept(), look: BlipLook::of(Some(blip), scheme) })
+}
+
+/// What the effects of a blip (`a:blip`, §20.1.8.13) make of its picture.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BlipLook {
+    /// `None` for the colours of the picture itself.
+    pub recolor: Option<Recolor>,
+    /// The opacity it draws at ([`blip_alpha`]).
+    pub alpha: f64,
+}
+
+impl BlipLook {
+    /// The look of a picture with the effects of `blip`, their colours through `scheme`.
+    ///
+    /// Of those that change its colours, these are read: one colour in place of another
+    /// (`a:clrChange`, §20.1.8.16), greys (`a:grayscl`, §20.1.8.34), black and white
+    /// (`a:biLevel`, §20.1.8.11), two tones (`a:duotone`, §20.1.8.23), and brightness and
+    /// contrast (`a:lum`, §20.1.8.42). An effect that cannot be read, as one whose
+    /// colour the theme lacks, changes nothing.
+    ///
+    /// Deviations, declared: they apply in this order, not in that of the markup, and of
+    /// several of a kind the first does. The opacities of the two tones are dropped. The
+    /// other effects of a blip (`a:clrRepl`, `a:hsl`, `a:tint`, `a:blur`,
+    /// `a:fillOverlay`, and those of the opacity but `a:alphaModFix`) are not read.
+    pub(crate) fn of(blip: Option<&Blip>, scheme: SchemeColor) -> Self {
+        use crate::engine::color::{hex_to_rgb, parse_dml_pct, resolve_color_choice};
+        let Some(blip) = blip else { return BlipLook { recolor: None, alpha: 1.0 } };
+        let rgb = |color: Option<&EGColorChoice>| -> Option<(String, f64)> {
+            let (hex, alpha) = resolve_color_choice(color?, scheme)?;
+            let (r, g, b) = hex_to_rgb(&hex)?;
+            Some((format!("{r:.0},{g:.0},{b:.0}"), alpha))
+        };
+        let pct = |of: &str| parse_dml_pct(of).unwrap_or(0.0).clamp(-1.0, 1.0);
+        let change = blip.clr_change.first().and_then(|change| {
+            let (from, _) = rgb(change.clr_from.color_choice.as_deref())?;
+            let (to, alpha) = rgb(change.clr_to.color_choice.as_deref())?;
+            Some(format!(r#""from":[{from}],"to":[{to},{:.0}]"#, alpha * 255.0))
+        });
+        let duotone = blip.duotone.first().and_then(|tones| {
+            let (dark, light) = (rgb(tones.color_choice.first())?.0, rgb(tones.color_choice.get(1))?.0);
+            Some(format!(r#""duotone":[[{dark}],[{light}]]"#))
+        });
+        let parts = [
+            change,
+            blip.grayscl.first().map(|_| r#""gray":true"#.to_owned()),
+            blip.bi_level.first().and_then(|level| parse_dml_pct(&level.thresh)).map(|level| format!(r#""threshold":{level}"#)),
+            duotone,
+            blip.lum.first().map(|lum| (pct(lum.bright.as_deref().unwrap_or("0")), pct(lum.contrast.as_deref().unwrap_or("0"))))
+                .filter(|lum| *lum != (0.0, 0.0))
+                .map(|(bright, contrast)| format!(r#""bright":{bright},"contrast":{contrast}"#)),
+        ];
+        let parts: Vec<String> = parts.into_iter().flatten().collect();
+        BlipLook {
+            recolor: (!parts.is_empty()).then(|| Recolor(format!("{{{}}}", parts.join(",")).into())),
+            alpha: blip_alpha(blip.alpha_mod_fix.iter().map(|fix| fix.amt.as_deref())),
+        }
+    }
 }
 
 /// What part of a picture fill's bitmap is drawn (`a:srcRect`, §20.1.8.55)
@@ -552,12 +604,6 @@ fn relative_rect(rect: Option<&CTRelativeRect>) -> RelativeRect {
     })
 }
 
-/// The `amt` of each `a:alphaModFix` effect (§20.1.8.6) of a picture fill's
-/// blip, for [`blip_alpha`].
-pub(crate) fn blip_alpha_mod_fix(bf: &BlipFillProperties) -> impl Iterator<Item = Option<&str>> {
-    bf.blip.iter().flat_map(|b| &b.alpha_mod_fix).map(|e| e.amt.as_deref())
-}
-
 /// The theme fill a style's `a:fillRef` names (§20.1.4.2.10), in the
 /// reference's colour: idx 0 and 1000 are no fill, 1 to 999 count the fill
 /// styles of `format` and 1001 and above its background fill styles.
@@ -565,9 +611,7 @@ pub(crate) fn blip_alpha_mod_fix(bf: &BlipFillProperties) -> impl Iterator<Item 
 /// Deviations, declared: with no format scheme every idx but 0 is a solid of
 /// the reference's colour, and so is, guessed, an idx past the end of its list, which
 /// the spec gives no meaning. So is a theme fill that is a picture if the host does not
-/// draw those ([`format_scheme`](crate::engine::fonts::format_scheme)), and one in two
-/// tones (`a:duotone`, §20.1.8.23) made from that colour, which are not applied: a text
-/// is made to be read on the colour, and the bare picture can be as light as the text.
+/// draw those ([`format_scheme`](crate::engine::fonts::format_scheme)).
 pub(crate) fn style_fill(r: &CTStyleMatrixReference, format: Option<&CTStyleMatrix>, scheme: SchemeColor) -> Option<ShapeFill> {
     let entry = match (r.idx as usize, format) {
         (0, _) | (1000, Some(_)) => return None,
@@ -579,8 +623,7 @@ pub(crate) fn style_fill(r: &CTStyleMatrixReference, format: Option<&CTStyleMatr
     match entry {
         None => color(),
         Some(EGFillProperties::BlipFill(picture)) => {
-            let is_dyed = picture.blip.as_deref().is_some_and(|blip| !blip.duotone.is_empty());
-            picture_fill(picture).filter(|_| !is_dyed).map(ShapeFill::Picture).or_else(color)
+            picture_fill(picture, &with_placeholder(r, scheme)).map(ShapeFill::Picture).or_else(color)
         }
         Some(fill) => explicit_fill(fill, &with_placeholder(r, scheme)),
     }
@@ -1111,21 +1154,21 @@ pub(crate) fn stroke_dashed<T>(
 }
 
 /// The style of a picture (`pic:pic`, §20.2.2.5; a slide's `p:pic`,
-/// §19.3.1.37) from the crop and opacity of its fill, which the host reads
+/// §19.3.1.37) from the crop of its fill and the `look` of its blip, which the host reads
 /// from its `blipFill`, its shape properties (`spPr`, §20.2.2.6): its
 /// outline (`a:ln`, coloured by [`line_fill_css`]), the preset it is cropped
-/// to (`a:prstGeom`) and the shadow it casts, read by [`PictureStyle::of`],
-/// and how it turns, `transform`: by its own `a:xfrm`, and by the groups
-/// that hold it where the host places it so. `sp_pr` is `None` for
-/// properties the host could not read, which give it none of these.
+/// to (`a:prstGeom`) and the shadow it casts, and how it turns, `transform`:
+/// by its own `a:xfrm`, and by the groups that hold it where the host places
+/// it so. `sp_pr` is `None` for properties the host could not read, which
+/// give it none of these.
 ///
 /// Deviation, declared: a picture's `a:custGeom` is not read, so a
 /// hand-drawn silhouette draws as the whole rectangle.
-pub(crate) fn picture_style<'a>(
+pub(crate) fn picture_style(
     sp_pr: Option<&CTShapeProperties>,
     transform: Transform,
     crop: ImageCrop,
-    alpha_mod_fix: impl IntoIterator<Item = Option<&'a str>>,
+    look: BlipLook,
     scheme: SchemeColor,
 ) -> Option<Box<PictureStyle>> {
     use ooxml_dml::types::EGGeometry;
@@ -1144,15 +1187,16 @@ pub(crate) fn picture_style<'a>(
     );
     let shadow = sp_pr.and_then(|sp| outer_shadow(sp.effect_properties.as_deref()?, scheme, transform));
     let color = ln.and_then(|l| line_fill_css(l.line_fill_properties.as_deref(), scheme));
-    PictureStyle::of(
-        crop,
-        blip_alpha(alpha_mod_fix),
-        color,
-        ln.and_then(|l| l.width).map(i64::from),
+    PictureStyle {
+        outline: picture_outline(color, ln.and_then(|l| l.width).map(i64::from)),
+        crop: crop.kept(),
+        recolor: look.recolor,
+        alpha: look.alpha,
         transform,
         shape,
         shadow,
-    )
+    }
+    .kept()
 }
 
 /// Resolve the linear-gradient axis through the centre of the `(x, y, w, h)` box
@@ -1358,6 +1402,30 @@ mod line_tests {
         assert!(freeform.ends.tail.is_some() && freeform.ends.head.is_none(), "an open freeform: {:?}", freeform.ends);
     }
 
+    /// What the effects of a blip make of its colours, whatever their order. One that cannot
+    /// be read changes nothing, nor does one of nothing.
+    #[test]
+    fn the_effects_of_a_blip_change_its_colours() {
+        let look = |effects: &str| {
+            let fill = format!(r#"<a:blipFill><a:blip r:embed="rId7">{effects}</a:blip></a:blipFill>"#);
+            let Some(ShapeFill::Picture(pic)) = paint(&fill, None).fill else { panic!("a picture fill") };
+            (pic.look.recolor.map_or(String::new(), |recolor| recolor.0.to_string()), pic.look.alpha)
+        };
+        let red = r#"<a:srgbClr val="FF0000"/>"#;
+        let clear = r#"<a:srgbClr val="FFFFFF"><a:alpha val="0"/></a:srgbClr>"#;
+        let swap = format!("<a:clrChange><a:clrFrom>{red}</a:clrFrom><a:clrTo>{clear}</a:clrTo></a:clrChange>");
+        assert_eq!(look(&swap).0, r#"{"from":[255,0,0],"to":[255,255,255,0]}"#);
+        assert_eq!(look(&format!("<a:duotone>{red}{clear}</a:duotone>")).0, r#"{"duotone":[[255,0,0],[255,255,255]]}"#);
+        assert_eq!(look(r#"<a:biLevel thresh="50%"/>"#).0, r#"{"threshold":0.5}"#);
+        assert_eq!(look(r#"<a:lum bright="-20000"/>"#).0, r#"{"bright":-0.2,"contrast":0}"#);
+        let all = format!(r#"<a:lum contrast="40000"/><a:grayscl/><a:alphaModFix amt="50000"/>{swap}"#);
+        assert_eq!(look(&all), (r#"{"from":[255,0,0],"to":[255,255,255,0],"gray":true,"bright":0,"contrast":0.4}"#.into(), 0.5));
+        let unknown = r#"<a:duotone><a:srgbClr val="000000"/><a:schemeClr val="accent1"/></a:duotone>"#;
+        for nothing in ["", unknown, "<a:lum/>", r#"<a:lum bright="NaN"/>"#, r#"<a:biLevel thresh="half"/>"#] {
+            assert_eq!(look(nothing), (String::new(), 1.0), "{nothing}");
+        }
+    }
+
     /// A picture fill keeps its blip, its crop and its opacity.
     #[test]
     fn a_picture_fill_keeps_its_picture_crop_and_opacity() {
@@ -1366,8 +1434,8 @@ mod line_tests {
         assert_eq!(pic.key, "rId7");
         let crop = pic.crop.expect("cropped");
         assert_eq!((crop.src.l, crop.fill.t), (0.1, -0.2));
-        assert!((pic.alpha - 0.7).abs() < 1e-9);
+        assert!((pic.look.alpha - 0.7).abs() < 1e-9);
         let whole = paint(r#"<a:blipFill><a:blip r:embed="rId7"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>"#, None);
-        assert!(matches!(whole.fill, Some(ShapeFill::Picture(PictureFill { crop: None, alpha: 1.0, .. }))), "uncropped and opaque: {:?}", whole.fill);
+        assert!(matches!(whole.fill, Some(ShapeFill::Picture(PictureFill { crop: None, look: BlipLook { recolor: None, alpha: 1.0 }, .. }))), "uncropped and opaque: {:?}", whole.fill);
     }
 }

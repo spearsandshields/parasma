@@ -238,7 +238,12 @@ fn a_background_by_reference_is_a_fill_of_the_theme() {
     assert_eq!(background(2), gradient(Spread::Line(90.0)));
     assert_eq!(background(1002), gradient(Spread::Point(1.0, 1.0)));
     assert!([3, 1003].map(background).into_iter().all(is_picture));
-    assert_eq!(background(1004), solid("#112233"), "a picture in tones of the colour");
+    let toned = |fill: &Option<ShapeFill>| match fill {
+        Some(ShapeFill::Picture(picture)) => picture.look.recolor.as_ref().map(|recolor| recolor.0.to_string()),
+        _ => None,
+    };
+    assert_eq!(toned(&background(1004)).as_deref(), Some(r#"{"duotone":[[17,34,51],[255,255,255]]}"#), "a picture in tones of the colour");
+    assert!(is_picture(background(1004)));
     assert_eq!([4, 999, 1005].map(background), [(); 3].map(|()| solid("#112233")), "past the end of a list");
 }
 

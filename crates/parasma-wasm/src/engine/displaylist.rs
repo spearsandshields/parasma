@@ -27,6 +27,7 @@ use wasm_bindgen::JsValue;
 
 use super::paint::Painter;
 use super::pattern::TilePrim;
+use super::transform::Xywh;
 
 /// One recorded draw primitive. Variants mirror the `Painter` trait methods 1:1
 /// (a `Set*` for each style mutation, the path ops, the rects, the text runs, the
@@ -97,6 +98,8 @@ pub(crate) enum DrawCmd {
     DrawImageCrop { key: String, sx: f64, sy: f64, sw: f64, sh: f64, dx: f64, dy: f64, dw: f64, dh: f64 },
     PatternOnPixels { x0: f64, y0: f64, x1: f64, y1: f64, x: f64, y: f64, size: f64 },
     LeaveMissingImages(bool),
+    /// Part of an image, as `DrawImageCrop`, in other colours.
+    DrawImageRecolored { key: String, recolor: Box<str>, src: Xywh, dest: Xywh },
 }
 
 /// An ordered list of draw commands for one render (page / window / grid slice).
@@ -123,7 +126,8 @@ pub(crate) fn alpha_at_each_draw(cmds: &[DrawCmd]) -> Vec<(&DrawCmd, f64)> {
             | DrawCmd::FillText { .. }
             | DrawCmd::StrokeText { .. }
             | DrawCmd::DrawImage { .. }
-            | DrawCmd::DrawImageCrop { .. } => draws.push((c, alpha)),
+            | DrawCmd::DrawImageCrop { .. }
+            | DrawCmd::DrawImageRecolored { .. } => draws.push((c, alpha)),
             _ => {}
         }
     }
@@ -211,6 +215,7 @@ pub(crate) fn shadowed_draws(cmds: &[DrawCmd]) -> Vec<(Shadow, &DrawCmd)> {
             }
             DrawCmd::DrawImage { .. }
             | DrawCmd::DrawImageCrop { .. }
+            | DrawCmd::DrawImageRecolored { .. }
             | DrawCmd::Fill
             | DrawCmd::Stroke
             | DrawCmd::FillRect { .. }
@@ -230,6 +235,19 @@ pub(crate) fn shadowed_draws(cmds: &[DrawCmd]) -> Vec<(Shadow, &DrawCmd)> {
     out
 }
 
+/// The colours that each image of `cmds` draws in: the text of the `Recolor` of
+/// recolor.ts, empty for its own.
+#[cfg(test)]
+pub(crate) fn recolor_of_each_image(cmds: &[DrawCmd]) -> Vec<&str> {
+    cmds.iter()
+        .filter_map(|cmd| match cmd {
+            DrawCmd::DrawImage { .. } | DrawCmd::DrawImageCrop { .. } => Some(""),
+            DrawCmd::DrawImageRecolored { recolor, .. } => Some(&**recolor),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Each rectangle `cmds` draws (an image, a filled or a stroked rect), with
 /// where its four corners land on the page: its top-left, top-right,
 /// bottom-right and bottom-left taken through the canvas transform in force
@@ -241,6 +259,7 @@ pub(crate) fn corners_of_each_rect(cmds: &[DrawCmd]) -> Vec<(&DrawCmd, [(f64, f6
         .filter_map(|(cmd, m)| {
             let (x, y, w, h) = match *cmd {
                 DrawCmd::DrawImage { dx, dy, dw, dh, .. } | DrawCmd::DrawImageCrop { dx, dy, dw, dh, .. } => (dx, dy, dw, dh),
+                DrawCmd::DrawImageRecolored { dest, .. } => dest,
                 DrawCmd::FillRect { x, y, w, h } | DrawCmd::StrokeRect { x, y, w, h } => (x, y, w, h),
                 _ => return None,
             };
@@ -315,6 +334,7 @@ pub(crate) const OP_DASH_ON_PIXELS: f64 = 43.0;
 pub(crate) const OP_PATTERN_ON_PIXELS: f64 = 44.0;
 /// 1 = from here on, an image that is not there has no placeholder; 0 = it has one.
 pub(crate) const OP_LEAVE_MISSING_IMAGES: f64 = 45.0;
+pub(crate) const OP_DRAW_IMAGE_RECOLORED: f64 = 46.0;
 // pattern-tile sub-tags (module-private; discriminate the count-prefixed prims).
 const TILE_LINE: f64 = 0.0;
 const TILE_DOT: f64 = 1.0;
@@ -452,6 +472,9 @@ pub(crate) fn encode_display_list(list: &DisplayList) -> (Vec<f64>, Vec<String>)
             DrawCmd::LeaveMissingImages(on) => ops.extend_from_slice(&[OP_LEAVE_MISSING_IMAGES, f64::from(u8::from(*on))]),
             DrawCmd::DrawImageCrop { key, sx, sy, sw, sh, dx, dy, dw, dh } => {
                 ops.extend_from_slice(&[OP_DRAW_IMAGE_CROP, s!(key), *sx, *sy, *sw, *sh, *dx, *dy, *dw, *dh])
+            }
+            DrawCmd::DrawImageRecolored { key, recolor, src: (sx, sy, sw, sh), dest: (dx, dy, dw, dh) } => {
+                ops.extend_from_slice(&[OP_DRAW_IMAGE_RECOLORED, s!(key), s!(recolor), *sx, *sy, *sw, *sh, *dx, *dy, *dw, *dh])
             }
         }
     }
@@ -708,6 +731,10 @@ impl Painter for RecordingPainter {
     fn set_font_kerning(&self, on: bool) {
         self.push(DrawCmd::SetFontKerning(on));
     }
+    fn draw_image_recolored(&self, key: &str, recolor: &str, src: Xywh, dest: Xywh) -> Result<(), JsValue> {
+        self.push(DrawCmd::DrawImageRecolored { key: key.to_owned(), recolor: recolor.into(), src, dest });
+        Ok(())
+    }
     fn leave_missing_images(&self, on: bool) {
         self.push(DrawCmd::LeaveMissingImages(on));
     }
@@ -893,6 +920,9 @@ mod tests {
                 OP_CLEAR_LINE_DASH => DrawCmd::ClearLineDash,
                 OP_SET_FONT_KERNING => DrawCmd::SetFontKerning(a!() != 0.0),
                 OP_LEAVE_MISSING_IMAGES => DrawCmd::LeaveMissingImages(a!() != 0.0),
+                OP_DRAW_IMAGE_RECOLORED => DrawCmd::DrawImageRecolored {
+                    key: st(a!()), recolor: st(a!()).into(), src: (a!(), a!(), a!(), a!()), dest: (a!(), a!(), a!(), a!()),
+                },
                 OP_DRAW_IMAGE_CROP => DrawCmd::DrawImageCrop {
                     key: st(a!()), sx: a!(), sy: a!(), sw: a!(), sh: a!(), dx: a!(), dy: a!(), dw: a!(), dh: a!(),
                 },
@@ -1113,6 +1143,11 @@ mod tests {
                     key: "emf-pic:rId9".into(), sx: 0.0, sy: 0.375, sw: 0.75, sh: 0.5, dx: 12.0, dy: -8.5, dw: 64.5, dh: 24.25,
                 },
             ],
+            DrawCmd::DrawImageRecolored { .. } => [
+                DrawCmd::DrawImageRecolored {
+                    key: "emf-pic:rId9".into(), recolor: r#"{"gray":true}"#.into(), src: (0.5, 0.25, 0.375, 0.625), dest: (7.0, -9.5, 48.0, 20.25),
+                },
+            ],
             DrawCmd::FillOnPixels { .. } => [
                 DrawCmd::FillOnPixels { x0: -7.0, y0: 8.0, x1: 9.0, y1: 11.0, width: 0.0, ends: 0.0 },
                 DrawCmd::FillOnPixels { x0: 4.0, y0: -3.0, x1: 4.0, y1: 21.0, width: 2.0, ends: 1.0 },
@@ -1263,6 +1298,11 @@ mod tests {
                 "OP_DRAW_IMAGE_CROP",
                 OP_DRAW_IMAGE_CROP,
                 vec![S(key.clone()), N(*sx), N(*sy), N(*sw), N(*sh), N(*dx), N(*dy), N(*dw), N(*dh)],
+            ),
+            DrawCmd::DrawImageRecolored { key, recolor, src: (sx, sy, sw, sh), dest: (dx, dy, dw, dh) } => (
+                "OP_DRAW_IMAGE_RECOLORED",
+                OP_DRAW_IMAGE_RECOLORED,
+                vec![S(key.clone()), S(recolor.to_string()), N(*sx), N(*sy), N(*sw), N(*sh), N(*dx), N(*dy), N(*dw), N(*dh)],
             ),
         }
     }

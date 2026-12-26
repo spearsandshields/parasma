@@ -17,6 +17,8 @@
  * constant, or the test cannot see it.
  */
 
+import { recolored, type Allowance } from "./recolor.js";
+
 // ── Opcode contract — MUST match engine/displaylist.rs OP_* constants ────────-
 export const OP_SAVE = 0;
 export const OP_RESTORE = 1;
@@ -74,6 +76,8 @@ export const OP_DASH_ON_PIXELS = 43;
 export const OP_PATTERN_ON_PIXELS = 44;
 /** 1 = from here on, an image that is not there has no placeholder; 0 = it has one. */
 export const OP_LEAVE_MISSING_IMAGES = 45;
+/** As `OP_DRAW_IMAGE_CROP`, with the text of a `Recolor` (recolor.ts) after the key. */
+export const OP_DRAW_IMAGE_RECOLORED = 46;
 // pattern-tile sub-tags (mirror engine/displaylist.rs TILE_LINE / TILE_DOT).
 export const TILE_LINE = 0;
 export const TILE_DOT = 1;
@@ -289,7 +293,7 @@ function drawImagePlaceholder(
 /**
  * Replay an encoded display list onto a 2D context. Pure plumbing: each opcode
  * maps to the identical `ctx.*` call the Rust `CanvasPainter` would have made.
- * `images` resolves `DrawImage` and `DrawImageCrop` keys (relId → ImageBitmap);
+ * `images` resolves the keys of image draws (relId → ImageBitmap);
  * a miss draws the placeholder. The caller owns the context's pre-transform
  * (the list is in the same coordinate space the engine painted in).
  *
@@ -300,6 +304,10 @@ function drawImagePlaceholder(
  * beat). `dw`/`dh` are the list's page-logical px, for a cropped draw the
  * whole picture's; the caller multiplies by its known zoom·dpr. Inert for
  * documents without EMF keys (prefix filter).
+ *
+ * The Rust `CanvasPainter` calls it too, for the commands that need the pixels of a
+ * picture, each a list of its own. `allowance` is what the lists of one paint
+ * may spend on those together.
  */
 export function replayDisplayList(
   ctx: CanvasRenderingContext2D,
@@ -307,6 +315,7 @@ export function replayDisplayList(
   strings: string[],
   images: Map<string, ImageBitmap>,
   onImageDraw?: (key: string, dw: number, dh: number) => void,
+  allowance: Allowance = {},
 ): void {
   const n = opcodes.length;
   let i = 0;
@@ -463,8 +472,10 @@ export function replayDisplayList(
         else if (!leavesMissing) drawImagePlaceholder(ctx, dx, dy, dw, dh);
         break;
       }
-      case OP_DRAW_IMAGE_CROP: {
+      case OP_DRAW_IMAGE_CROP:
+      case OP_DRAW_IMAGE_RECOLORED: {
         const key = str();
+        const recolor = op === OP_DRAW_IMAGE_RECOLORED ? str() : undefined;
         const sx = next();
         const sy = next();
         const sw = next();
@@ -477,7 +488,8 @@ export function replayDisplayList(
         // as the in-process paint asks, so the kept part stays sharp. The
         // engine never records an empty source, so `sw`, `sh` are above 0.
         if (onImageDraw && key.startsWith("emf-pic:")) onImageDraw(key, dw / sw, dh / sh);
-        const bm = images.get(key);
+        const own = images.get(key);
+        const bm = own && recolor ? recolored(own, recolor, allowance) : own;
         if (bm) ctx.drawImage(bm, sx * bm.width, sy * bm.height, sw * bm.width, sh * bm.height, dx, dy, dw, dh);
         else if (!leavesMissing) drawImagePlaceholder(ctx, dx, dy, dw, dh);
         break;

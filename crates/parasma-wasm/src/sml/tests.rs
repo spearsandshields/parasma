@@ -2943,6 +2943,15 @@ mod drawing_tests {
         }
     }
 
+    /// A picture draws in the colours that its blip gives it (§20.1.8.13), on the grid and in print.
+    #[test]
+    fn a_picture_draws_in_the_colours_of_its_blip() {
+        use crate::engine::displaylist::recolor_of_each_image;
+        for cmds in sheet_cmds(&translucent_drawing(r#"<a:lum bright="70000" contrast="-70000"/>"#, "", "")) {
+            assert_eq!(recolor_of_each_image(&cmds), [r#"{"bright":0.7,"contrast":-0.7}"#]);
+        }
+    }
+
     // ─── turned pictures (`xdr:spPr/a:xfrm`: `rot`, `flipH`, `flipV`, §20.1.7.6)
 
     /// [`styled_drawing`] with `ln`, `attrs` on its picture's `a:xfrm`.

@@ -23,7 +23,7 @@ use crate::engine::fonts::FontCache;
 use crate::engine::geom::{connector_path, open_path_ends, Insets, PathCmd};
 use crate::engine::images::PictureStyle;
 use crate::engine::shape::{
-    blip_alpha_mod_fix, blip_fill_crop, preset_geometry, shape_line, shape_shadow, LineEnds,
+    blip_fill_crop, preset_geometry, shape_line, shape_shadow, BlipLook, LineEnds,
     ShapeFill, ShapeOutline, ShapePaint,
 };
 use crate::engine::text_body::{
@@ -232,12 +232,12 @@ fn default_ph_box(is_title: bool, (sld_cx, sld_cy): (i64, i64)) -> EmuBox {
     }
 }
 
-/// The style of a slide picture (`p:pic`, §19.3.1.37): the crop and opacity
+/// The style of a slide picture (`p:pic`, §19.3.1.37): the crop and the look
 /// of its fill (`p:blipFill`, §19.3.1.4: `a:srcRect`, `a:stretch/a:fillRect`
-/// and the `a:alphaModFix` effects of its `a:blip`), and what its shape
+/// and the effects of its `a:blip`), and what its shape
 /// properties (`p:spPr`, §19.3.1.44) give it through the slide theme, read
 /// by [`crate::engine::shape::picture_style`]; the fill as a shape's picture
-/// fill is read ([`blip_fill_crop`], [`blip_alpha_mod_fix`]).
+/// fill is read ([`blip_fill_crop`], [`BlipLook`]).
 ///
 /// It turns by `turn`.
 ///
@@ -245,7 +245,8 @@ fn default_ph_box(is_title: bool, (sld_cx, sld_cy): (i64, i64)) -> EmuBox {
 /// read, so a theme line or a theme effect alone draws nothing. A tiled fill
 /// (`a:tile`) is drawn stretched.
 fn picture_style(fill: &BlipFillProperties, sp_pr: &CTShapeProperties, turn: Transform, theme: &BodyTheme) -> Option<Box<PictureStyle>> {
-    crate::engine::shape::picture_style(Some(sp_pr), turn, blip_fill_crop(fill), blip_alpha_mod_fix(fill), &|v| resolve_scheme_color(v, theme))
+    let scheme = |v: &_| resolve_scheme_color(v, theme);
+    crate::engine::shape::picture_style(Some(sp_pr), turn, blip_fill_crop(fill), BlipLook::of(fill.blip.as_deref(), &scheme), &scheme)
 }
 
 /// Where a slide shape (`p:sp`, §19.3.1.43) drawn upright in `frame` lands,

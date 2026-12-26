@@ -22,7 +22,7 @@ use super::render::SearchHighlight;
 use super::shape_text::{text_theme, Holder, LaidText, ShapeText};
 use crate::cull::Rect;
 use crate::engine::fonts::{parse_theme_fonts, FontCache, ThemeFonts};
-use crate::engine::images::{draw_picture, ImageCrop, PartBytes, PictureStyle};
+use crate::engine::images::{draw_picture, PartBytes, PictureStyle};
 use crate::engine::paint::Painter;
 use crate::engine::raw_shape::{child_space, emu_pair, group_fill, key_picture, member_click, member_is_hidden, pic_style, scheme_hex, shape_props, xfrm_of};
 use crate::engine::raw_xml::{child, elements, raw_attr, understood, xml_local_name};
@@ -522,7 +522,7 @@ fn put(member: &Member, frame: Xywh, turn: Transform, prints: bool, out: &mut Ve
             let mut style = style.clone();
             match &mut style {
                 Some(style) => style.transform = turn,
-                None => style = PictureStyle::of(ImageCrop::default(), 1.0, None, None, turn, None, None),
+                None => style = PictureStyle { transform: turn, ..Default::default() }.kept(),
             }
             (turn, Placed::Picture { key: key.clone(), style })
         }
