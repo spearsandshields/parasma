@@ -12,8 +12,8 @@ pub(crate) fn xml_local_name(s: &str) -> &str {
 /// `s` as text: its character references and the five named ones of XML are read
 /// (XML 1.0 §4.1, §4.6), each once. One to a number that XML does not allow as a character
 /// gives nothing, as in a text that the parser reads. What is none of these stays as it is
-/// written: no other entity is known, and none is expanded. For what is read from the markup as it stands there, or kept raw: the generated
-/// types have text already.
+/// written: no other entity is known, and none is expanded. For what is read from the markup
+/// as it stands there, or kept raw: the generated types have text already.
 ///
 /// Whatever splits such a value does so afterwards: Word writes `font-family:&quot;Calibri&quot;`
 /// in a style, and that `;` ends no declaration.
