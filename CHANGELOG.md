@@ -76,12 +76,12 @@ reader notices first:
   - EMF pictures in documents look more as they should. Bitmaps in them, such
     as photos and logos, show with their own colours and transparent parts.
     Text has the size, place and turn that the file gives it, in a font that
-    stands for a missing one, and signs in Symbol fonts show. A line no longer
-    begins in the upper left corner, which showed as a fan of lines over a
-    diagram.
-    Arcs, holes and dashes are drawn. Logos, letters and other shapes that a
-    file gives as an outline of lines and curves are filled, where thin lines
-    or nothing showed. A picture with room around it keeps its proportions.
+    stands for a missing one, and signs in Symbol fonts show. The text of some
+    charts was missing. A line no longer begins in the upper left corner,
+    which showed as a fan of lines over a diagram. Arcs, holes and dashes are
+    drawn. Logos, letters and other shapes that a file gives as an outline of
+    lines and curves are filled, where thin lines or nothing showed. A picture
+    with room around it keeps its proportions.
 - **Shapes, in all three formats**: every preset shape, in documents, on
   slides and on sheets, has the outline of the standard's definitions and
   follows all its adjust values. On slides a hundred of them were plain
@@ -560,9 +560,8 @@ reader notices first:
   note's number in a line is highlighted when the selection has it, and a drag
   can end on it. They were highlighted when the paragraph's first letter was
   selected, wherever they stood, and a drag that ended on one selected from
-  there back to the start of the paragraph. In a
-  table or in columns, a click selected text of the
-  first cell or column level with it. Marks on the line of a picture or an
+  there back to the start of the paragraph. In a table or in columns, a click
+  selected text of the first cell or column level with it. Marks on the line of a picture or an
   equation are where the line is, and a search match in a filled text box,
   shape or group is marked. The mark was painted under the fill.
 - **Spreadsheets, columns and rows**: columns are as wide as the file says.
