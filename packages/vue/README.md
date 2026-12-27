@@ -90,7 +90,7 @@ Error taxonomy (three classes, three surfaces):
 - **Loading skeleton**: `p.pageSize` carries real page dimensions the moment
   `load()` resolves (post-parse, pre-layout) — spinner during parse only,
   then a correctly-sized skeleton; `p.pageCount` streams in.
-- **Print** (word/pptx): `p.commands.print({ from?, to?, scale?, format? })`
+- **Print** (of a workbook, the sheet that shows): `p.commands.print({ from?, to?, scale?, format? })`
   — rasterizes pages sequentially (one live canvas; memory is flat in
   document length) into a hidden iframe and opens the dialog; your app needs
   no `@media print` CSS. `p.printProgress` streams exact `{done, total}` for

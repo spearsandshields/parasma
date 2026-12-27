@@ -85,7 +85,7 @@ export interface ParasmaCommands {
    *  pan works in either mode). */
   setTool(mode: ToolMode): void;
   toggleTool(): void;
-  /** Print (word/pptx; spreadsheets reject). Returns the run's promise so a
+  /** Print the document, or the sheet that shows. Returns the run's promise so a
    *  toolbar can disable its button / surface rejection; progress streams on
    *  `printProgress`. A second call supersedes the run in flight. */
   print(opts?: PrintOptions): Promise<void>;

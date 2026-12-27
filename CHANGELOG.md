@@ -345,6 +345,9 @@ are held stable regardless.
   made to fit is never larger than that, and its breaks do not count.
 - Spreadsheets: pages have gridlines and the headings of rows and columns only where the
   file has them printed, as in Excel. Every page had both. Most files print neither.
+- Spreadsheets: the sheet that shows can be printed, as its Pages view shows it. `print()`
+  refused workbooks, and the toolbar had no button for them. More than 1,000 pages are
+  printed in parts only, by the options `from` and `to`.
 - Spreadsheets: the Pages view keeps the cells within the margins of each page. A page was
   filled as if it had none, so that its last rows and columns ran off the paper and were on
   no page at all. A large sheet has more pages now.
@@ -505,7 +508,7 @@ are held stable regardless.
   it have higher numbers than before. The zoom is the reader's, also where the file asks
   for a chart as large as the window.
 - Print: a page that has another shape than the first one, such as a standing page after
-  a chart sheet, is made smaller to fit the paper. It ran on over a second page.
+  one that lies on its side, is made smaller to fit the paper. It ran on over a second page.
 - Spreadsheets: a sheet that the author has hidden has no tab, and a search of the
   whole workbook leaves it out, as it does hidden rows and columns. An app can still
   open such a sheet. It has a tab while it is shown.

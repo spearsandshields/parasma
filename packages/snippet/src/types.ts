@@ -565,13 +565,13 @@ export interface HeadlessViewerHandle {
    *  place on a slide, or its cell, which is selected. STABLE. */
   goToComment(comment: CommentPlace): void;
   /**
-   * Print the document (word/pptx; spreadsheets reject — their page setup is
-   * deferred). Rasterizes pages sequentially (one live canvas — the memory
+   * Print the document, or the sheet of a workbook that shows. Rasterizes pages sequentially (one live canvas — the memory
    * model), presents them in a hidden same-origin iframe and opens the print
    * dialog; the consumer's app needs no `@media print` rules. Emits
    * {@link SnippetEventMap.printProgress}. A second call supersedes an
    * in-flight run. Waits for in-flight font loads first (a print with
-   * fallback glyphs is a defect, not a draft). STABLE.
+   * fallback glyphs is a defect, not a draft). A sheet of more than 1,000 pages
+   * rejects without a range. STABLE.
    */
   print(opts?: PrintOptions): Promise<void>;
   readonly state: CoreViewerState;

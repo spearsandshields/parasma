@@ -1,6 +1,6 @@
 /**
- * Print pipeline (word/pptx; spreadsheets rejected upstream — their page
- * setup is deferred work).
+ * Print pipeline. Of a workbook it prints the sheet that shows, as Excel does:
+ * its pages are those of the Pages view, and they all have the same paper.
  *
  * MEMORY MODEL (the whole point): pages are
  * rasterized SEQUENTIALLY through ONE working canvas whose backing store is
@@ -19,8 +19,13 @@
  * implementations live in {@link domPrintPorts}.
  */
 
+/** The most pages of a sheet that one run prints. A sheet can have a million rows, which are
+ *  some 20,000 pages: hours of work and gigabytes of pictures, for one click. */
+export const MOST_SHEET_PAGES = 1_000;
+
 export interface PrintOptions {
-  /** 1-based inclusive page range; defaults to the whole document. Ranges are
+  /** 1-based inclusive page range; defaults to the whole document, or the whole
+   *  sheet that shows. Ranges are
    *  the pressure valve for huge documents (browser print spoolers struggle
    *  near 1k pages no matter how the content was prepared). */
   from?: number;
@@ -36,7 +41,8 @@ export interface PrintOptions {
 }
 
 export interface PrintPorts {
-  pageCount(): number;
+  /** Those that can be printed: the first one's index and how many, and the most of one run. */
+  pages(): { first: number; count: number; most?: number };
   pageSize(idx: number): Promise<{ widthPx: number; heightPx: number }>;
   renderPage(idx: number, canvas: HTMLCanvasElement): Promise<void>;
   /** Waits for the pictures that are on their way, and says how many have come so far. */
@@ -58,7 +64,7 @@ export function createPrintPipeline(ports: PrintPorts): PrintPipeline {
 
   async function print(opts: PrintOptions = {}): Promise<void> {
     const mySeq = ++seq;
-    const total = ports.pageCount();
+    const { first, count: total, most = Infinity } = ports.pages();
     if (total <= 0) throw new Error("print: no pages to print");
     const from = Math.max(1, Math.min(opts.from ?? 1, total));
     const to = Math.max(from, Math.min(opts.to ?? total, total));
@@ -67,10 +73,12 @@ export function createPrintPipeline(ports: PrintPorts): PrintPipeline {
     const quality = opts.format === "jpeg" ? (opts.quality ?? 0.92) : undefined;
 
     const count = to - from + 1;
+    if (count > most) throw new Error(`print: ${count} pages are more than the ${most} of one run; name a range`);
     const pages: Blob[] = [];
     let firstSize: { widthPx: number; heightPx: number } | null = null;
     ports.onProgress(0, count);
-    for (let idx = from - 1; idx < to; idx++) {
+    for (let done = 0; done < count; done++) {
+      const idx = first + from - 1 + done;
       const size = await ports.pageSize(idx);
       firstSize ??= size;
       const canvas = ports.createCanvas();
@@ -99,7 +107,7 @@ export function createPrintPipeline(ports: PrintPorts): PrintPipeline {
       canvas.width = 0;
       canvas.height = 0;
       if (seq !== mySeq) return;
-      ports.onProgress(idx - (from - 1) + 1, count);
+      ports.onProgress(done + 1, count);
     }
     await ports.present(pages, firstSize!);
   }
@@ -137,9 +145,9 @@ export function domPrintPorts(
       try {
         const idoc = iframe.contentDocument!;
         idoc.open();
-        // @page sized to the first page. Pages of another size, such as the chart
-        // sheets of a workbook, print scaled to fit it (a recorded floor), in the
-        // height too, or a standing page would go on over a second lying one.
+        // @page sized to the first page. Pages of another size, such as those of a
+        // section that lies on its side, print scaled to fit it (a recorded floor), in
+        // the height too, or a standing page would go on over a second lying one.
         // break-after paginates.
         // Write the FULL skeleton and close before touching `body`: a write of
         // head-only content leaves `idoc.body` null until the parser sees body

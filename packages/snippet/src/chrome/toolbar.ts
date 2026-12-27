@@ -21,6 +21,7 @@ import type { Kernel } from "@parasma/headless";
 import type { DocumentKind } from "@parasma/core";
 import type { RootScope } from "../root-scope";
 import { el, flash } from "../dom";
+import { MOST_SHEET_PAGES } from "../print";
 import { icon } from "./icons";
 
 /**
@@ -223,6 +224,11 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
     flash(nInput);
   });
 
+  const unsubSheets = kernel.bus.subscribe("sheets:changed", ({ active, sheets }) => {
+    sheetPages = sheets[active]?.pageCount ?? 0;
+    showPrint();
+  });
+
   function goTo(page1: number): void {
     // Non-numeric entry ("abc") restores the current page instead of coercing
     // to NaN|0 === 0 and jumping to page 1.
@@ -295,6 +301,13 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
 
   fullBtn.addEventListener("click", () => deps.onToggleFullscreen());
   printBtn.addEventListener("click", () => deps.onPrint());
+  let printProgress: { done: number; total: number } | null = null;
+  let sheetPages = 0; // of the sheet that shows, if there is one
+  const showPrint = (): void => {
+    const tooMany = sheetPages > MOST_SHEET_PAGES;
+    printBtn.disabled = printProgress !== null || tooMany;
+    printBtn.title = printProgress ? `Printing… ${printProgress.done}/${printProgress.total}` : tooMany ? `Too many pages to print (${sheetPages})` : "Print";
+  };
   themeBtn.addEventListener("click", () => deps.onToggleTheme());
   // aria-pressed is NOT toggled here: the comments panel owns its open state
   // (the × button / doc-switch close used to desync the button); the panel's
@@ -317,7 +330,6 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
       // nav) — and pageNav:false (BYO navigator) keeps it off for every kind.
       const isExcel = k === "excel";
       navGroup.style.display = isExcel || !pageNavOn ? "none" : "";
-      printBtn.style.display = isExcel ? "none" : ""; // print: paged kinds only
       // Belt: a stale grid-mode Fit hiding must never survive into a non-excel
       // doc (plugin-grid re-emits 'pages' on reset, but keep the invariant local).
       if (!isExcel) fitWrap.style.display = "";
@@ -330,8 +342,8 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
       notesGroup.style.display = "none";
     },
     setPrintProgress(p) {
-      printBtn.disabled = p !== null;
-      printBtn.title = p ? `Printing… ${p.done}/${p.total}` : "Print";
+      printProgress = p;
+      showPrint();
     },
     setPageCount(n) {
       pageCount = Math.max(pageCount, n);
@@ -403,6 +415,7 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
     },
     destroy() {
       unsubPage();
+      unsubSheets();
       scope.doc.removeEventListener("click", closeMenu);
     },
   };

@@ -147,11 +147,15 @@ function makeHarness(pageNav?: boolean) {
   const echo = (index: number): void => {
     for (const cb of [...(busHandlers.get("viewport:page-changed") ?? [])]) cb({ index });
   };
+  const printBtn = find(root, (n) => n.getAttribute("aria-label") === "print")! as FakeEl & { disabled?: boolean };
+  const showSheet = (pageCount: number): void => {
+    for (const cb of [...(busHandlers.get("sheets:changed") ?? [])]) cb({ active: 1, sheets: [{ pageCount: 1 }, { pageCount }] });
+  };
   const liveSubs = (event: string): number => busHandlers.get(event)?.size ?? 0;
   const setActive = (el: unknown): void => {
     activeEl = el;
   };
-  return { toolbar, exec, echo, nInput, nextBtn, liveSubs, setActive, toggled };
+  return { toolbar, exec, echo, nInput, nextBtn, printBtn, showSheet, liveSubs, setActive, toggled };
 }
 
 // el()/flash() reach for the GLOBAL document at call time (node env has none).
@@ -175,6 +179,20 @@ describe("toolbar — pure current-page consumer", () => {
     toolbar.setDocument("word", 5, "DOCX");
     nextBtn.dispatch("click");
     expect(exec).toHaveBeenCalledWith("viewport.goToPage", 1); // page 2, 0-based
+  });
+
+  it("prints a workbook, but not a sheet with more pages than one run takes", () => {
+    const { toolbar, printBtn, showSheet } = makeHarness();
+    toolbar.setDocument("excel", 3, "XLSX");
+    showSheet(3);
+    expect([printBtn.style.display ?? "", printBtn.disabled, printBtn.title]).toEqual(["", false, "Print"]);
+    showSheet(22_311);
+    expect([printBtn.disabled, printBtn.title]).toEqual([true, "Too many pages to print (22311)"]);
+    toolbar.setPrintProgress(null);
+    expect(printBtn.disabled).toBe(true);
+    showSheet(3);
+    toolbar.setPrintProgress({ done: 1, total: 3 });
+    expect([printBtn.disabled, printBtn.title]).toEqual([true, "Printing… 1/3"]);
   });
 
   it("typed-N jump: clamps and dispatches; NaN entry restores the input", () => {

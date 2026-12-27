@@ -9,7 +9,7 @@ import { createPrintPipeline, type PrintPorts } from "./print";
  * the real-browser smoke, not unit-tested here.
  */
 
-function makePorts(pages = 3) {
+function makePorts(pages = 3, sheet: { first?: number; most?: number } = {}) {
   const calls: string[] = [];
   const canvases: Array<{ width: number; height: number }> = [];
   const progress: Array<[number, number]> = [];
@@ -17,7 +17,7 @@ function makePorts(pages = 3) {
   let parked: (() => void) | null = null;
   let held: (() => void) | null = null;
   const ports: PrintPorts = {
-    pageCount: () => pages,
+    pages: () => ({ first: 0, count: pages, ...sheet }),
     pageSize: async (idx) => {
       calls.push(`size:${idx}`);
       return { widthPx: 800 + idx, heightPx: 1000 };
@@ -77,6 +77,21 @@ describe("print pipeline (orchestration)", () => {
       Array(4).fill("blob:image/jpeg"),
     );
     expect(f.progress.at(-1)).toEqual([4, 4]);
+  });
+
+  it("the pages of a sheet are counted from its own first one", async () => {
+    const f = makePorts(3, { first: 7 });
+    await createPrintPipeline(f.ports).print({ from: 2 });
+    expect(f.calls.filter((c) => c.startsWith("size:"))).toEqual(["size:8", "size:9"]);
+    expect(f.progress).toEqual([[0, 2], [1, 2], [2, 2]]);
+  });
+
+  it("a sheet with too many pages rejects before the first one, and prints in parts", async () => {
+    const f = makePorts(22_311, { most: 2 });
+    await expect(createPrintPipeline(f.ports).print()).rejects.toThrow(/22311 pages are more than the 2/);
+    expect([f.calls, f.progress]).toEqual([[], []]);
+    await createPrintPipeline(f.ports).print({ from: 22_310 });
+    expect(f.calls.at(-1)).toBe("present:2");
   });
 
   it("a picture that is made only once a page needs it is on the paper", async () => {

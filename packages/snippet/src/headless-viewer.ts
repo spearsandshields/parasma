@@ -42,7 +42,7 @@ import { Viewer, type DocumentInfo } from "@parasma/core";
 
 import { attachDom } from "./attach-dom";
 import { startThemeAuto } from "./theme-auto";
-import { createPrintPipeline, domPrintPorts } from "./print";
+import { createPrintPipeline, domPrintPorts, MOST_SHEET_PAGES } from "./print";
 import { wirePageChangeFanout } from "./page-change-fanout";
 import { createRootScope } from "./root-scope";
 import { createInstalledLocallyProbe } from "./local-font-probe";
@@ -255,10 +255,13 @@ export async function createHeadlessViewer(
   coreUnsubs.push(dom.onCellSelect((cell) => emit("cellSelect", cell)));
   coreUnsubs.push(dom.onCommentFocus((id) => emit("commentFocus", id)));
   coreUnsubs.push(dom.onCommentHover((at) => emit("commentHover", at)));
+  /** The sheet that shows, if there is a workbook. */
+  let sheet: { firstPage: number; pageCount: number } | undefined;
+  coreUnsubs.push(kernel.bus.subscribe("sheets:changed", ({ active, sheets }) => (sheet = sheets[active])));
   // Print pipeline (print.ts owns the memory model; this wires the ports).
   const printer = createPrintPipeline({
     ...domPrintPorts(scope.win, scope.doc),
-    pageCount: () => dom.pageCount(),
+    pages: () => (sheet ? { first: sheet.firstPage, count: sheet.pageCount, most: MOST_SHEET_PAGES } : { first: 0, count: dom.pageCount() }),
     pageSize: (idx) => viewer.pageSize(idx),
     renderPage: (idx, canvas) => viewer.renderPage(idx, canvas),
     picturesSettled: () => viewer.picturesSettled(),
@@ -462,8 +465,6 @@ export async function createHeadlessViewer(
     goToComment: (comment) => dom.goToComment(comment),
     async print(opts) {
       if (!loaded) throw new Error("print: no document loaded");
-      if (state.documentKind === "excel")
-        throw new Error("print: spreadsheets are not supported yet");
       await fontsSettled();
       return printer.print(opts);
     },

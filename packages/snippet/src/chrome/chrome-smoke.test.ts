@@ -128,7 +128,7 @@ describe("chrome barrel — factories construct via the subpath", () => {
       onPrint: () => {},
     });
     expect((toolbar.root as unknown as FakeEl).classes.has("ps-toolbar")).toBe(true);
-    expect(subs).toBe(1); // viewport:page-changed
+    expect(subs).toBe(2); // viewport:page-changed, sheets:changed
     toolbar.destroy();
     expect(subs).toBe(0);
   });
