@@ -5635,6 +5635,7 @@ impl Viewer {
                 *section_pages.entry(page.setup.section_idx).or_default() += 1;
             }
             let mut seen = None;
+            let mut paras = self.para_meta.borrow_mut();
             for page in pages.iter_mut() {
                 let PageSetup { section_idx, number, number_style, slot, frame, .. } = page.setup;
                 let fields = wml::linebreak::PageFields {
@@ -5662,7 +5663,15 @@ impl Viewer {
                 }
                 let foot_ids = page.footnote_ids.clone();
                 let mut sub = |line: &mut wml::page::PagedLine| {
-                    substitute_page_text(line, &fields, &foot_ids, &self.font_cache)
+                    substitute_page_text(line, &fields, &foot_ids, &self.font_cache);
+                    // A copy has the marks that the page shows.
+                    if let Some(para) = paras.get_mut(line.para as usize).filter(|_| !foot_ids.is_empty()) {
+                        for item in line.segments.iter().flat_map(|segment| &segment.items) {
+                            if let Some(id) = item.footnote_id {
+                                wml::select::set_reference_mark(para, id, &item.text);
+                            }
+                        }
+                    }
                 };
                 let mut none = StoryFloats::default();
                 for el in &mut page.elements {

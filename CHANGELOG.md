@@ -484,8 +484,9 @@ reader notices first:
     the document, or of their section. They stood at the foot of the page that
     refers to them.
   - Search finds the text of notes, and it can be selected and copied. A
-    selection stays in the text it starts in. Pictures, charts and links in
-    notes are their own, and a link in a footnote can be clicked.
+    selection stays in the text it starts in. A copied reference has the
+    number that its page shows, where each page starts at 1 again. Pictures,
+    charts and links in notes are their own, and a link in a footnote can be clicked.
 - **Documents, floating and inline objects**: a floating object that text
   wraps around, and that has no room left on its page, goes to the next column
   or page with the line it belongs to, as in Word. A picture moved without its

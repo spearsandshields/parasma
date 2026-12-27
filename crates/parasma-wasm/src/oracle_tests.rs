@@ -22210,6 +22210,74 @@ fn a_note_is_copied_with_its_mark() {
     }
 }
 
+/// Each word of a note is found by a drag over it, tinted where it stands and copied
+/// once: in merged cells and in tables in a table that go on over pages, in
+/// right-to-left text, and in hundreds of notes that each page numbers afresh.
+#[test]
+fn every_word_of_a_note_can_be_selected() {
+    let word = |i: usize| format!("w{i:03}");
+    let lines = |ids: std::ops::Range<usize>| ids.map(|i| p("", &r("", &word(i)))).collect::<String>();
+    let table = |cell: &str| tbl(&format!("<w:tr>{}</w:tr>", tc(cell)));
+    let hebrew = |i: usize| format!("\u{5d0}{}", (0..3).map(|n| char::from_u32(0x5d1 + (i / 10usize.pow(n) % 10) as u32).unwrap()).collect::<String>());
+    let rtl: String = (0..80).map(|line| p("<w:bidi/>", &(0..3).map(|n| format!("<w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space=\"preserve\">{} </w:t></w:r>", hebrew(line * 3 + n))).collect::<String>())).collect();
+    let beside: Vec<String> = (0..70).map(|i| lines(100 + i..101 + i)).collect();
+    let tall = lines(0..90);
+    let merged: Vec<[(char, &str); 2]> = beside.iter().enumerate().map(|(i, b)| [if i == 0 { ('v', &*tall) } else { ('^', "") }, ('-', &**b)]).collect();
+    let merged = merging("", &merged.iter().map(|c| &c[..]).collect::<Vec<_>>());
+    let nested = table(&(lines(0..5) + &table(&(lines(5..75) + &table(&lines(75..130)) + "<w:p/>")) + &lines(130..140)));
+    let many: Vec<String> = (0..300).map(|i| marked("footnote", &format!(" {}", word(i)))).collect();
+    let refs: String = (0..300).map(|i| noted("t", i + 1) + &fillers(i as usize % 3)).collect();
+    let latin = |n: std::ops::Range<usize>| n.map(word).collect::<Vec<_>>();
+    let cases = [
+        ("merged cells", vec![merged + "<w:p/>"], noted("t", 1), [latin(0..90), latin(100..170)].concat()),
+        ("tables in a table", vec![nested + "<w:p/>"], noted("t", 1), latin(0..140)),
+        ("right to left", vec![rtl], noted("t", 1), (0..240).map(hebrew).collect()),
+        ("many notes", many, refs, latin(0..300)),
+    ];
+    for (what, notes, body, words) in cases {
+        for mode in [12, 15] {
+            let v = layout(noted_docx(mode, r#"<w:numRestart w:val="eachPage"/>"#, &notes.iter().map(String::as_str).collect::<Vec<_>>(), &body));
+            assert!(v.page_count() > 1, "{what}: over pages");
+            let mut wrong = Vec::new();
+            for w in &words {
+                let (page, x, right, y) = place_of(&v, w);
+                let (from, to) = if what == "right to left" { (right - 0.1, x + 0.1) } else { (x + 0.1, right - 0.1) };
+                let hit = |x| v.hit_text(page, (x, y), None, Granularity::Char).map(|(pos, _)| pos);
+                let (Some(start), Some(end)) = (hit(from), hit(to)) else { wrong.push(format!("{w}: no text")); continue };
+                let got = copied(&v, (start, end));
+                if got.trim_matches('|') != w { wrong.push(format!("{w}: copied {got:?}")); }
+                let tints = crate::wml::select::selection_rects_impl(&v.pages.borrow()[page], start, end);
+                if !(tints.len() == 1 && tints[0].x <= x + 0.2 && tints[0].x + tints[0].w >= right - 0.2 && (tints[0].y..tints[0].y + tints[0].h).contains(&y)) {
+                    wrong.push(format!("{w}: tint {tints:?} for {x}..{right} at {y}"));
+                }
+            }
+            if notes.len() == 1 {
+                let all = copied(&v, (TextPos::new(NOTE_PARAS, 0), TextPos::new(u32::MAX - 1, u32::MAX)));
+                wrong.extend(words.iter().filter(|w| all.matches(w.as_str()).count() != 1).map(|w| format!("{w}: {} times in all", all.matches(w.as_str()).count())));
+            }
+            assert!(wrong.is_empty(), "{what}, mode {mode}: {} wrong, {:?}", wrong.len(), &wrong[..wrong.len().min(6)]);
+        }
+    }
+}
+
+/// A reference that is copied has the mark that its page shows, in a table's cell
+/// too, as where each page starts its numbers afresh (§17.11.19).
+#[test]
+fn a_reference_is_copied_with_the_mark_its_page_shows() {
+    let notes = [marked("footnote", " x"), marked("footnote", " x"), marked("footnote", " x"), marked("footnote", " x")];
+    let notes: Vec<&str> = notes.iter().map(String::as_str).collect();
+    let cell = tbl(&format!("<w:tr>{}</w:tr>", tc(&noted("d", 4))));
+    let body = noted("a", 1) + &noted("b", 2) + &fillers(60) + &noted("c", 3) + &cell + "<w:p/>";
+    for (pr, want) in [("", ["1", "2", "3", "4"]), (r#"<w:numRestart w:val="eachPage"/>"#, ["1", "2", "1", "2"])] {
+        let v = layout(noted_docx(15, pr, &notes, &body));
+        for (text, mark) in ["a", "b", "c", "d"].into_iter().zip(want) {
+            let (_, end) = dragged(&v, text, text);
+            let got = copied(&v, (TextPos::new(end.para, 0), TextPos::new(end.para, 1)));
+            assert_eq!(got.trim_matches('|'), format!("{text}[{mark}]"), "{pr}");
+        }
+    }
+}
+
 /// A click finds a picture in a note, as one in the text.
 #[test]
 fn a_picture_in_a_note_can_be_clicked() {

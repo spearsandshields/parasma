@@ -152,7 +152,26 @@ pub(crate) struct RunMeta {
     pub(crate) style: Rc<RunStyle>,
     pub(crate) link: Option<Rc<str>>,
     pub(crate) image: Option<ImageRef>,
-    pub(crate) footnote_mark: Option<String>,
+    /// Boxed: few runs have one.
+    pub(crate) note_mark: Option<Box<NoteMark>>,
+}
+
+/// The mark of a note in the text: a reference's, or the note's own.
+#[derive(Clone, Debug)]
+pub(crate) struct NoteMark {
+    pub(crate) text: String,
+    /// The footnote that it refers to, whose page may give it another mark
+    /// ([`set_reference_mark`]).
+    foot: Option<i64>,
+}
+
+/// The reference to footnote `id` in `para` is drawn as `mark`, so a copy of it has
+/// that one too.
+pub(crate) fn set_reference_mark(para: &mut ParaMeta, id: i64, mark: &str) {
+    let marks = para.runs.iter_mut().filter_map(|run| run.note_mark.as_deref_mut());
+    for own in marks.filter(|own| own.foot == Some(id) && own.text != mark) {
+        own.text = mark.to_owned();
+    }
 }
 
 // `RunStyle` isn't `Debug`; skip it so `ParaMeta` can keep its derived `Debug`.
@@ -163,7 +182,7 @@ impl std::fmt::Debug for RunMeta {
             .field("char_len", &self.char_len)
             .field("link", &self.link)
             .field("image", &self.image)
-            .field("footnote_mark", &self.footnote_mark)
+            .field("note_mark", &self.note_mark)
             .finish()
     }
 }
@@ -205,7 +224,7 @@ impl RunMeta {
             style: it.style.clone(),
             link: it.link.clone(),
             image: None,
-            footnote_mark: None,
+            note_mark: None,
         }
     }
 }
@@ -278,8 +297,8 @@ impl NoteText {
     pub(crate) fn set_mark(&mut self, note: NoteRef, mark: &Option<String>) {
         let Some(&start) = self.starts.get(&note) else { return };
         let paras = self.paras[start..].iter_mut().take_while(|para| para.location.block().0 == start);
-        for run in paras.flat_map(|para| &mut para.runs).filter(|run| run.footnote_mark.is_some()) {
-            run.footnote_mark.clone_from(mark);
+        for own in paras.flat_map(|para| &mut para.runs).filter_map(|run| run.note_mark.as_deref_mut()) {
+            own.text = mark.clone().unwrap_or_default();
         }
     }
 
@@ -358,7 +377,7 @@ pub(crate) fn build_para_runs(items: &[Item]) -> Vec<RunMeta> {
                 style: it.style.clone(),
                 link: it.link.clone(),
                 image: None,
-                footnote_mark: Some(it.text.clone()),
+                note_mark: Some(Box::new(NoteMark { text: it.text.clone(), foot: it.footnote_id })),
             });
         } else if let Some(img) = &it.image {
             runs.push(RunMeta {
@@ -373,7 +392,7 @@ pub(crate) fn build_para_runs(items: &[Item]) -> Vec<RunMeta> {
                     w_px: img.width_px,
                     h_px: img.height_px,
                 }),
-                footnote_mark: None,
+                note_mark: None,
             });
         }
     }
@@ -1232,7 +1251,7 @@ fn frag_run(rm: &RunMeta, text: String) -> FragRun {
         vert_align: vert_align_str(s.vert_align),
         link: rm.link.clone(),
         image: rm.image.clone(),
-        footnote_mark: rm.footnote_mark.clone(),
+        footnote_mark: rm.note_mark.as_ref().map(|mark| mark.text.clone()).filter(|text| !text.is_empty()),
     }
 }
 
@@ -1920,7 +1939,7 @@ mod tests {
             style: RunStyle::marker(),
             link: None,
             image: None,
-            footnote_mark: None,
+            note_mark: None,
         }
     }
 
@@ -2007,7 +2026,7 @@ mod tests {
             style,
             link: Some("url:https://example.com".into()),
             image: None,
-            footnote_mark: None,
+            note_mark: None,
         };
         let p = body_para(0, "Word", vec![run]);
         let frag = extract_range_impl(&[p], &no_tables(), TextPos::new(0, 0), TextPos::new(0, 4));
@@ -2353,7 +2372,7 @@ mod tests {
             style: RunStyle::marker(),
             link: None,
             image: Some(ImageRef { rel_id: rel.to_string(), w_px: 430.0, h_px: 216.0 }),
-            footnote_mark: None,
+            note_mark: None,
         }
     }
 
