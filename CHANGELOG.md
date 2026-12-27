@@ -1364,7 +1364,15 @@ are held stable regardless.
   whose columns do not say how wide they are has the width of its frame.
 - Documents and spreadsheets: a character that the file writes by its number, such as
   `&#8364;` for a euro sign, shows in every text. It was missing from the text of a
-  document and from that of a cell.
+  document and from that of a cell. A text watermark showed the number itself, and a
+  conditional format whose cells are written that way did not show.
+- Text that a file has in a CDATA section, as some programs write it, shows in every place.
+  It was missing where the element around it has an attribute, as most texts of a document
+  have, and from the comments, the chart titles and the conditional formats of a workbook,
+  and an object placed with such numbers lay in the wrong place or was left out.
+- A font of a theme or a chart whose name has an `&` in it is loaded and used.
+- Documents: one whose part with the styles or the properties is missing or damaged opens
+  without them. It was refused.
 - Documents: a font used only in a text box, a shape or a group, in a
   footnote or endnote, for the numbers of a list or by a table style is
   loaded, and so is the math font for an equation in a text box or a note.

@@ -25,7 +25,7 @@ use crate::engine::typed_xml::parse_as;
 use crate::engine::units::emu_to_px;
 use crate::engine::vml::VmlTextPath;
 use crate::engine::raw_shape::{child_space, group_fill, member_is_hidden, pic_style, scheme_hex, shape_props, xfrm_of};
-use crate::engine::raw_xml::{child, elements, raw_attr, xml_local_name};
+use crate::engine::raw_xml::{child, elements, own_text, raw_attr, xml_local_name};
 use crate::wml::float::{AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
 use crate::wml::float_resolve::Anchor;
 use crate::wml::page::AnchoredImageLayout;
@@ -447,19 +447,18 @@ fn parse_pos_child(parent: &ooxml_xml::RawXmlElement) -> AnchorPos {
         let ooxml_xml::RawXmlNode::Element(ref pe) = ch else { continue };
         match xml_local_name(&pe.name) {
             "posOffset" => {
-                if let Some(ooxml_xml::RawXmlNode::Text(t)) = pe.children.first() {
-                    if let Ok(emu) = t.trim().parse::<i64>() {
-                        return AnchorPos::Offset(emu_to_px(emu));
-                    }
+                if let Ok(emu) = own_text(pe).trim().parse::<i64>() {
+                    return AnchorPos::Offset(emu_to_px(emu));
                 }
             }
             "align" => {
-                if let Some(ooxml_xml::RawXmlNode::Text(t)) = pe.children.first() {
+                let align = own_text(pe);
+                if !align.is_empty() {
                     // §20.4.3.1 ST_AlignH and §20.4.3.2 ST_AlignV share this
                     // element; which axis the parent is decides whether
                     // `left`/`right` or `top`/`bottom` is the meaningful pair,
                     // and `inside`/`outside` mean the binding edge on either.
-                    return AnchorPos::Align(match t.trim() {
+                    return AnchorPos::Align(match align.trim() {
                         "center" => AnchorAlign::Center,
                         "right" => AnchorAlign::Right,
                         "inside" => AnchorAlign::Inside,
@@ -1225,5 +1224,25 @@ mod text_box_frame_tests {
         assert_eq!((fill(&f), line(&f).map(|(color, _)| color)), (None, Some("#000000")));
         assert!(f.paint.geometry.is_some());
         assert_eq!(f.insets.left, 0.0, "the text is still placed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// XML 1.0 §4.1, §2.7: a character can be written as its number, and text in CDATA.
+    #[test]
+    fn a_position_can_be_written_in_any_way() {
+        let at = |xml: &str| parse_pos_child(&crate::engine::typed_xml::read_raw(xml.as_bytes()).expect("an element"));
+        for offset in ["952500", " 952500 ", "&#57;52500", "<![CDATA[952500]]>", "95<!-- -->2500"] {
+            let pos = at(&format!("<wp:positionH><wp:posOffset>{offset}</wp:posOffset></wp:positionH>"));
+            assert!(matches!(pos, AnchorPos::Offset(px) if px == 100.0), "{offset}");
+        }
+        for align in ["right", "<![CDATA[right]]>", "ri&#x67;ht"] {
+            let pos = at(&format!("<wp:positionH><wp:align>{align}</wp:align></wp:positionH>"));
+            assert!(matches!(pos, AnchorPos::Align(AnchorAlign::Right)), "{align}");
+        }
+        assert!(matches!(at("<wp:positionH><wp:align/></wp:positionH>"), AnchorPos::Offset(px) if px == 0.0));
     }
 }

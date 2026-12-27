@@ -22,7 +22,7 @@ use std::rc::Rc;
 use ooxml_sml::types::SheetState;
 
 use super::formula::{folded, quoted, Formula};
-use super::index::{attr_val, next_tag, tag_name, SheetIndex};
+use super::index::{attr_val, next_tag, tag_name, text_at, SheetIndex};
 use super::merges::MergeRegion;
 use super::model::{parse_a1, CellValue, MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
 use super::names::{Names, MOST_NAMES};
@@ -109,23 +109,23 @@ fn formulas(xml: &[u8], mut row: u32) -> impl Iterator<Item = ((u32, u32), &str,
 fn formula_of(index: &SheetIndex, cell: (u32, u32)) -> Option<(String, (u32, u32))> {
     let xml = index.row_xml(cell.0);
     let (_, tag, at) = formulas(xml, cell.0 - 1).find(|(own, ..)| *own == cell)?;
-    let own = text_at(xml, at).filter(|text| !text.trim().is_empty());
-    if own.is_some() {
-        return own.zip(Some(cell));
+    let own = text_at(xml, at);
+    if !own.trim().is_empty() {
+        return Some((own, cell));
     }
     let shared = index.links.shared.get_or_init(|| {
         let from = index.sheet_data.start;
         let mut shared = Shared::new();
         for (cell, tag, at) in formulas(&index.xml[from..index.sheet_data.end], 0) {
-            let is_link = index.xml[from + at..].trim_ascii_start().get(..9).is_some_and(|name| name.eq_ignore_ascii_case(b"HYPERLINK"));
-            if let Some(number) = attr_val(tag, "si").filter(|_| is_link) {
+            let is_link = || text_at(&index.xml, from + at).trim_start().get(..9).is_some_and(|name| name.eq_ignore_ascii_case("HYPERLINK"));
+            if let Some(number) = attr_val(tag, "si").filter(|_| is_link()) {
                 shared.entry(number.into()).or_insert((cell, from + at));
             }
         }
         shared
     });
     let &(first, at) = shared.get(attr_val(tag, "si")?)?;
-    Some((text_at(&index.xml, at)?, first))
+    Some((text_at(&index.xml, at), first))
 }
 
 /// The areas of the links in the markup of a sheet, which come after its cells at `at`.
@@ -306,7 +306,7 @@ impl WorkbookPart {
             names
         });
         let at = |sheet| names.get(&(folded(name).collect(), sheet));
-        text_at(&self.after_sheets, *at(Some(place)).or_else(|| at(None))?)
+        Some(text_at(&self.after_sheets, *at(Some(place)).or_else(|| at(None))?))
     }
 }
 
@@ -326,12 +326,6 @@ pub(super) fn defined_names(xml: &[u8]) -> impl Iterator<Item = (&str, usize)> {
             return Some((tag, at));
         }
     })
-}
-
-/// The text in `xml` from `at` to the next tag.
-pub(super) fn text_at(xml: &[u8], at: usize) -> Option<String> {
-    let text = xml[at..].split(|&b| b == b'<').next().and_then(|text| std::str::from_utf8(text).ok());
-    text.map(decode_char_refs)
 }
 
 /// `text` with the bytes that it has as `%20`, `None` if it has none or they are no text.

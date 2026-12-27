@@ -20,7 +20,7 @@ use super::color::{css_color, preset_color, system_color};
 use super::effect::{Effects, OuterShadow};
 use super::geom::{connector_path, open_path_ends, preset_outline, Insets, Outline, ShapePath};
 use super::images::{picture_outline, ImageCrop, PictureStyle, RelativeRect};
-use super::raw_xml::{decode_xml_entities, elements, raw_attr, raw_children, xml_local_name};
+use super::raw_xml::{decode_char_refs, elements, raw_attr, raw_children, xml_local_name};
 use super::shape::{
     EndSize, LineEnd, LineEnds, ShapeFill, ShapeOutline, ShapePaint, DEFAULT_OUTLINE_PX,
 };
@@ -121,14 +121,12 @@ impl<'a> Source<'a> {
         })
     }
 
-    /// Its `style` declarations in order. Entities are decoded before the
-    /// split: Word writes `font-family:&quot;Calibri&quot;`, whose `;` ends
-    /// no declaration.
+    /// Its `style` declarations in order.
     fn style(self) -> Vec<(String, String)> {
         let Source::Element(e) = self else {
             return Vec::new();
         };
-        decode_xml_entities(raw_attr(e, "style").unwrap_or(""))
+        decode_char_refs(raw_attr(e, "style").unwrap_or(""))
             .split(';')
             .filter_map(|d| d.split_once(':'))
             .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
@@ -467,7 +465,7 @@ pub(crate) struct VmlTextPath {
 impl VmlTextPath {
     /// The text path `textpath` sets, `None` when its `string` is empty.
     fn read(textpath: &RawXmlElement) -> Option<Self> {
-        let text = decode_xml_entities(raw_attr(textpath, "string").unwrap_or("").trim());
+        let text = decode_char_refs(raw_attr(textpath, "string").unwrap_or("").trim());
         if text.is_empty() {
             return None;
         }
@@ -477,7 +475,7 @@ impl VmlTextPath {
             bold: false,
             italic: false,
         };
-        for part in decode_xml_entities(raw_attr(textpath, "style").unwrap_or("")).split(';') {
+        for part in decode_char_refs(raw_attr(textpath, "style").unwrap_or("")).split(';') {
             let Some((key, value)) = part.split_once(':') else {
                 continue;
             };

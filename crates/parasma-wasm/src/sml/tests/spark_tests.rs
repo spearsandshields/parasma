@@ -373,7 +373,7 @@ fn a_sparkline_without_a_range() {
 }
 
 /// The file can write its elements with other prefixes or with none, and a colour as an element
-/// with an end tag. The first of two sparklines in a cell counts, and what lacks a cell or a group
+/// with an end tag, and its texts in any way (XML 1.0 §4.1, §2.7). The first of two sparklines in a cell counts, and what lacks a cell or a group
 /// is none.
 #[test]
 fn how_the_file_is_written() {
@@ -385,7 +385,9 @@ fn how_the_file_is_written() {
     let twice = extensions(&(group(COLUMN, &[("S1!A1:B1", "B2"), ("S1!A1", "B2")]) + &group("", &[("S1!A1:B1", "B2")])));
     let odd = extensions(&("<x14:sparkline><xm:f>S1!A1</xm:f><xm:sqref>B2</xm:sqref></x14:sparkline>".to_string() + &group(COLUMN, &[("S1!A1", ""), ("S1!A1", "XFE1"), ("S1!A1:B1", "B2")])));
     let beside_rules = r#"<conditionalFormatting sqref="A1"><cfRule type="colorScale" priority="1"><colorScale><cfvo type="min"/><cfvo type="max"/><color rgb="FFFFFFFF"/><color rgb="FF00FF00"/></colorScale></cfRule></conditionalFormatting>"#.to_string() + &plain;
-    for more in [&plain, &bare, &open, &twice, &odd, &beside_rules] {
+    let escaped = plain.replace("S1!A1:B1", "&#83;1!<![CDATA[A1:B1]]>").replace("$B$2", "<![CDATA[$B]]>&#x24;2");
+    assert_ne!(escaped, plain);
+    for more in [&plain, &bare, &open, &twice, &odd, &beside_rules, &escaped] {
         let r = workbook(&[sheet(&[row], more)]);
         assert_eq!((heights(&r, 13.0), colors(&r)), (vec![1.0, 13.0], vec![SERIES.to_string(); 2]), "{more}");
     }

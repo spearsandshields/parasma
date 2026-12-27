@@ -590,6 +590,22 @@ pub(super) fn next_tag(b: &[u8], mut i: usize) -> Option<(usize, usize)> {
     }
 }
 
+/// The text in `xml` from `at` to the next tag, with its references read and with what stands
+/// in CDATA (XML 1.0 §2.4, §2.7). None of it if it is not UTF-8.
+pub(super) fn text_at(xml: &[u8], mut at: usize) -> String {
+    let as_text = |bytes| std::str::from_utf8(bytes).unwrap_or_default();
+    let mut text = String::new();
+    loop {
+        let end = xml[at..].iter().position(|&c| c == b'<').map_or(xml.len(), |len| at + len);
+        text += &ooxml_xml::unescape(as_text(&xml[at..end]));
+        let Some(next) = skip_special(xml, end) else { return text };
+        if let Some(raw) = xml[end..next].strip_prefix(b"<![CDATA[") {
+            text += as_text(raw.strip_suffix(b"]]>").unwrap_or(raw));
+        }
+        at = next;
+    }
+}
+
 /// The local name in the tag that `b` begins with, and whether it is an end tag.
 pub(super) fn tag_name(b: &[u8]) -> (&[u8], bool) {
     let ends = b.starts_with(b"</");
@@ -796,6 +812,22 @@ mod tests {
 
     fn build(body: &str) -> SheetIndex {
         SheetIndex::build("T".into(), ws(body), &Default::default(), &[]).expect("index build")
+    }
+
+    #[test]
+    fn a_text_ends_with_the_next_tag() {
+        for (xml, text) in [
+            ("a &#65;&lt;</f>b", "a A<"),
+            ("a<![CDATA[<&#65;>]]>b<!-- c -->d<?e f?>&amp;<g/>h", "a<&#65;>bd&"),
+            ("<f/>a", ""),
+            ("a", "a"),
+            ("a<![CDATA[b", "ab"),
+            ("a<!-- b", "a"),
+            ("", ""),
+        ] {
+            assert_eq!(text_at(xml.as_bytes(), 0), text, "{xml}");
+        }
+        assert_eq!(text_at(b"\xff<f/>", 0), "");
     }
 
     #[test]

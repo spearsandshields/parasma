@@ -13,6 +13,7 @@ use std::rc::Rc;
 
 use ooxml_wml::ext::{BodyExt, SectionPropertiesExt};
 use ooxml_wml::types::{BlockContent, FootnoteEndnote, HeaderFooterRef, RunContent, STNumberFormat};
+use ooxml_xml::attribute_text;
 
 use crate::chart::Charts;
 use crate::engine::fonts::ThemeFonts;
@@ -466,7 +467,7 @@ pub(crate) fn settings_value(settings_xml: &str, name: &str) -> Option<Option<St
             Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == name.as_bytes() => {
                 return Some(e.attributes().flatten()
                     .find(|a| a.key.local_name().as_ref() == b"val")
-                    .and_then(|a| a.unescape_value().ok().map(|v| v.into_owned())));
+                    .map(|a| attribute_text(&a.value).into_owned()));
             }
             Ok(Event::Eof) | Err(_) => return None,
             _ => {}

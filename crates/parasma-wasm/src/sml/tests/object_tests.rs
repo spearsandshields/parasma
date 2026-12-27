@@ -231,6 +231,19 @@ fn from_to(from: (u32, i64, u32, i64), to: (u32, i64, u32, i64), what: &str) -> 
 
 /// An offset ends at the edge of its column or row, for all kinds of objects. One before
 /// the cell counts.
+/// The numbers of an anchor are text, which can stand there in any way (XML 1.0 §4.1, §2.7).
+#[test]
+fn an_anchor_can_be_written_in_any_way() {
+    let plain = from_to((1, 5, 1, 2), (3, 0, 4, 10), &rect(RED));
+    let lies = on_grid(&cells("A1"), &plain);
+    assert_eq!(lies.len(), 1);
+    for (digit, written) in [("1", "<![CDATA[1]]>"), ("1", "&#49;"), ("3", " <!-- -->3")] {
+        let changed = plain.replace(&format!("<xdr:col>{digit}</xdr:col>"), &format!("<xdr:col>{written}</xdr:col>"));
+        assert_ne!(changed, plain);
+        assert_eq!(on_grid(&cells("A1"), &changed), lies, "{written}");
+    }
+}
+
 #[test]
 fn an_offset_does_not_leave_its_cell() {
     let anchors = [

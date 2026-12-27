@@ -110,6 +110,16 @@ fn a_note_has_its_author_and_its_text() {
     assert_eq!(said(&r), expected);
 }
 
+/// XML 1.0 §2.7: what stands in CDATA is text too.
+#[test]
+fn notes_and_threads_can_stand_in_cdata() {
+    let notes = notes_part("<author><![CDATA[Ann & Co]]></author>", r#"<comment ref="A1" authorId="0"><text><t>a <![CDATA[<b> &amp;]]> c</t></text></comment>"#);
+    assert_eq!(said(&noted("", "", &notes)), ["0 0!A1 Ann & Co: a <b> &amp; c"]);
+    let thread = threads_part(r#"<threadedComment ref="A1" id="{a}"><text>x<![CDATA[ < ]]>y</text></threadedComment>"#);
+    let r = opened(&[("", sheet("", ""), BOTH)], &[("xl/comments1.xml", &notes_on("A1")), ("xl/threadedComments/threadedComment1.xml", &thread)]);
+    assert_eq!(said(&r), ["0 0!A1 : x < y"]);
+}
+
 #[test]
 fn a_thread_stands_in_place_of_its_note() {
     let threads = [

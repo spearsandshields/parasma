@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use ooxml_dml::types::{CTTextListStyle, EGTextRun, TextParagraph};
 use ooxml_opc::rels_path_for;
-use ooxml_xml::{RawXmlElement, RawXmlNode};
+use ooxml_xml::RawXmlElement;
 
 use super::deck::Slide;
 use super::inherit::rules;
@@ -24,7 +24,7 @@ use super::REL_SLIDE;
 use crate::engine::fonts::FontCache;
 use crate::engine::fragment::FragPara;
 use crate::engine::opc::{part_key, OpcPackage};
-use crate::engine::raw_xml::{child, decode_char_refs, elements, first_chars, raw_attr, raw_children, xml_local_name};
+use crate::engine::raw_xml::{child, decode_char_refs, elements, first_chars, own_text, raw_attr, raw_children, xml_local_name};
 use crate::engine::repack::keep_parts;
 use crate::engine::text_body::{read_blank_too, settle_links, BodyTheme, TextStyleChain};
 use crate::engine::typed_xml::parse_as;
@@ -340,11 +340,6 @@ fn read_comment(cm: &RawXmlElement, authors: &HashMap<String, Rc<Author>>) -> Sl
         text: child(cm, "text").map(own_text).or_else(|| child(cm, "txBody").map(body_text)).unwrap_or_default(),
         answers: None,
     }
-}
-
-fn own_text(element: &RawXmlElement) -> String {
-    let text = |node: &RawXmlNode| if let RawXmlNode::Text(text) = node { Some(text.clone()) } else { None };
-    element.children.iter().filter_map(text).collect()
 }
 
 /// The letters of a text in DrawingML (`a:p`, §21.1.2.2.6), a line for each paragraph.

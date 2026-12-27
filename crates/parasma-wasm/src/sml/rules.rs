@@ -39,7 +39,7 @@ use super::format::{CellFormats, NumberFormats};
 use super::formula::{Cells, Formula};
 use super::grid::col_letters;
 use super::icons::{Icon, Icons};
-use super::index::{attr_bool_on, attr_val, next_tag, tag_name, SheetIndex};
+use super::index::{attr_bool_on, attr_val, next_tag, tag_name, text_at, SheetIndex};
 use super::limit::Limit;
 use super::look::Dxf;
 use super::merges::{by_first_row, parse_merge_ref, MergeRegion};
@@ -417,7 +417,7 @@ struct Draft<'x> {
     colors: Vec<(&'x [u8], String)>,
     /// The tag of a bar, and the id by which the newer part of the file adds to it.
     bar: Option<&'x str>,
-    id: Option<&'x str>,
+    id: Option<String>,
     /// The tag of an icon set, and those of the icons that the rule chooses by itself.
     icon_set: Option<&'x str>,
     icons: Vec<&'x str>,
@@ -544,9 +544,9 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, names: &Names, form
     // Each rule with its priority and the place of its areas in `blocks`.
     let mut found: Vec<(i32, usize, Rule)> = Vec::new();
     let mut blocks: Vec<Vec<MergeRegion>> = Vec::new();
-    let (mut drafts, mut sqref): (Vec<Draft>, _) = (Vec::new(), "");
+    let (mut drafts, mut sqref): (Vec<Draft>, _) = (Vec::new(), String::new());
     // The places in `found` of the bars of the main part, by their ids.
-    let (mut bars, mut is_newer): (HashMap<&str, usize>, _) = (HashMap::new(), false);
+    let (mut bars, mut is_newer): (HashMap<String, usize>, _) = (HashMap::new(), false);
     let from_right = LazyCell::new(|| is_right_to_left(&index.xml[..index.sheet_data.start]));
     let (mut from, mut dxf_from, mut areas_left, mut parts_left) = (0, None, MOST_AREAS, MOST_PARTS);
     let (no_styles, patterns) = (Stylesheet::default(), Cell::new(MOST_PATTERNS));
@@ -556,18 +556,18 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, names: &Names, form
     while let Some((start, end)) = next_tag(xml, from) {
         from = end + 1;
         let Ok(tag) = std::str::from_utf8(&xml[start..from]) else { continue };
-        let content = || xml[from..].split(|&byte| byte == b'<').next().and_then(|text| std::str::from_utf8(text).ok()).unwrap_or("");
+        let content = || text_at(xml, from);
         match tag_name(tag.as_bytes()) {
             (b"sparklineGroups", false) => sparks = sparks.or(Some(index.sheet_data.end + from)),
             // Around all rules of the part that Excel 2010 added.
             (b"conditionalFormattings", false) => is_newer = true,
-            (b"conditionalFormatting", false) => sqref = attr_val(tag, "sqref").unwrap_or(""),
+            (b"conditionalFormatting", false) => sqref = decode_char_refs(attr_val(tag, "sqref").unwrap_or("")),
             (b"cfRule", false) if found.len() + drafts.len() < MOST_RULES => {
                 drafts.push(Draft { tag, ..Draft::default() });
             }
             (b"formula" | b"f", false) => {
                 let Some(rule) = drafts.last_mut() else { continue };
-                let formula = decode_char_refs(content());
+                let formula = content();
                 // The value of a point stands inside it in the part that Excel 2010 added.
                 match rule.points.last_mut() {
                     Some((_, value)) => *value = formula,
@@ -598,7 +598,7 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, names: &Names, form
             }
             (b"id", false) => {
                 let Some(rule) = drafts.last_mut() else { continue };
-                rule.id = Some(content().trim());
+                rule.id = Some(content().trim().to_string());
             }
             (b"dxf", false) => dxf_from = Some(start),
             (b"dxf", true) => {

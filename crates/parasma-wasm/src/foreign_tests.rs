@@ -252,6 +252,46 @@ fn a_character_can_be_written_as_its_number() {
     assert_eq!(workbook(styles, "", r#"<row r="1"><c r="A1" s="1"><v>5</v></c></row>"#, "").text(), "5 \u{20AC} &amp;");
     let bullet = deck(&shape(r#"<a:p><a:pPr marL="342900" indent="-342900"><a:buChar char="&#8364;"/></a:pPr><a:r><a:t>x</a:t></a:r></a:p>"#));
     assert_eq!(bullet.text(), "\u{20AC}|x");
+    let words = document(r##"<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape type="#_x0000_t136" style="width:60pt;height:&#50;0pt"><v:textpath string="5 &#8364; &#x26; &amp;amp;"/></v:shape></w:pict></w:r></w:p>"##);
+    assert_eq!(words.text(), shown);
+}
+
+/// XML 1.0 §2.7: what stands in CDATA is text, and nothing in it is markup.
+#[test]
+fn a_text_can_stand_in_cdata() {
+    let text = "a <![CDATA[<b> &amp; ]]>&amp; c";
+    let shown = "a <b> &amp; & c";
+    let word = document(&paragraph(text));
+    let slide = deck(&shape(&format!("<a:p><a:r><a:t>{text}</a:t></a:r></a:p>")));
+    assert_eq!(word.text().replace('|', ""), shown);
+    assert_eq!(slide.text().replace('|', ""), shown);
+    let cells = format!(r#"<row r="1"><c r="A1" t="s"><v><![CDATA[0]]></v></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>{text}</t></is></c></row><row r="3"><c r="A3" t="str"><v>{text}</v></c></row>"#);
+    let book = workbook("", &format!("<si><t>{text}</t></si>"), &cells, "");
+    assert_eq!(book.text(), [shown; 3].join("|"));
+}
+
+/// The rules of a sheet are read from its markup as it is written.
+#[test]
+fn the_formula_of_a_rule_can_be_written_in_any_way() {
+    let styles = r#"<dxfs><dxf><fill><patternFill><bgColor rgb="FF00FF00"/></patternFill></fill></dxf></dxfs>"#;
+    let colored = |formula: &str, cells: &str| {
+        let rule = format!(r#"<conditionalFormatting sqref="A1"><cfRule type="expression" dxfId="0" priority="1"><formula>{formula}</formula></cfRule></conditionalFormatting>"#);
+        let newer = format!(r#"<extLst><ext><x14:conditionalFormattings xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:conditionalFormatting><x14:cfRule type="expression" priority="1"><xm:f>{formula}</xm:f><x14:dxf><fill><patternFill><bgColor rgb="FF00FF00"/></patternFill></fill></x14:dxf></x14:cfRule><xm:sqref>{cells}</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>"#);
+        [rule, newer].map(|after| workbook(styles, "", &numbers(1), &after).draws("#00ff00"))
+    };
+    assert_eq!(colored("A1&lt;2", "A1"), [true; 2]);
+    assert_eq!(colored("A1&lt;1", "A1"), [false; 2]);
+    assert_eq!(colored("&#65;1&#x3C;2", "&#x41;1"), [true; 2]);
+    assert_eq!(colored("<![CDATA[A1<2]]>", "<![CDATA[A1]]>"), [true; 2]);
+}
+
+/// Neither the styles of a document nor its properties are needed to read it.
+#[test]
+fn a_document_opens_without_the_parts_that_it_only_names() {
+    let names = [("s", "styles", "styles.xml"), ("t", "settings", "settings.xml"), ("n", "numbering", "numbering.xml"), ("f", "footnotes", "footnotes.xml")];
+    let xml = format!("<w:document {NAMES}><w:body>{}</w:body></w:document>", paragraph("whole"));
+    let file = File::new("word/document.xml", "wordprocessingml.document", &[("word/document.xml", &xml)], &names);
+    assert_eq!(file.text(), "whole");
 }
 
 // ─── Something is missing ───────────────────────────────────────────────────

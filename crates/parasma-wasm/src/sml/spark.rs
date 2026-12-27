@@ -11,19 +11,17 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::f64::consts::TAU;
-use std::ops::Range;
 
 use ooxml_sml::types::Color;
 use wasm_bindgen::JsValue;
 
 use crate::cull::Rect;
 use crate::engine::paint::Painter;
-use crate::engine::raw_xml::decode_char_refs;
 use crate::engine::transform::Xywh;
 use crate::engine::typed_xml::read_first;
 
 use super::grid::SheetPage;
-use super::index::{attr_bool_on, attr_val, next_tag, tag_name, SheetIndex};
+use super::index::{attr_bool_on, attr_val, next_tag, tag_name, text_at, SheetIndex};
 use super::links::area;
 use super::merges::{AreaOf, MergeRegion};
 use super::model::{CellValue, ColorCtx};
@@ -109,12 +107,13 @@ struct Group {
     shows_axis: bool,
     shows_hidden: bool,
     from_right: bool,
-    /// Where the range with the days of its points stands in the file, if they are placed by days.
-    days: Option<Range<u32>>,
+    /// Where the range with the days of its points begins in the file ([`text_at`]), if they are
+    /// placed by days.
+    days: Option<u32>,
 }
 
 impl Group {
-    fn read(tag: &str) -> Self {
+    fn read(tag: &str, after: u32) -> Self {
         let number = |name: &str| attr_val(tag, name)?.trim().parse().ok().filter(|number: &f64| number.is_finite());
         let end = |kind: &str, at: &str| match attr_val(tag, kind) {
             Some("group") => End::OfGroup,
@@ -139,7 +138,7 @@ impl Group {
             shows_axis: attr_bool_on(tag, "displayXAxis"),
             shows_hidden: attr_bool_on(tag, "displayHidden"),
             from_right: attr_bool_on(tag, "rightToLeft"),
-            days: attr_bool_on(tag, "dateAxis").then_some(0..0),
+            days: attr_bool_on(tag, "dateAxis").then_some(after),
         }
     }
 }
@@ -150,8 +149,8 @@ struct Spark {
     cell: (u32, u32),
     /// The place of its group.
     group: usize,
-    /// Where its range stands in the file. One whose cells were deleted has none.
-    data: Option<Range<u32>>,
+    /// Where its range begins in the file. One whose cells were deleted has none.
+    data: Option<u32>,
 }
 
 /// The sparklines of a sheet.
@@ -202,22 +201,21 @@ pub(super) fn read_sparks(index: &mut SheetIndex, sheet: usize, mut from: usize,
     while let Some((start, end)) = next_tag(xml, from) {
         from = end + 1;
         let Ok(tag) = std::str::from_utf8(&xml[start..from]) else { continue };
-        let content = || from as u32..(from + xml[from..].iter().position(|&byte| byte == b'<').unwrap_or(0)) as u32;
         match tag_name(tag.as_bytes()) {
             (b"sparklineGroups", true) => break,
             (b"sparklineGroup", false) => {
-                (group, place) = (Some(Group::read(tag)), groups.len());
+                (group, place) = (Some(Group::read(tag, from as u32)), groups.len());
                 is_inside = false;
             }
             (b"sparkline", ends) => (is_inside, data) = (!ends, None),
-            (b"f", false) if is_inside => data = Some(content()),
+            (b"f", false) if is_inside => data = Some(from as u32),
             (b"f", false) => {
                 if let Some(days) = group.as_mut().and_then(|group| group.days.as_mut()) {
-                    *days = content();
+                    *days = from as u32;
                 }
             }
             (b"sqref", false) if is_inside => {
-                let Some(cell) = text_at(xml, &content()).and_then(|text| area(text.split_whitespace().next()?)) else { continue };
+                let Some(cell) = text_at(xml, from).split_whitespace().next().and_then(area) else { continue };
                 groups.extend(group.take());
                 if place < groups.len() {
                     list.push(Spark { cell: cell.first(), group: place, data: data.take() });
@@ -237,11 +235,6 @@ pub(super) fn read_sparks(index: &mut SheetIndex, sheet: usize, mut from: usize,
     list.sort_by_key(|spark| spark.cell);
     list.dedup_by_key(|spark| spark.cell);
     index.sparks = Sparks { sheet, groups, list, drawn: OnceCell::new() }.into();
-}
-
-/// What stands at a place in the file.
-fn text_at(xml: &[u8], at: &Range<u32>) -> Option<String> {
-    std::str::from_utf8(&xml[at.start as usize..at.end as usize]).ok().map(decode_char_refs)
 }
 
 /// What a cell of a range is for a sparkline.
@@ -406,8 +399,8 @@ impl SmlRenderer {
     ///
     /// Whole columns and rows end with what their sheet has. Declared, not measured in Excel: any
     /// other range counts with all its cells, so that those that are yet to be filled leave room.
-    fn spark_series(&self, own: usize, at: &Range<u32>, looks: &mut usize, cells: &mut u64) -> Series {
-        let Some(text) = text_at(&self.indexes[own].xml, at) else { return Series::Unknown };
+    fn spark_series(&self, own: usize, at: u32, looks: &mut usize, cells: &mut u64) -> Series {
+        let text = text_at(&self.indexes[own].xml, at as usize);
         if text.trim().is_empty() || text.contains("#REF!") {
             return Series::None;
         }
@@ -433,9 +426,9 @@ impl SmlRenderer {
         let Sparks { groups, list, .. } = &*self.indexes[own].sparks;
         // The range of each sparkline, and then the days of each group.
         let (mut looks, mut cells) = (MOST_LOOKED_AT, MOST_CELLS);
-        let texts = list.iter().map(|spark| &spark.data).chain(groups.iter().map(|group| &group.days));
+        let texts = list.iter().map(|spark| spark.data).chain(groups.iter().map(|group| group.days));
         let mut all: Vec<Series> =
-            texts.map(|at| at.as_ref().map_or(Series::None, |at| self.spark_series(own, at, &mut looks, &mut cells))).collect();
+            texts.map(|at| at.map_or(Series::None, |at| self.spark_series(own, at, &mut looks, &mut cells))).collect();
         let shows_hidden = |place: usize| list.get(place).is_none_or(|spark| groups[spark.group].shows_hidden);
 
         let mut areas: Vec<Vec<AreaOf>> = vec![Vec::new(); self.indexes.len()];

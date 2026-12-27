@@ -1033,6 +1033,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_names_of_the_fonts_of_a_theme_are_read_with_their_references() {
+        let xml = r#"<a:majorFont><a:latin typeface="R&amp;D"/><a:ea typeface="&#x5B8B;&#20307;"/><a:cs typeface=""/></a:majorFont>"#;
+        let fonts = ThemeFontScheme::read(xml);
+        assert_eq!(fonts.major_latin.as_deref(), Some("R&D"));
+        assert_eq!(fonts.major_ea.as_deref(), Some("宋体"));
+        assert_eq!((fonts.major_cs.as_deref(), fonts.minor_latin), (Some(""), None));
+    }
+
+    #[test]
     fn a_number_of_a_list_reads_as_its_kind_says() {
         let kinds = [
             ("arabicPeriod", 1, "1."),

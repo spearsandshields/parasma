@@ -140,10 +140,12 @@ impl Charts {
             }
             seen.push(part.as_ptr());
             let xml = String::from_utf8_lossy(part);
+            // The letters of its texts, which can stand there as references.
+            let letters = ooxml_xml::unescape(&xml);
             let scripts = [
                 ("<a:latin ", Some("+mn-lt"), None),
-                ("<a:ea ", Some("+mn-ea").filter(|_| fonts::text_has_east_asia(&xml)), Some(fonts::DEFAULT_EAST_ASIA_FAMILY)),
-                ("<a:cs ", Some("+mn-cs").filter(|_| fonts::text_has_complex(&xml)), Some(fonts::DEFAULT_COMPLEX_FAMILY)),
+                ("<a:ea ", Some("+mn-ea").filter(|_| fonts::text_has_east_asia(&letters)), Some(fonts::DEFAULT_EAST_ASIA_FAMILY)),
+                ("<a:cs ", Some("+mn-cs").filter(|_| fonts::text_has_complex(&letters)), Some(fonts::DEFAULT_COMPLEX_FAMILY)),
             ];
             for (tag, minor, none) in scripts {
                 let Some(minor) = minor else { continue };

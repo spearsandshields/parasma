@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use ooxml_dml::types::{CTStyleMatrix, EGFillProperties, EGLineDashProperties};
+use ooxml_xml::attribute_text;
 
 use super::color::extract_theme_color_hex;
 use super::raw_shape::key_picture;
@@ -117,13 +118,13 @@ impl ThemeFonts {
                             b"hyperlink" => "hlink", b"followedHyperlink" => "folHlink",
                             _ => continue,
                         };
-                        let slot = match a.unescape_value().ok().as_deref() {
-                            Some("dark1") => "dk1", Some("light1") => "lt1",
-                            Some("dark2") => "dk2", Some("light2") => "lt2",
-                            Some("accent1") => "accent1", Some("accent2") => "accent2",
-                            Some("accent3") => "accent3", Some("accent4") => "accent4",
-                            Some("accent5") => "accent5", Some("accent6") => "accent6",
-                            Some("hyperlink") => "hlink", Some("followedHyperlink") => "folHlink",
+                        let slot = match &*attribute_text(&a.value) {
+                            "dark1" => "dk1", "light1" => "lt1",
+                            "dark2" => "dk2", "light2" => "lt2",
+                            "accent1" => "accent1", "accent2" => "accent2",
+                            "accent3" => "accent3", "accent4" => "accent4",
+                            "accent5" => "accent5", "accent6" => "accent6",
+                            "hyperlink" => "hlink", "followedHyperlink" => "folHlink",
                             _ => continue,
                         };
                         self.mapping.insert(key.to_owned(), slot.to_owned());
@@ -271,7 +272,7 @@ pub(crate) fn theme_font_bidi_language(settings_xml: &str) -> Option<String> {
             Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == b"themeFontLang" => {
                 return e.attributes().flatten()
                     .find(|a| a.key.local_name().as_ref() == b"bidi")
-                    .and_then(|a| a.unescape_value().ok().map(|v| v.into_owned()));
+                    .map(|a| attribute_text(&a.value).into_owned());
             }
             Ok(Event::Eof) | Err(_) => return None,
             _ => {}
@@ -308,7 +309,7 @@ fn font_collection(theme_xml: &str, name: &[u8], script: Option<&str>) -> (Optio
             Ok(Event::Start(e) | Event::Empty(e)) if inside => {
                 let attr = |key: &[u8]| e.attributes().flatten()
                     .find(|a| a.key.local_name().as_ref() == key)
-                    .and_then(|a| a.unescape_value().ok().map(|v| v.into_owned()))
+                    .map(|a| attribute_text(&a.value).into_owned())
                     .filter(|v| !v.is_empty());
                 match e.local_name().as_ref() {
                     b"latin" => latin = attr(b"typeface"),

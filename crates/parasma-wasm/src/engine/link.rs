@@ -20,11 +20,11 @@ pub(crate) fn link_target(kind: &str, target: &str) -> Option<Rc<str>> {
 }
 
 /// The link to the target of a relationship (Part 2 §9.3) and the place `location` in it
-/// (§18.3.1.47), both as the markup has them. Without a target it leads to a place in the
+/// (§18.3.1.47), which is as the markup has it. Without a target it leads to a place in the
 /// document itself, and so does a target that is a mere fragment, whatever its mode says:
 /// programs that write a workbook spell the links of shapes that way.
 pub(crate) fn link_to(target: Option<&str>, location: Option<&str>) -> Option<Rc<str>> {
-    link_of(target.map(decode_char_refs), location.map(decode_char_refs))
+    link_of(target.map(str::to_string), location.map(decode_char_refs))
 }
 
 /// The same for two that are text already.
@@ -50,7 +50,7 @@ mod tests {
     fn a_link_is_an_address_or_a_place_in_the_document() {
         let to = |target, location| link_to(target, location).as_deref().map(str::to_string);
         let is = |link: &str| Some(link.to_string());
-        assert_eq!(to(Some("https://a.test/?x=1&amp;y=2"), None), is("url:https://a.test/?x=1&y=2"));
+        assert_eq!(to(Some("https://a.test/?x=1&y=&lt;2"), Some("a&amp;b")), is("url:https://a.test/?x=1&y=&lt;2#a&b"));
         assert_eq!(to(Some("https://a.test/b"), Some("part")), is("url:https://a.test/b#part"));
         assert_eq!(to(Some("https://a.test/b#c"), Some("part")), is("url:https://a.test/b#c"));
         assert_eq!(to(None, Some("'My Sheet'!A1")), is("anchor:'My Sheet'!A1"));

@@ -303,7 +303,7 @@ impl<'a> Attached<'a> {
             return raw_attr(self.data, name);
         }
         let value = child(self.data, name)?.children.iter().find_map(|node| match node {
-            RawXmlNode::Text(text) => Some(text.trim()),
+            RawXmlNode::Text(text) | RawXmlNode::CData(text) => Some(text.trim()).filter(|text| !text.is_empty()),
             _ => None,
         });
         Some(value.unwrap_or_default())
@@ -431,7 +431,7 @@ impl<'a> Attached<'a> {
 /// The font of a part of a caption.
 #[derive(Clone)]
 struct Font<'a> {
-    face: &'a str,
+    face: Cow<'a, str>,
     size_pt: f64,
     bold: bool,
     italic: bool,
@@ -442,14 +442,14 @@ struct Font<'a> {
 
 impl Default for Font<'_> {
     fn default() -> Self {
-        Font { face: FACE, size_pt: SIZE_PT, bold: false, italic: false, underline: false, strike: false, color: None }
+        Font { face: FACE.into(), size_pt: SIZE_PT, bold: false, italic: false, underline: false, strike: false, color: None }
     }
 }
 
 impl<'a> Font<'a> {
     fn piece(&self, text: String) -> Piece<'a> {
-        let Font { face, size_pt, bold, italic, underline, strike, ref color } = *self;
-        Piece { text: text.into(), face: face.into(), size_pt, bold, italic, underline, strike, color: color.clone().map(Cow::Owned) }
+        let Font { ref face, size_pt, bold, italic, underline, strike, ref color } = *self;
+        Piece { text: text.into(), face: face.clone(), size_pt, bold, italic, underline, strike, color: color.clone().map(Cow::Owned) }
     }
 }
 
@@ -466,7 +466,7 @@ fn end_line(line: &mut Vec<Piece>) {
 fn html<'a>(element: &'a RawXmlElement, font: Font<'a>, out: &mut Vec<Piece<'a>>) {
     for node in &element.children {
         match node {
-            RawXmlNode::Text(text) => {
+            RawXmlNode::Text(text) | RawXmlNode::CData(text) => {
                 let mut ends_in_space = out.last().is_none_or(|last| last.text.ends_with([' ', '\n']));
                 let mut line = String::new();
                 for c in text.chars() {
@@ -495,7 +495,7 @@ fn html<'a>(element: &'a RawXmlElement, font: Font<'a>, out: &mut Vec<Piece<'a>>
                     "u" => font.underline = true,
                     "s" => font.strike = true,
                     "font" => {
-                        font.face = raw_attr(element, "face").unwrap_or(font.face);
+                        font.face = raw_attr(element, "face").map_or(font.face, |face| ooxml_xml::unescape(face));
                         let size = raw_attr(element, "size").and_then(|size| size.parse::<f64>().ok());
                         font.size_pt = size.map(|size| size / 20.0).filter(|size| (1.0..=409.0).contains(size)).unwrap_or(font.size_pt);
                         font.color = raw_attr(element, "color").and_then(vml_color).or(font.color);

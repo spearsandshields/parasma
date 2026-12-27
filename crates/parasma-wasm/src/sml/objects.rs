@@ -11,7 +11,7 @@ use std::cell::{OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
 use ooxml_dml::types::{STSchemeColorVal, ShapeStyle};
-use ooxml_xml::{RawXmlElement, RawXmlNode};
+use ooxml_xml::RawXmlElement;
 use quick_xml::events::Event;
 use wasm_bindgen::JsValue;
 
@@ -25,7 +25,7 @@ use crate::engine::fonts::{parse_theme_fonts, FontCache, ThemeFonts};
 use crate::engine::images::{draw_picture, PictureStyle};
 use crate::engine::paint::Painter;
 use crate::engine::raw_shape::{child_space, emu_pair, group_fill, key_picture, member_click, member_is_hidden, pic_style, scheme_hex, shape_props, xfrm_of};
-use crate::engine::raw_xml::{child, elements, raw_attr, understood, xml_local_name};
+use crate::engine::raw_xml::{child, elements, own_text, raw_attr, understood, xml_local_name};
 use crate::engine::shape::{has_reflection, GroupFill, ShapePaint, ShapeProps};
 use crate::engine::text_body::BodyTheme;
 use crate::engine::transform::{EmuBox, GroupTransform, Transform, Xywh};
@@ -351,14 +351,9 @@ pub(super) fn place_between(anchor: &RawXmlElement, ext: Option<(i64, i64)>) -> 
 /// The point can be one past the last column or row, where a picture ends that reaches
 /// the edge of the sheet.
 fn anchor_point(element: &RawXmlElement) -> Option<AnchorPoint> {
-    let text = |name| {
-        child(element, name)?.children.iter().find_map(|node| match node {
-            RawXmlNode::Text(text) => Some(text.trim()),
-            _ => None,
-        })
-    };
-    let index = |name, most| text(name)?.parse().ok().filter(|&i: &u32| i <= most);
-    let offset = |name| text(name).and_then(|text| text.parse().ok()).unwrap_or(0);
+    let text = |name| child(element, name).map(own_text);
+    let index = |name, most| text(name)?.trim().parse().ok().filter(|&i: &u32| i <= most);
+    let offset = |name| text(name).and_then(|text| text.trim().parse().ok()).unwrap_or(0);
     Some(AnchorPoint {
         col: index("col", MAX_ADDRESSABLE_COL)?,
         col_off: offset("colOff"),

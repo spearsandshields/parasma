@@ -13,7 +13,7 @@ use std::rc::Rc;
 use ooxml_sml::types::RichString;
 
 use super::grid::{visible_bands, SheetPage};
-use super::index::{attr_val, next_tag, starts_text, tag_name, SheetIndex};
+use super::index::{attr_val, next_tag, starts_text, tag_name, text_at, SheetIndex};
 use super::merges::Merges;
 use super::model::parse_a1;
 use super::text::{self, CellString};
@@ -90,8 +90,7 @@ impl<'a> Tag<'a> {
         if self.text.ends_with("/>") {
             return String::new();
         }
-        let text = xml[self.after..].split(|&b| b == b'<').next().unwrap_or_default();
-        decoded(std::str::from_utf8(text).unwrap_or_default(), most)
+        first_chars(&text_at(xml, self.after), most).to_string()
     }
 }
 

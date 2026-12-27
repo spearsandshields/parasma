@@ -1,34 +1,33 @@
 //! Reading the markup the parser keeps raw (`ooxml_xml::RawXmlElement`, and
 //! attribute text it hands through undecoded), whatever the format: an
 //! element's or attribute's local name, an attribute or the children by local
-//! name, and the decoding of XML entities and character references. Word's
-//! drawings and legacy shapes, list level text, field instructions and form
-//! field properties, PowerPoint bullet characters and Excel number formats and
-//! sheet names all arrive this way.
+//! name, and the reading of references. Word's drawings and legacy shapes, form
+//! field properties, the comments on slides and whatever is looked up in the
+//! markup of a sheet or a theme arrive this way.
 
 pub(crate) fn xml_local_name(s: &str) -> &str {
     s.rsplit_once(':').map(|(_, l)| l).unwrap_or(s)
 }
 
-/// Decode the FIVE predefined XML entities that survive in raw (unparsed)
-/// attribute values; numeric character references stay verbatim. Critical for
-/// VML CSS `style`: Word writes `font-family:&quot;Calibri&quot;`, and
-/// `&quot;` *ends in a semicolon* — splitting the style on `;` before decoding
-/// shreds the entity (and yields an invalid font string). Single-pass, so an
-/// already-decoded `&` is never re-expanded (`&amp;quot;` → `&quot;`) — the
-/// property the retired replace-chain spelling got from ordering `&amp;` last
-/// (equivalence pinned by `unified_decoder_matches_the_retired_replace_chain`).
-pub(crate) fn decode_xml_entities(s: &str) -> String {
-    decode(s, false)
+/// `s` as text: its character references and the five named ones of XML are read
+/// (XML 1.0 §4.1, §4.6), each once, and what is none of these stays as it is written, as do
+/// those to a character that XML does not allow. No other entity is known, and none is
+/// expanded. For what is read from the markup as it stands there, or kept raw: the generated
+/// types have text already.
+///
+/// Whatever splits such a value does so afterwards: Word writes `font-family:&quot;Calibri&quot;`
+/// in a style, and that `;` ends no declaration.
+pub(crate) fn decode_char_refs(s: &str) -> String {
+    ooxml_xml::unescape(s).into_owned()
 }
 
-/// Decode the five named entities PLUS decimal/hex numeric character
-/// references (`&#8226;` / `&#x2022;`). A malformed/unknown reference emits
-/// the `&` and rescans from the next char (`a&unknown;b` stays verbatim).
-/// For values that are read from the markup as it is written, or kept raw. Those of
-/// the generated types have their references read.
-pub(crate) fn decode_char_refs(s: &str) -> String {
-    decode(s, true)
+/// The text of `element`: that between its children too, and that in CDATA (XML 1.0 §2.7).
+pub(crate) fn own_text(element: &ooxml_xml::RawXmlElement) -> String {
+    let texts = element.children.iter().filter_map(|node| match node {
+        ooxml_xml::RawXmlNode::Text(text) | ooxml_xml::RawXmlNode::CData(text) => Some(&**text),
+        _ => None,
+    });
+    texts.collect()
 }
 
 /// The start of `text`: its first `most` characters, cut between two of them.
@@ -37,56 +36,6 @@ pub(crate) fn first_chars(text: &str, most: usize) -> &str {
         return text;
     }
     text.char_indices().nth(most).map_or(text, |(end, _)| &text[..end])
-}
-
-/// The ONE entity-decode spelling (it replaces the four divergent copies in
-/// engine/vml, sml/model, wml/numbering and pml/shape). `numeric` arms
-/// `&#NN;`/`&#xHH;` decoding.
-fn decode(s: &str, numeric: bool) -> String {
-    if !s.contains('&') {
-        return s.to_string();
-    }
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        let after = &rest[amp..];
-        let decoded = after.find(';').and_then(|semi| {
-            let entity = &after[1..semi];
-            let c = match entity {
-                "amp" => Some('&'),
-                "lt" => Some('<'),
-                "gt" => Some('>'),
-                "quot" => Some('"'),
-                "apos" => Some('\''),
-                _ if numeric => entity
-                    .strip_prefix('#')
-                    .and_then(|num| {
-                        if let Some(hex) = num.strip_prefix(['x', 'X']) {
-                            u32::from_str_radix(hex, 16).ok()
-                        } else {
-                            num.parse::<u32>().ok()
-                        }
-                    })
-                    .and_then(char::from_u32),
-                _ => None,
-            };
-            c.map(|c| (c, semi))
-        });
-        match decoded {
-            Some((c, semi)) => {
-                out.push(c);
-                rest = &after[semi + 1..];
-            }
-            // Malformed: emit the `&` and rescan from the next char.
-            None => {
-                out.push('&');
-                rest = &after[1..];
-            }
-        }
-    }
-    out.push_str(rest);
-    out
 }
 
 /// First attribute (by local name) on a raw element.
@@ -126,62 +75,39 @@ pub(crate) fn understood<'a>(element: &'a ooxml_xml::RawXmlElement, out: &mut Ve
     raw_children(element, "Fallback").flat_map(elements).for_each(|element| understood(element, out));
 }
 
-/// Read a string attribute `name="…"` out of a single start tag.
+/// Read a string attribute `name="…"` out of a single start tag, as text.
 pub(crate) fn scan_attr_str(tag: &str, name: &str) -> Option<String> {
     let key = format!("{name}=\"");
     let i = tag.find(&key)? + key.len();
     let j = tag[i..].find('"')? + i;
-    Some(tag[i..j].to_string())
+    Some(decode_char_refs(&tag[i..j]))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::decode_xml_entities;
+    use super::{decode_char_refs, own_text};
 
     #[test]
-    fn entity_decode_unbreaks_font_family_split() {
-        // `&quot;` ends in ';' — decoding MUST precede splitting the CSS on ';',
-        // else the font name is shredded (an earlier bug that distorted the watermark).
-        let s = decode_xml_entities("font-family:&quot;Calibri&quot;;font-size:1pt");
-        assert_eq!(s, "font-family:\"Calibri\";font-size:1pt");
-        let parts: Vec<&str> = s.split(';').collect();
-        assert_eq!(parts.len(), 2);
-        let fam = parts[0].split_once(':').unwrap().1.trim_matches('"');
-        assert_eq!(fam, "Calibri");
+    fn each_reference_is_read_once() {
+        for (written, text) in [
+            // Read before the split at `;`, or the name of the font is torn apart.
+            ("font-family:&quot;Calibri&quot;;font-size:1pt", "font-family:\"Calibri\";font-size:1pt"),
+            ("&amp;quot; &amp;amp; &#38;lt;", "&quot; &amp; &lt;"),
+            ("&#8226; &#x2022; &#x1F600;", "\u{2022} \u{2022} \u{1F600}"),
+            // What is no reference stays: without an end, of no name, and of no character.
+            ("&lt&gt; &quot x&y &", "&lt> &quot x&y &"),
+            ("&unknown; &; &#; &#x; &#X41; &#+65;", "&unknown; &; &#; &#x; &#X41; &#+65;"),
+            ("&#0; &#xFFFE; &#xD800; &#1114112; &#99999999999;", "&#0; &#xFFFE; &#xD800; &#1114112; &#99999999999;"),
+            ("", ""),
+        ] {
+            assert_eq!(decode_char_refs(written), text);
+        }
     }
 
-    /// Pin: `decode_xml_entities` was a five-step `replace` chain
-    /// (`&amp;` last); it is now a wrapper over the ONE single-pass decoder.
-    /// This proves the two spellings agree, including on adversarial inputs —
-    /// double-encoding, nested/dangling ampersands, and numeric refs (which
-    /// the named-5 decoder must leave VERBATIM).
     #[test]
-    fn unified_decoder_matches_the_retired_replace_chain() {
-        fn chain(s: &str) -> String {
-            s.replace("&quot;", "\"")
-                .replace("&apos;", "'")
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&amp;", "&")
-        }
-        for s in [
-            "font-family:&quot;Calibri&quot;;font-size:1pt",
-            "&amp;quot;", // double-encoded: must stay &quot;
-            "&amp;amp;",
-            "&&amp;",
-            "&lt&gt;",
-            "&quot", // no terminating semicolon
-            "x&y",
-            "a&amp;&lt;b",
-            "&apos;&gt;",
-            "&quot;&", // trailing bare ampersand
-            "&am&lt;p;",
-            "&#8226;", // numeric ref: verbatim in the named-5 decoder
-            "&unknown;",
-            "&;",
-            "",
-        ] {
-            assert_eq!(decode_xml_entities(s), chain(s), "input {s:?}");
-        }
+    fn a_text_can_come_in_pieces() {
+        let xml = b"<a>1 &#8364;<b>no</b><![CDATA[ < ]]>2</a>";
+        let element = crate::engine::typed_xml::read_raw(xml).expect("an element");
+        assert_eq!(own_text(&element), "1 \u{20AC} < 2");
     }
 }

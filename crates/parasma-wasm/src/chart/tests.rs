@@ -580,7 +580,10 @@ fn the_fonts_of_charts_are_asked_for() {
         charts.font_families(&theme())
     };
     assert_eq!(families(&xml), ["Georgia", "Cambria", "Calibri"]);
-    assert!(families(&xml.replace("Nord", "北")).contains(&"Batang".to_owned()));
+    for north in ["北", "&#x5317;", "<![CDATA[北]]>"] {
+        assert!(families(&xml.replace("Nord", north)).contains(&"Batang".to_owned()), "{north}");
+    }
+    assert_eq!(families(&xml.replace("Georgia", "Ge&#111;rgia &amp; Co"))[0], "Georgia & Co");
 }
 
 /// A chart that is painted again is not laid out again, unless its frame or the fonts changed.
