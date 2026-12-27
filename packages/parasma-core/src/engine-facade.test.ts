@@ -560,6 +560,23 @@ describe("tier-2 transparent fallback", () => {
     // RED: renderPage throwing/blanking in worker mode without invoking replay.
   });
 
+  it("draws a page without the marks of the moment only if it is asked to, in either mode", async () => {
+    const [local, worker] = [new FakeWasm(), new FakeWasm()];
+    const asked: unknown[] = [];
+    Object.assign(local, { renderPage: (_idx: number, _canvas: unknown, marks: boolean) => asked.push(marks) });
+    Object.assign(worker, {
+      renderPageDisplayList: (_idx: number, marks: boolean) => {
+        asked.push(marks);
+        return { opcodes: new Float64Array(), strings: [] };
+      },
+    });
+    for (const viewer of [inProcViewer(local), workerViewer(new MockTransport(worker))]) {
+      await viewer.renderPage(0, fakeCanvas());
+      await viewer.renderPage(0, fakeCanvas(), { marks: false });
+    }
+    expect(asked).toEqual([true, false, true, false]);
+  });
+
   it("worker renderChartToCanvas returns false (degraded clean-skip, not a throw)", async () => {
     const worker = workerViewer(new MockTransport(new FakeWasm()));
     const ctx = new Proxy({}, { get: () => () => undefined }) as unknown as CanvasRenderingContext2D;

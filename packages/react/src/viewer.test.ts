@@ -23,13 +23,15 @@ const engine = {
   destroy() {},
 } as Partial<Viewer>;
 
+/** It has nothing of whatever else it is asked for. A `then` would make it a promise. */
+const standIn = (engine: Partial<Viewer>): Viewer =>
+  new Proxy(engine, { get: (own, key) => Reflect.get(own, key) ?? (key === "then" ? undefined : () => []) }) as Viewer;
+
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("fetch", async (url: string) => new Response("", { status: url.startsWith("/missing") ? 404 : 200 }));
-  // It has nothing of whatever else it is asked for. A `then` would make it a promise.
-  const rest = { get: (own: object, key: string) => Reflect.get(own, key) ?? (key === "then" ? undefined : () => []) };
-  vi.spyOn(Viewer, "create").mockResolvedValue(new Proxy(engine, rest) as Viewer);
+  vi.spyOn(Viewer, "create").mockResolvedValue(standIn(engine));
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -105,18 +107,26 @@ it("the component tells a source once, its reader too, and the next one once aga
   await act(async () => root.unmount());
 });
 
-it("a picture has no line around it on paper, and cells stay selected", async () => {
+it("prints the page without the marks, and what is selected stays so", async () => {
+  const drawn: unknown[] = [];
+  const paper: Partial<Viewer> = {
+    ...engine,
+    pageSize: async () => info.pageSize,
+    picturesSettled: async () => 0,
+    renderPage: async (...page: unknown[]) => {
+      drawn.push(page[2]);
+      throw new Error("drawn");
+    },
+  };
+  vi.mocked(Viewer.create).mockResolvedValue(standIn(paper));
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, { get: () => () => {} }) as never);
   const handle = await mountViewer(document.body, {});
-  const selected = async () => (await handle.kernel.exec("selection.get")).kind;
   await handle.load(Uint8Array.of(1));
   handle.kernel.bus.emit("fonts:status-changed", "ready"); // which a print waits for
+  handle.kernel.bus.emit("sheets:changed", { active: 0, sheets: [{ firstPage: 0, pageCount: 1 }] } as never);
   await handle.kernel.exec("selection.begin", { loc: { surface: 0 }, x: 0, y: 0 });
-  expect(await selected()).toBe("object");
-  // The stand-in has no pages.
-  await expect(handle.print()).rejects.toThrow("no pages");
-  expect(await selected()).toBe("none");
-  await handle.kernel.exec("selection.selectCells", { sheet: 0, range: { r0: 1, c0: 1, r1: 2, c1: 2 } });
-  await expect(handle.print()).rejects.toThrow("no pages");
-  expect(await selected()).toBe("cells");
+  await expect(handle.print()).rejects.toThrow("drawn");
+  expect(drawn).toEqual([{ marks: false }]);
+  expect((await handle.kernel.exec("selection.get")).kind).toBe("object");
   await handle.destroy();
 });

@@ -1635,6 +1635,25 @@ fn paint_wml_page_selection_wiring_inert_then_live_then_clear() {
     assert_eq!(selection_fill_rects(&v), 0, "cleared selection returns to zero draws");
 }
 
+/// A page that is printed has none of the marks, which stay on the screen.
+#[test]
+fn a_page_is_drawn_without_the_marks_of_the_moment() {
+    let v = layout(oracle_flow_docx());
+    let drawn = |marks| v.with_marks(marks, || v.record_page(0, None)).expect("a page");
+    let plain = drawn(None);
+    v.search_query.replace("e".to_string());
+    v.search_active.set(Some((0, 0)));
+    let found = drawn(None);
+    v.doc_set_selection_core(Some(crate::select_dispatch::DocSelectionArg::Text {
+        start: TextPos::new(0, 0),
+        end: TextPos::new(i32::MAX as u32, i32::MAX as u32),
+    }));
+    let marked = drawn(None);
+    assert!(plain.len() < found.len() && found.len() < marked.len());
+    assert_eq!(drawn(Some(false)), plain);
+    assert_eq!(drawn(Some(true)), marked);
+}
+
 // ─── selection repro: hitTest→selectionRects roundtrip on a REAL page ───────
 // A single justified body paragraph "justified" (9 bytes, one page). In the
 // browser, hitTest returned a valid TextPos but selectionRects returned [] for

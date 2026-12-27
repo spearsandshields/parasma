@@ -6282,14 +6282,33 @@ impl Viewer {
     /// Draw page `idx` into `canvas`. The canvas's CSS size is assumed to
     /// match the page size; the consumer is responsible for sizing the
     /// backing store (CSS × devicePixelRatio) and applying `ctx.scale(DPR)`
-    /// before calling.
+    /// before calling. With `marks` false it is drawn as it is printed, without the
+    /// matches of the search and without the selection.
     #[wasm_bindgen(js_name = renderPage)]
-    pub fn render_page(&self, idx: u32, canvas: HtmlCanvasElement) -> Result<(), JsValue> {
+    pub fn render_page(&self, idx: u32, canvas: HtmlCanvasElement, marks: Option<bool>) -> Result<(), JsValue> {
         let ctx = canvas
             .get_context("2d")?
             .ok_or_else(|| JsValue::from_str("no 2d context"))?
             .dyn_into::<CanvasRenderingContext2d>()?;
-        self.paint_on_canvas(idx, &ctx, None)
+        self.with_marks(marks, || self.paint_on_canvas(idx, &ctx, None))
+    }
+
+    /// `paint`, for which nothing is searched and nothing selected if `marks` is false.
+    /// Afterwards all is as it was.
+    fn with_marks<T>(&self, marks: Option<bool>, paint: impl FnOnce() -> T) -> T {
+        if marks != Some(false) {
+            return paint();
+        }
+        let (query, text, object) = (self.search_query.take(), self.selection.take(), self.selected_object.take());
+        #[cfg(feature = "pml")]
+        let slide_text = self.pml_selection.take();
+        let painted = paint();
+        self.search_query.replace(query);
+        self.selection.set(text);
+        self.selected_object.replace(object);
+        #[cfg(feature = "pml")]
+        self.pml_selection.set(slide_text);
+        painted
     }
 
     /// [`Self::paint_page`] onto a canvas. Only this knows the canvas and the
@@ -6355,8 +6374,8 @@ impl Viewer {
     /// strings: Array<string> }`. The main thread draws the page from it, and has
     /// the images.
     #[wasm_bindgen(js_name = renderPageDisplayList)]
-    pub fn render_page_display_list(&self, idx: u32) -> Result<JsValue, JsValue> {
-        Self::pack_display_list(self.record_page(idx, None)?)
+    pub fn render_page_display_list(&self, idx: u32, marks: Option<bool>) -> Result<JsValue, JsValue> {
+        Self::pack_display_list(self.with_marks(marks, || self.record_page(idx, None))?)
     }
 
     /// The draw commands of [`Self::paint_page`].

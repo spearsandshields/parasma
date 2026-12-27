@@ -2281,20 +2281,21 @@ export class Viewer {
   /**
    * Render page `idx` into the supplied canvas. The canvas's *backing store*
    * dimensions should be (pageSize × devicePixelRatio); the consumer is
-   * responsible for the DPR setup.
+   * responsible for the DPR setup. With `marks: false` the page is drawn as it is
+   * printed, without the matches of the search and without the selection.
    *
    * Synchronous in-process — the async wrapper keeps the contract the same for
    * lazy / streamed page layout (the worker transport goes under this seam).
    *
    * `@public`
    */
-  async renderPage(idx: number, canvas: HTMLCanvasElement): Promise<void> {
+  async renderPage(idx: number, canvas: HTMLCanvasElement, { marks = true }: { marks?: boolean } = {}): Promise<void> {
     this.#assertAlive();
     // TIER 2 — transparent fallback (NEVER throws): the local-paint fast path
     // when available (in-process: the verbatim #wasm.renderPage), else record the
     // page as a display list and replay it (exactly how worker mode paints today).
     if (this.#localPaint) {
-      this.#localPaint.renderPage(idx, canvas);
+      this.#localPaint.renderPage(idx, canvas, marks);
       // EMF raster cache — drain the paint's requests SYNCHRONOUSLY (the wasm
       // request log is thread-shared; the sync set_active(clear)→paint→drain
       // window is the only interleaving guarantee — no await before this).
@@ -2305,7 +2306,7 @@ export class Viewer {
       this.#drainEmfPaintRequests(this.#ctxScale(canvas));
       return;
     }
-    await this.renderPageViaDisplayList(idx, canvas);
+    await this.renderPageViaDisplayList(idx, canvas, { marks });
   }
 
   /**
@@ -2321,9 +2322,9 @@ export class Viewer {
    *
    * `@public`
    */
-  async renderPageViaDisplayList(idx: number, canvas: HTMLCanvasElement): Promise<void> {
+  async renderPageViaDisplayList(idx: number, canvas: HTMLCanvasElement, { marks = true }: { marks?: boolean } = {}): Promise<void> {
     this.#assertAlive();
-    const enc = await this.#engine.recordPage(idx);
+    const enc = await this.#engine.recordPage(idx, marks);
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("renderPageViaDisplayList: no 2d context");
     // EMF raster cache — the full-page replay arm (worker-mode renderPage and

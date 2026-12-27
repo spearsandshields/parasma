@@ -692,8 +692,10 @@ reader notices first:
 - **Print** waits for the pictures of each page. One could come out as a grey
   box right after a document was opened. A page that has another shape than
   the first one is made smaller to fit the paper. It ran on over a second
-  page. A picture or a chart that is selected is let go, as the line around it
-  was printed too.
+  page. What is selected and what a search has marked stays so on the screen,
+  and is printed without the marks, which were on the paper too. An app that
+  draws a page itself has it without them by `renderPage()` with
+  `marks: false`.
 - **Selection and links**: the line around a selected picture is around that
   one alone, where a file shows the same picture several times. The toolbar
   says "Copied the picture" or "Copied the chart". It said "Copied 0 chars".

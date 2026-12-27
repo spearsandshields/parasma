@@ -173,7 +173,8 @@ export interface EngineFacade {
   memoryBytes(): Promise<number>;
   abortLayout(): Promise<void>;
   runLayout(onPageReady: (idx: number) => void, gen: number): Promise<number>;
-  recordPage(idx: number): Promise<EncodedDisplayList>;
+  /** Without `marks`, the matches of the search and the selection are left out. */
+  recordPage(idx: number, marks: boolean): Promise<EncodedDisplayList>;
   // Record ONE grid scroll-window to a display list (worker-mode grid
   // paint primitive; the symmetric partner of `paintGridViewport`'s TIER-2
   // fast path). Both engines expose it: InProcess for conformance/fallback,
@@ -256,7 +257,7 @@ export interface EngineFacade {
  * Viewer composes a documented fallback for each — see the Viewer render seams).
  */
 export interface LocalPaintEngine {
-  renderPage(idx: number, canvas: HTMLCanvasElement): void;
+  renderPage(idx: number, canvas: HTMLCanvasElement, marks: boolean): void;
   renderPageWindow(idx: number, canvas: HTMLCanvasElement, clipX: number, clipY: number, viewW: number, viewH: number, zoom: number, dpr: number): void;
   paintGridViewport(sheet: number, canvas: HTMLCanvasElement, scrollX: number, scrollY: number, viewW: number, viewH: number, zoom: number): void;
   renderChartToCanvas(key: string, ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, wPx: number, hPx: number, scale: number): boolean;
@@ -324,8 +325,8 @@ export class InProcessEngine implements EngineFacade, LocalPaintEngine {
   runLayout(onPageReady: (idx: number) => void, _gen: number): Promise<number> {
     return this.#wasm.runLayout(onPageReady);
   }
-  async recordPage(idx: number): Promise<EncodedDisplayList> {
-    return this.#wasm.renderPageDisplayList(idx) as EncodedDisplayList;
+  async recordPage(idx: number, marks: boolean): Promise<EncodedDisplayList> {
+    return this.#wasm.renderPageDisplayList(idx, marks) as EncodedDisplayList;
   }
   async recordGridViewport(sheet: number, scrollX: number, scrollY: number, viewW: number, viewH: number, zoom: number): Promise<EncodedDisplayList> {
     // typeof-guarded so a docx/pptx-only wasm returns an empty list rather than
@@ -521,8 +522,8 @@ export class InProcessEngine implements EngineFacade, LocalPaintEngine {
   }
 
   // ── TIER 2 — local paint (verbatim local branches) ──
-  renderPage(idx: number, canvas: HTMLCanvasElement): void {
-    this.#wasm.renderPage(idx, canvas);
+  renderPage(idx: number, canvas: HTMLCanvasElement, marks: boolean): void {
+    this.#wasm.renderPage(idx, canvas, marks);
   }
   renderPageWindow(idx: number, canvas: HTMLCanvasElement, clipX: number, clipY: number, viewW: number, viewH: number, zoom: number, dpr: number): void {
     this.#wasm.renderPageWindow(idx, canvas, clipX, clipY, viewW, viewH, zoom, dpr);
@@ -614,8 +615,8 @@ export class RemoteEngine implements EngineFacade {
     // only kick the RPC with the load generation the worker stamps its events by.
     return (await this.#t.request("runLayout", [gen])) as number;
   }
-  async recordPage(idx: number): Promise<EncodedDisplayList> {
-    return (await this.#t.request("renderPageDisplayList", [idx])) as EncodedDisplayList;
+  async recordPage(idx: number, marks: boolean): Promise<EncodedDisplayList> {
+    return (await this.#t.request("renderPageDisplayList", [idx, marks])) as EncodedDisplayList;
   }
   async recordGridViewport(sheet: number, scrollX: number, scrollY: number, viewW: number, viewH: number, zoom: number): Promise<EncodedDisplayList> {
     return (await this.#t.request("recordGridViewport", [sheet, scrollX, scrollY, viewW, viewH, zoom])) as EncodedDisplayList;

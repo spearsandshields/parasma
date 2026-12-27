@@ -263,7 +263,7 @@ export async function createHeadlessViewer(
     ...domPrintPorts(scope.win, scope.doc),
     pages: () => (sheet ? { first: sheet.firstPage, count: sheet.pageCount, most: MOST_SHEET_PAGES } : { first: 0, count: dom.pageCount() }),
     pageSize: (idx) => viewer.pageSize(idx),
-    renderPage: (idx, canvas) => viewer.renderPage(idx, canvas),
+    renderPage: (idx, canvas) => viewer.renderPage(idx, canvas, { marks: false }),
     picturesSettled: () => viewer.picturesSettled(),
     onProgress: (done, total) => emit("printProgress", { done, total }),
   });
@@ -466,8 +466,6 @@ export async function createHeadlessViewer(
     async print(opts) {
       if (!loaded) throw new Error("print: no document loaded");
       await fontsSettled();
-      // The line around a selected picture or chart is no part of the page.
-      if ((await kernel.exec("selection.get")).kind === "object") await kernel.exec("selection.clear");
       return printer.print(opts);
     },
     state,
