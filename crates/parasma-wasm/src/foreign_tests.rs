@@ -319,6 +319,24 @@ fn a_part_in_another_encoding_is_checked_too() {
     assert_eq!(checked, Err(crate::package_limits::PackageLimit::Depth { part: "a.xml".into() }));
 }
 
+// ─── The depth ──────────────────────────────────────────────────────────────
+
+/// Elements that nest too deep for the stack cost themselves and what is in them, in any part.
+#[test]
+fn only_what_nests_too_deep_is_left_out() {
+    let nested = |open: &str, inner: &str, close: &str| open.repeat(300) + inner + &close.repeat(300);
+    let word = document(&(paragraph("before") + &nested("<w:sdt><w:sdtContent>", &paragraph("innermost"), "</w:sdtContent></w:sdt>") + &paragraph("after")));
+    assert_eq!(word.text(), "before|after");
+    let group = "<p:grpSp><p:nvGrpSpPr/><p:grpSpPr/>";
+    let text = |text: &str| shape(&format!("<a:p><a:r><a:t>{text}</a:t></a:r></a:p>"));
+    let slide = deck(&(text("before") + &nested(group, &text("innermost"), "</p:grpSp>") + &text("after")));
+    assert_eq!(slide.text(), "before|after");
+    let row = |n: u32, inside: &str| format!(r#"<row r="{n}"><c r="A{n}" t="inlineStr"><is>{inside}</is></c></row>"#);
+    let cells = row(1, "<t>before</t>") + &row(2, &nested("<r>", "<t>innermost</t>", "</r>")) + &row(3, "<t>after</t>");
+    let strings = format!("<si><t>unused</t>{}</si>", nested("<a>", "", "</a>"));
+    assert_eq!(workbook("", &strings, &cells, &nested("<x>", "", "</x>")).text(), "before|after");
+}
+
 // ─── References ─────────────────────────────────────────────────────────────
 
 /// XML 1.0 §4.1: a character stands for itself, or for its number, in text and in an

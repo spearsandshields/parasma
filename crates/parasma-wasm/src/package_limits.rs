@@ -1,7 +1,7 @@
 //! Decompression-bomb guard: refuse a package whose parts inflate far beyond
 //! what the file's size can justify, BEFORE any parser touches it. The same pass
-//! refuses one whose elements nest too deep ([`MAX_DEPTH`]) or are too many
-//! ([`MAX_WEIGHT`]).
+//! refuses one whose elements are too many ([`MAX_WEIGHT`]), and leaves out those that
+//! nest too deep ([`MAX_DEPTH`]).
 //!
 //! An OOXML package is a zip (ECMA-376 Part 2, Open Packaging Conventions), so a 255 KB `.docx` can
 //! carry 100 MB of `word/document.xml`. Every later stage is linear in the
@@ -30,6 +30,7 @@
 //! A package that is not a readable zip passes untouched: the format parser
 //! reports its own, more specific error.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::io::{self, Cursor, Write};
 
@@ -37,6 +38,7 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 
 use crate::engine::opc::{part_key, xml_in_utf8};
+use crate::engine::repack::replace_parts;
 
 /// Largest accepted inflated-to-compressed ratio for an entry past
 /// [`RATIO_FLOOR`]. Real XML parts compress roughly 5–30×, so 100 leaves margin.
@@ -81,7 +83,7 @@ pub(crate) enum PackageLimit {
     Total { mib: u64 },
     /// The elements weigh more than `MAX_WEIGHT`.
     Elements,
-    /// The elements of one part nest deeper than `MAX_DEPTH`.
+    /// The elements of one part nest deeper than `MAX_DEPTH`, and it cannot do without them.
     Depth { part: String },
 }
 
@@ -113,14 +115,49 @@ pub(crate) enum Holds {
     Cells,
 }
 
+impl Holds {
+    fn most_xml(self) -> u64 {
+        if self == Holds::Text { MAX_XML } else { MAX_TOTAL }
+    }
+}
+
+/// `bytes` within the shipping limits. A package whose elements nest too deep is one without
+/// those: what is in them goes with them, and what is around them stays. All readers take an
+/// element that is not there for one that the file does not have.
+///
+/// Declared: nothing on the page says that something is missing, only the console does.
+pub(crate) fn within_limits(bytes: Vec<u8>, holds: Holds) -> Result<Vec<u8>, PackageLimit> {
+    let refused = match check(&bytes, holds) {
+        Ok(_) => return Ok(bytes),
+        Err(refused @ PackageLimit::Depth { .. }) => refused,
+        Err(refused) => return Err(refused),
+    };
+    let mut cuts = Vec::new();
+    check_with(&bytes, holds, MAX_TOTAL, holds.most_xml(), MAX_WEIGHT, Some(&mut cuts))?;
+    let bytes = replace_parts(&bytes, &cuts).ok_or(refused)?;
+    check(&bytes, holds)?;
+    crate::console_warn(&format!("elements that nest more than {MAX_DEPTH} deep are left out of `{}`", cuts[0].0));
+    Ok(bytes)
+}
+
 /// Check `bytes` against the shipping limits. Returns how deep the elements of
 /// its parts nest at the most.
 pub(crate) fn check(bytes: &[u8], holds: Holds) -> Result<usize, PackageLimit> {
-    check_with(bytes, holds, MAX_TOTAL, if holds == Holds::Text { MAX_XML } else { MAX_TOTAL }, MAX_WEIGHT)
+    check_with(bytes, holds, MAX_TOTAL, holds.most_xml(), MAX_WEIGHT, None)
 }
 
-fn check_with(bytes: &[u8], holds: Holds, max_total: u64, max_xml: u64, max_weight: u64) -> Result<usize, PackageLimit> {
+/// The parts whose elements nest too deep go into `cuts` without those, and are refused if
+/// there is none.
+fn check_with(
+    bytes: &[u8],
+    holds: Holds,
+    max_total: u64,
+    max_xml: u64,
+    max_weight: u64,
+    mut cuts: Option<&mut Vec<(String, Vec<u8>)>>,
+) -> Result<usize, PackageLimit> {
     let (mut deepest, mut xml, mut weight) = (0, 0, 0);
+    let (mut seen, mut cut_bytes) = (HashSet::new(), 0);
     let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) else {
         return Ok(deepest);
     };
@@ -158,11 +195,20 @@ fn check_with(bytes: &[u8], holds: Holds, max_total: u64, max_xml: u64, max_weig
         }
         // What the reader reads of it, or one in UTF-16 would hide its elements.
         meter.part = xml_in_utf8(std::mem::take(&mut meter.part));
-        let elements = Elements::of(&meter.part, holds, max_weight - weight);
-        deepest = deepest.max(elements.deepest);
-        if deepest > MAX_DEPTH {
-            return Err(PackageLimit::Depth { part: entry.name().map(|n| n.into_owned()).unwrap_or_default() });
+        let mut elements = Elements::of(&meter.part, holds, max_weight - weight);
+        let name = |entry: &zip::read::ZipFile<_>| entry.name().map(|name| name.into_owned()).unwrap_or_default();
+        // Of two entries with one name the first is the part, so none is cut in its place.
+        let is_part = cuts.is_some() && seen.insert(part_key(&name(&entry)));
+        if elements.deepest > MAX_DEPTH {
+            // All cuts are held at once.
+            cut_bytes += meter.part.len() as u64;
+            let fits = is_part && cut_bytes <= MAX_XML;
+            let cut = cuts.as_mut().filter(|_| fits).and_then(|cuts| Some((cuts, without_the_deepest(&meter.part)?)));
+            let Some((cuts, cut)) = cut else { return Err(PackageLimit::Depth { part: name(&entry) }) };
+            elements = Elements::of(&cut, holds, max_weight - weight);
+            cuts.push((name(&entry), cut));
         }
+        deepest = deepest.max(elements.deepest);
         weight += elements.weight;
         if weight > max_weight {
             return Err(PackageLimit::Elements);
@@ -252,6 +298,46 @@ impl Elements {
     }
 }
 
+/// `part` without the elements that nest deeper than [`MAX_DEPTH`], or `None` where one of
+/// them does not end. It is read as [`Elements::of`] reads it.
+fn without_the_deepest(part: &[u8]) -> Option<Vec<u8>> {
+    // The reader does not count the mark in its place.
+    let part = part.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(part);
+    let mut reader = Reader::from_reader(part);
+    reader.config_mut().check_end_names = false;
+    let (mut cut, mut from, mut depth) = (Vec::with_capacity(part.len()), 0, 0);
+    loop {
+        let at = reader.buffer_position() as usize;
+        let event = reader.read_event();
+        let after = reader.buffer_position() as usize;
+        match event {
+            Ok(Event::Start(_)) => {
+                depth += 1;
+                if depth == MAX_DEPTH + 1 {
+                    cut.extend_from_slice(&part[from..at]);
+                }
+            }
+            Ok(Event::Empty(_)) if depth == MAX_DEPTH => {
+                cut.extend_from_slice(&part[from..at]);
+                from = after;
+            }
+            Ok(Event::End(_)) => {
+                if depth == MAX_DEPTH + 1 {
+                    from = after;
+                }
+                depth = depth.saturating_sub(1);
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    cut.extend_from_slice(&part[from..]);
+    Some(cut)
+}
+
 impl Write for Meter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.part.extend_from_slice(buf);
@@ -312,8 +398,8 @@ mod tests {
         // Stored parts have ratio 1, so only the total can refuse them.
         let parts = [("a.xml", vec![b'x'; 600]), ("b.xml", vec![b'y'; 600])];
         let bytes = package(&parts, zip::CompressionMethod::Stored);
-        assert_eq!(check_with(&bytes, Holds::Text, 2000, 2000, MAX_WEIGHT), Ok(0));
-        assert_eq!(check_with(&bytes, Holds::Text, 1000, 2000, MAX_WEIGHT), Err(PackageLimit::Total { mib: 0 }));
+        assert_eq!(check_with(&bytes, Holds::Text, 2000, 2000, MAX_WEIGHT, None), Ok(0));
+        assert_eq!(check_with(&bytes, Holds::Text, 1000, 2000, MAX_WEIGHT, None), Err(PackageLimit::Total { mib: 0 }));
     }
 
     /// XML has a limit of its own, whatever its part is called; a picture has not.
@@ -321,7 +407,7 @@ mod tests {
     fn xml_is_counted_whatever_its_name() {
         let check = |name: &str, part: String| {
             let bytes = package(&[(name, part.into_bytes())], zip::CompressionMethod::Stored);
-            check_with(&bytes, Holds::Text, 1 << 30, 1000, MAX_WEIGHT)
+            check_with(&bytes, Holds::Text, 1 << 30, 1000, MAX_WEIGHT, None)
         };
         let text = |n| format!("<a>{}</a>", "x".repeat(n));
         assert_eq!(check("a.xml", text(900)), Ok(1));
@@ -345,7 +431,7 @@ mod tests {
         assert_eq!(weight(&records("<si><r/><r/></si>"), Holds::Cells), 20);
         let xml = "<w:p/>".repeat(100);
         let bytes = deflated(&[("a", xml.clone().into_bytes()), ("b", xml.into_bytes())]);
-        let check = |most| check_with(&bytes, Holds::Text, MAX_TOTAL, MAX_XML, most);
+        let check = |most| check_with(&bytes, Holds::Text, MAX_TOTAL, MAX_XML, most, None);
         assert_eq!((check(1000), check(999)), (Ok(1), Err(PackageLimit::Elements)));
     }
 
@@ -420,9 +506,40 @@ mod tests {
         assert_eq!(check(&deflated(&[("word/header1.xml", nested(MAX_DEPTH + 1))]), Holds::Text), refused);
         let types = b"<Types/>".to_vec();
         let document = |xml| crate::repair::checked_docx(deflated(&[("[Content_Types].xml", types.clone()), ("word/document.xml", xml)]));
-        assert!(document(nested(MAX_DEPTH + 1)).is_err());
+        assert!(document("<a>".repeat(MAX_DEPTH + 1).into_bytes()).is_err(), "nothing says where the deepest one ends");
         let tables = "<w:tbl><w:tr><w:tc>".repeat(100) + &"</w:tc></w:tr></w:tbl>".repeat(100);
         assert!(document(tables.into_bytes()).is_ok(), "the innermost tables are cut");
+    }
+
+    /// Each element that nests too deep is left out with all that is in it, and nothing else.
+    #[test]
+    fn a_part_can_do_without_its_deepest_elements() {
+        let around = |inner: &str| "<a x='/>'>".repeat(MAX_DEPTH) + inner + &"</a>".repeat(MAX_DEPTH);
+        let of = |xml: &str| without_the_deepest(xml.as_bytes()).map(|cut| String::from_utf8(cut).unwrap());
+        for (inner, left) in [
+            ("1<b>2<c/>3</b>4<b/>5<!-- <b> --><![CDATA[<b>]]>6", "145<!-- <b> --><![CDATA[<b>]]>6"),
+            ("&amp;<b><b></b></b><b></c>&lt;", "&amp;&lt;"),
+            ("no more", "no more"),
+        ] {
+            let cut = of(&around(inner)).expect("it ends");
+            assert_eq!(cut, around(left));
+            assert_eq!(nesting(cut.as_bytes()), MAX_DEPTH);
+            assert_eq!(of(&format!("\u{FEFF}<?xml version='1.0'?>{}", around(inner))), Some(format!("<?xml version='1.0'?>{}", around(left))));
+        }
+        assert_eq!(of(&"<a>".repeat(MAX_DEPTH + 1)), None);
+    }
+
+    /// Of two entries with one name only the first is read, so what is cut from the other must
+    /// not stand in its place.
+    #[test]
+    fn the_cut_is_that_of_the_part_that_is_read() {
+        let nested = |text: &str, n: usize| format!("{}{text}{}", "<a>".repeat(n), "</a>".repeat(n)).into_bytes();
+        let cut = |parts: &[(&str, Vec<u8>)]| within_limits(deflated(parts), Holds::Text);
+        assert_eq!(cut(&[("A.xml", nested("", 2)), ("a.xml", nested("", 300))]), Err(PackageLimit::Depth { part: "a.xml".into() }));
+        let bytes = cut(&[("a.xml", nested("", 300)), ("b.xml", nested("", 300)), ("c.xml", nested("c", 9))]).expect("a package");
+        assert_eq!(check(&bytes, Holds::Text), Ok(MAX_DEPTH));
+        let bytes = deflated(&[("a.xml", nested("", 9))]);
+        assert_eq!(within_limits(bytes.clone(), Holds::Text), Ok(bytes), "as it is");
     }
 
     #[test]

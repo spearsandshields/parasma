@@ -2502,7 +2502,7 @@ impl Viewer {
     #[cfg(feature = "sml")]
     #[wasm_bindgen(js_name = loadXlsx)]
     pub fn load_xlsx(&mut self, bytes: Vec<u8>) -> Result<(), JsValue> {
-        package_limits::check(&bytes, package_limits::Holds::Cells).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let bytes = package_limits::within_limits(bytes, package_limits::Holds::Cells).map_err(|e| JsValue::from_str(&e.to_string()))?;
         // Clear shared engine state (matches loadDocx's prologue).
         self.pages.borrow_mut().clear();
         self.layout_truncated_at.set(None); // fresh doc/run starts untruncated
@@ -2550,7 +2550,7 @@ impl Viewer {
     #[cfg(feature = "pml")]
     #[wasm_bindgen(js_name = loadPptx)]
     pub fn load_pptx(&mut self, bytes: Vec<u8>) -> Result<(), JsValue> {
-        package_limits::check(&bytes, package_limits::Holds::Text).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let bytes = package_limits::within_limits(bytes, package_limits::Holds::Text).map_err(|e| JsValue::from_str(&e.to_string()))?;
         // Clear shared engine state (matches loadDocx/loadXlsx's prologue).
         self.pages.borrow_mut().clear();
         self.layout_truncated_at.set(None); // fresh doc/run starts untruncated

@@ -852,8 +852,8 @@ are held stable regardless.
   in the math font, and so are characters the math font lacks, such as Chinese.
   On a dark background an equation is white, as text is.
 - Documents: a file whose equations or shapes nest without end no longer
-  crashes the page. An equation nested more than 64 deep is left out, and a
-  file with markup of that kind nested past 256 levels is refused.
+  crashes the page. An equation nested more than 64 deep is left out, and so
+  is markup of any kind that nests past 256 levels.
 - Documents: search finds Hebrew and Arabic text of more than one word, and
   text in two directions, in the order it reads; it looked for the words in
   the order a line draws them. A match on part of a Hebrew or Arabic word is
@@ -1358,6 +1358,8 @@ are held stable regardless.
 - Documents whose parts have other names than usual, such as `word/numbering2.xml`, have
   their list numbers, their settings and the colours and fonts of their theme. Only the
   usual names were looked for.
+- A file with elements nested more than 256 deep opens without those. All of it was
+  refused.
 - A part is found wherever its relationship leads, with `..` or a backslash in the path too.
   A picture of a header or a chart that is kept in another folder was missing from a
   document. Of two parts that can be the main one, the first that the file names opens. It
