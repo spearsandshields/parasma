@@ -4130,7 +4130,7 @@ fn restart_explicit_page_break() {
 
 #[test]
 fn restart_split_table_row() {
-    // RowSplit: mid-row page seams (cells/entry_col replay).
+    // RowSplit: mid-row page seams (cells replay).
     let (log, skipped) = assert_restartable("restart_split_table_row", row_split_docx());
     assert_eq!(skipped, 0);
     assert!(
@@ -4141,11 +4141,8 @@ fn restart_split_table_row() {
 
 /// Two EQUAL columns (the verified pre-packed path — NOT the unequal
 /// re-pack) with filler pushing a tall splittable row's table ENTRY into
-/// column 1: the mid-row page seam's RowSplit checkpoint records
-/// entry_col == 1 while the page arm resets col_idx to 0. The continuation
-/// fragment reuses the ENTRY column's x geometry verbatim (the split-row
-/// quirk contract), so entry_col — not the checkpoint's col_idx — is what
-/// replay must pin.
+/// column 1, so that the page it goes on to takes it up in column 0: its
+/// parts are moved from the column it starts in, which replay must pin.
 fn equal_cols_row_split_docx() -> Vec<u8> {
     let borders = r#"<w:tblBorders><w:top w:val="single" w:sz="4"/><w:left w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/><w:right w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/><w:insideV w:val="single" w:sz="4"/></w:tblBorders>"#;
     let mut body = String::new();
@@ -21881,6 +21878,47 @@ fn a_line_too_tall_for_a_column_below_another_section_goes_to_the_next_page() {
     let tall = p(r#"<w:spacing w:line="9000" w:lineRule="exact"/>"#, &r("", "tall"));
     let v = layout(last_section_continuous(in_columns(paged_docx(&(above + &fillers(1) + &tall)), TWO_COLUMNS)));
     assert_eq!((page_of(&v, "f0"), page_of(&v, "tall")), (0, 1));
+}
+
+/// The parts of a row that is taller than a column stand each in its own column, with
+/// the header row over them, the tables in its cells and the cells merged into it: no
+/// text is out of its cell, and no cell out of its column.
+#[test]
+fn a_row_goes_on_in_the_next_column() {
+    const UNEQUAL: &str = r#"<w:cols w:num="2" w:space="720" w:equalWidth="0"><w:col w:w="2800" w:space="720"/><w:col w:w="5840"/></w:cols>"#;
+    let narrow = |rows: &str| tbl(rows).replace("8000", "2400");
+    let tall = fillers(120);
+    let nested = narrow(&format!("<w:tr>{}</w:tr>", tc(&tall))) + "<w:p/>";
+    let header = format!("<w:tr><w:trPr><w:tblHeader/></w:trPr>{}</w:tr>", tc(&p("", &r("", "head"))));
+    let merged = |how: &str, content: &str| tc(content).replace("</w:tcPr>", &format!("{how}</w:tcPr>"));
+    let run_on = [merged(r#"<w:vMerge w:val="restart"/>"#, &nested), merged("<w:vMerge/>", "<w:p/>"), merged("<w:vMerge/>", "<w:p/>")].map(|c| format!("<w:tr>{c}</w:tr>"));
+    for (columns, second) in [(TWO_COLUMNS, 336.0), (UNEQUAL, 3520.0 / 15.0)] {
+        for (what, rows) in [
+            ("lines", format!("<w:tr>{}</w:tr>", tc(&tall))),
+            ("under a header row", format!("{header}<w:tr>{}</w:tr>", tc(&tall))),
+            ("a table in it", format!("<w:tr>{}</w:tr>", tc(&nested))),
+            ("a merged cell", run_on.concat()),
+        ] {
+            for above in [0, 5, 30] {
+                let v = layout(in_columns(paged_docx(&(fillers(above) + &narrow(&rows) + "<w:p/>")), columns));
+                let what = format!("{what} under {above} lines, {columns}");
+                let mut lefts = Vec::new();
+                for page in v.pages.borrow().iter() {
+                    for row in page.elements.iter().filter_map(|e| if let PageElement::TableRow(row) = e { Some(row) } else { None }) {
+                        let cell = &row.cells[0];
+                        let is_in = |x: f64| x >= cell.x - 0.01 && x < cell.x + cell.width_px;
+                        assert!(cell.lines.iter().all(|line| is_in(line.segments[0].x_start)), "{what}: a line");
+                        assert!(cell.nested.iter().flat_map(|row| &row.cells).all(|inner| is_in(inner.x)), "{what}: a nested cell");
+                        if lefts.last() != Some(&cell.x) { lefts.push(cell.x); }
+                    }
+                }
+                assert!(lefts.len() >= 3, "{what}: {lefts:?}");
+                let first = lefts[0].min(lefts[1]);
+                assert!(lefts.windows(2).all(|two| ((two[0] - two[1]).abs() - second).abs() < 0.01), "{what}: {lefts:?}");
+                assert!((first - 96.0).abs() < 10.0, "{what}: {first}");
+            }
+        }
+    }
 }
 
 /// How many lines of text each page has, its table rows' too.

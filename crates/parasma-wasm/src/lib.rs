@@ -1472,13 +1472,8 @@ enum ResumeAt {
     // from which the content left and the next fragment
     // (`RowCut`: its borders, margin insets) derive, and the merged cells
     // that run on below the row.
-    // cut_cells/cell_xs are recomputable from the immutable
-    // TableCache PLUS
-    // `entry_col`: the macro computes cell x geometry once at entry
-    // and continuation fragments reuse it verbatim across column
-    // and page advances (today's quirk — a split row continues at
-    // the entry column's x), so the entry column, not the
-    // checkpoint's col_idx, reproduces it.
+    // `entry_col` is the column the row starts in: its fragments
+    // are moved from there, so that a replay has them to the bit.
     RowSplit { block: usize, row: usize, entry_col: usize, cells: Vec<CellAt>, merges: OpenMerges },
 }
 
@@ -4154,28 +4149,22 @@ impl Viewer {
             // exhausted when no cell has a line below the last fragment.
             macro_rules! place_split_row {
                 ($relay:lifetime, $table:ident, $row:ident, $row_idx:expr, $block_idx:expr, $merges:ident) => {
-                    place_split_row!($relay, $table, $row, $row_idx, $block_idx, $merges,
-                        col_idx, Vec::<CellAt>::new())
+                    place_split_row!($relay, $table, $row, $row_idx, $block_idx, $merges, col_idx, Vec::<CellAt>::new())
                 };
-                // Checkpoint re-entry form: `$entry_col`/`$drawn`
-                // come from a RowSplit checkpoint; the pristine forward above
-                // passes today's entry values, no cell drawn. Each fragment
+                // Checkpoint re-entry form: `$entry_col` and `$drawn` come from a
+                // RowSplit checkpoint; the row above starts here. Each fragment
                 // (`RowCut`: its borders, margin insets) re-derives from how far
                 // the cells are drawn inside the loop.
                 ($relay:lifetime, $table:ident, $row:ident, $row_idx:expr, $block_idx:expr, $merges:ident,
                  $entry_col:expr, $drawn:expr) => {{
                     let table = $table;
                     let row = $row;
-                    // Cell x geometry is computed once from the ENTRY column and
-                    // reused verbatim by continuation fragments across column/page
-                    // advances — RowSplit records it (see the variant doc): a
-                    // resumed fragment keeps the ORIGINAL entry column's x, not
-                    // the checkpoint's col_idx (today's multi-column quirk).
                     let entry_col = $entry_col;
                     let band = table_band!(table, $block_idx, entry_col);
                     let cell_x_start = band.0 + table.row_offset(row, band.1);
 
-                    // Flatten every cell once. `cut_cells[i]` holds the text that
+                    // Flatten every cell once, where the row starts; a fragment in
+                    // another column is `aside` of there. `cut_cells[i]` holds the text that
                     // ends in `row.cells[i]`; a cell whose merge runs on has none.
                     let mut cut_cells: Vec<CutCell> = Vec::with_capacity(row.cells.len());
                     let mut cell_xs: Vec<f64> = Vec::with_capacity(row.cells.len());
@@ -4189,6 +4178,8 @@ impl Viewer {
                     // No cell is drawn yet where the row starts.
                     let mut is_first = drawn.is_empty();
                     while !cut_cells.iter().all(CutCell::is_done) {
+                        let band = table_band!(table, $block_idx, col_idx);
+                        let aside = band.0 + table.row_offset(row, band.1) - cell_x_start;
                         // Past its first fragment the row continues on a new
                         // page or column, which opens with the header rows.
                         if !is_first {
@@ -4225,6 +4216,7 @@ impl Viewer {
                         let frag_bottom_page = frag_top_page + frag_height;
                         for (ci, cell) in row.cells.iter().enumerate() {
                             let mut paged = cut.cell(&cut_cells, ci, cell, cell_xs[ci], frag_bottom_page);
+                            paged.shift_right(aside);
                             let Some(text) = table.text_ending_in($row_idx, cell) else {
                                 $merges.place(table, ($row_idx, ci), current.elements.len(), frag_top_page, &mut paged);
                                 paged_cells.push(paged);
@@ -4241,7 +4233,7 @@ impl Viewer {
                                 for d in &fl.draws {
                                     let (dx, dy) = d.origin();
                                     if cut.holds(&cut_cells, ci, dy) {
-                                        d.emit_at(cell_xs[ci] + dx, cut.origin(&cut_cells, ci) + dy,
+                                        d.emit_at(paged.x + dx, cut.origin(&cut_cells, ci) + dy,
                                             &mut current.anchored_images,
                                             &mut current.positioned_text_boxes);
                                     }
@@ -5248,12 +5240,10 @@ impl Viewer {
                         };}
                         'row_loop: for (row_idx, row) in table.rows.iter().enumerate().skip(start_row) {
                             // RowSplit re-entry: resume the fragment loop where
-                            // the checkpoint left it; cell x geometry comes from
-                            // the ENTRY column (the split-row quirk contract).
+                            // the checkpoint left it.
                             if split_resume.as_ref().is_some_and(|(r, ..)| *r == row_idx) {
                                 let (_, entry_col, drawn) = split_resume.take().unwrap();
-                                place_split_row!('relay, table, row, row_idx, block_idx, merges,
-                                    entry_col, drawn);
+                                place_split_row!('relay, table, row, row_idx, block_idx, merges, entry_col, drawn);
                                 continue 'row_loop;
                             }
                             // RowWhole re-entry: want_split and the whole-row

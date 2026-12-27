@@ -884,6 +884,15 @@ pub(crate) struct PagedTableCell {
     pub(crate) diagonals: Option<Box<crate::wml::table::CellDiagonals>>,
 }
 
+impl PagedTableCell {
+    /// Move it, with its lines and the tables nested in it, `dx` to the right.
+    pub(crate) fn shift_right(&mut self, dx: f64) {
+        self.x += dx;
+        self.lines.iter_mut().for_each(|line| line.shift(dx, 0.0));
+        self.nested.iter_mut().flat_map(|row| &mut row.cells).for_each(|cell| cell.shift_right(dx));
+    }
+}
+
 impl PagedTableRow {
     /// A row of `cells`, each as tall as the row.
     pub(crate) fn new(mut cells: Vec<PagedTableCell>, y_top: f64, height_px: f64) -> Self {
