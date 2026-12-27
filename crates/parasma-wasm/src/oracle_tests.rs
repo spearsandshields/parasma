@@ -21963,6 +21963,19 @@ fn a_row_too_tall_for_the_columns_below_another_section_goes_to_the_next_page() 
     }
 }
 
+/// Text on its side in a footnote is no longer than the text of its page, as in an
+/// endnote, and stands on that page.
+#[test]
+fn a_turned_cell_of_a_footnote_stands_on_its_page() {
+    let turned = tc(&p("", &r("", &"word ".repeat(1_000)))).replace("</w:tcPr>", r#"<w:textDirection w:val="btLr"/></w:tcPr>"#);
+    let note = tbl(&format!("<w:tr>{turned}</w:tr>")) + "<w:p/>";
+    for mode in [12, 15] {
+        let v = layout(noted_docx(mode, "", &[&note], &p("", &note_ref("footnote", 1, false))));
+        let ends: Vec<(f64, f64)> = v.pages.borrow().iter().flat_map(|page| &page.notes.rows).map(|row| (row.height_px, row.y_top + row.height_px)).collect();
+        assert_eq!(ends, [(864.0, 960.0)], "mode {mode}");
+    }
+}
+
 /// How many lines of text each page has, its table rows' too.
 fn lines_per_page(v: &Viewer) -> Vec<usize> {
     v.pages.borrow().iter().map(|page| page.elements.iter().map(|e| match e {

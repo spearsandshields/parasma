@@ -28,6 +28,7 @@
 //! - A page does not cut the text. It stands whole on the first page that has
 //!   room for it beside its row or its merged rows, aligned in the part of the
 //!   cell there, and it is never laid out longer than the text of a page is high.
+//!   In a footnote as long as that, the separator above it stands in the margin.
 //! - Pictures, shapes and charts in the lines stay upright, with their room on the
 //!   page. Those in a table in such a text stay upright too, with the room that
 //!   they have where the table runs across.

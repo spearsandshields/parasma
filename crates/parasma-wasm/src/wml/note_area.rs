@@ -94,21 +94,27 @@ use crate::wml::section::ColumnDef;
 use crate::wml::select::{NoteText, ParaCapture};
 use crate::wml::story::{layout_story, measure_part, position_part, position_story, BandEnd, StoryCache, StoryCut};
 use crate::wml::table::MergedBox;
+use crate::wml::vml::PageBox;
 use crate::{legacy_layout, WmlRenderer};
 
-/// The columns that notes are set in, all of one width, on a page `page` wide, px.
-#[derive(Clone, Default, PartialEq)]
+/// The columns that notes are set in, all of one width, on `page`, px.
+#[derive(Clone, Default)]
 struct Band {
-    page: f64,
+    page: PageBox,
     width: f64,
     /// Where each starts.
     lefts: Rc<[f64]>,
 }
 
 impl Band {
-    fn of(page: f64, columns: &[ColumnDef]) -> Self {
+    fn of(page: PageBox, columns: &[ColumnDef]) -> Self {
         let width = columns.iter().map(|c| c.width_px).fold(f64::INFINITY, f64::min);
         Self { page, width, lefts: columns.iter().map(|c| c.x_offset_px).collect() }
+    }
+
+    /// Whether the notes of `other` can stand beside its own.
+    fn is_beside(&self, other: &Band) -> bool {
+        (self.page.width, self.width, &self.lefts) == (other.page.width, other.width, &other.lefts)
     }
 
     /// From the left of the first to the right of the last.
@@ -234,10 +240,11 @@ impl NoteArea {
     /// is `carried` on on one.
     pub(crate) fn enter(&mut self, section: &Section, carried: bool) {
         let geo = &section.geometry;
+        let page = PageBox::of(geo);
         self.bands = if legacy_layout() {
-            geo.columns.iter().map(|column| Band::of(geo.width_px, std::slice::from_ref(column))).collect()
+            geo.columns.iter().map(|column| Band::of(page, std::slice::from_ref(column))).collect()
         } else {
-            Rc::new([Band::of(geo.width_px, &geo.note_columns)])
+            Rc::new([Band::of(page, &geo.note_columns)])
         };
         self.column = 0;
         self.beneath_text = geo.columns.len() == 1 && section.notes.beneath_text;
@@ -508,11 +515,11 @@ impl Stand {
         let mut placed = PlacedStory::default();
         if let (Some((separator, top)), Some(Note { band, .. })) = (&self.separator, notes.first()) {
             let (left, width) = band.across();
-            placed.append_text(position_story(separator, *top, band.page, left, band.page - left - width, None));
+            placed.append_text(position_story(separator, *top, band.page.width, left, band.page.width - left - width, None));
         }
         for NotePart { note, from, end, top, left } in &self.parts {
             let Note { story, band: Band { page, width, .. }, .. } = &notes[*note];
-            placed.append_text(position_part(story, from, *end, *top, *page, *left, page - left - width, None).0);
+            placed.append_text(position_part(story, from, *end, *top, page.width, *left, page.width - left - width, None).0);
         }
         placed
     }
@@ -534,8 +541,8 @@ fn below_first_line(story: &StoryCache) -> f64 {
 }
 
 /// What a story the book has laid out depends on: the note, or which of the two
-/// separators, the mark it repeats, and its width.
-type StoryKey = (Result<i64, usize>, Option<String>, u64);
+/// separators, the mark it repeats, its width, and the page ([`PageBox::key`]).
+type StoryKey = (Result<i64, usize>, Option<String>, u64, [u64; 6]);
 
 /// Whether a reference can name `entry`, which it cannot if that is a separator
 /// or a continuation notice (§17.18.33).
@@ -652,20 +659,22 @@ impl<'a> NoteBook<'a> {
     }
 
     fn separator_over(&self, notes: &Note, continued: bool) -> Option<Rc<StoryCache>> {
-        let key = (Err(usize::from(continued)), None, notes.band.across().1.to_bits());
-        self.story(key, || Some(self.separator(NoteKind::Foot, continued)))
+        let page = notes.band.page;
+        let key = (Err(usize::from(continued)), None, notes.band.across().1.to_bits(), page.key());
+        self.story(key, page, || Some(self.separator(NoteKind::Foot, continued)))
     }
 
     /// What the note `id` holds, which has the mark `mark`, in a column of `band`.
     fn story_of(&self, id: i64, mark: &Option<String>, band: &Band) -> Option<Rc<StoryCache>> {
-        self.story((Ok(id), mark.clone(), band.width.to_bits()), || content(&self.doc.footnotes, id))
+        self.story((Ok(id), mark.clone(), band.width.to_bits(), band.page.key()), band.page, || content(&self.doc.footnotes, id))
     }
 
-    /// The story of `content`, laid out the first time `key` asks for it.
-    fn story<'c>(&self, key: StoryKey, content: impl FnOnce() -> Option<&'c [BlockContent]>) -> Option<Rc<StoryCache>> {
+    /// The story of `content` for `page`, laid out the first time `key` asks for it.
+    fn story<'c>(&self, key: StoryKey, page: PageBox, content: impl FnOnce() -> Option<&'c [BlockContent]>) -> Option<Rc<StoryCache>> {
         if let Some(story) = self.laid_out.borrow().get(&key) {
             return Some(story.clone());
         }
+        let _page_sizes = page.publish();
         let room = Room::up_to(self.memory);
         let story = Rc::new(self.lay_out(NoteKind::Foot, key.0.ok(), key.1.clone(), content()?, f64::from_bits(key.2))?);
         self.cut.set(self.cut.get() || room.was_cut());
@@ -706,7 +715,7 @@ impl<'a> NoteBook<'a> {
         stand.separator = drawn.map(|s| (s.clone(), stand.height - s.total_height));
         let (mut above, mut done) = (counts.as_deref(), 0);
         while done < notes.len() && stand.rest.is_none() {
-            let group = done..done + notes[done..].iter().take_while(|note| note.band == notes[done].band).count();
+            let group = done..done + notes[done..].iter().take_while(|note| note.band.is_beside(&notes[done].band)).count();
             let columns = pour_evenly(&notes[..group.end], done, stand.height, above, end);
             stand.parts.extend(columns.parts);
             (stand.height, stand.rest) = (columns.height, columns.rest);

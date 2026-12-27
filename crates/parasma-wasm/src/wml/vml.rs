@@ -323,9 +323,9 @@ thread_local! {
 
 /// A page's width and height and its margins, px: what a relative size is a
 /// share of.
-#[derive(Clone, Copy)]
-struct PageBox {
-    width: f64,
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PageBox {
+    pub(crate) width: f64,
     height: f64,
     left: f64,
     top: f64,
@@ -339,15 +339,30 @@ struct PageBox {
 /// them ([`relative_size`]), and while it lays out the story of a floating
 /// text box it places, whose shapes were sized so when the box was fitted.
 pub(crate) fn size_against(geo: &PageGeometry) -> PageScope {
-    let page = PageBox {
-        width: geo.width_px,
-        height: geo.height_px,
-        left: geo.margin_left_px,
-        top: geo.margin_top_px,
-        right: geo.margin_right_px,
-        bottom: geo.margin_bottom_px,
-    };
-    PageScope(PAGE.with(|p| p.replace(Some(page))))
+    PageBox::of(geo).publish()
+}
+
+impl PageBox {
+    pub(crate) fn of(geo: &PageGeometry) -> Self {
+        PageBox {
+            width: geo.width_px,
+            height: geo.height_px,
+            left: geo.margin_left_px,
+            top: geo.margin_top_px,
+            right: geo.margin_right_px,
+            bottom: geo.margin_bottom_px,
+        }
+    }
+
+    /// As [`size_against`] this page.
+    pub(crate) fn publish(self) -> PageScope {
+        PageScope(PAGE.with(|p| p.replace(Some(self))))
+    }
+
+    /// Itself as a key: equal for equal pages only.
+    pub(crate) fn key(&self) -> [u64; 6] {
+        [self.width, self.height, self.left, self.top, self.right, self.bottom].map(f64::to_bits)
+    }
 }
 
 /// How high the text of the page being laid out can be, between its margins, px
@@ -391,8 +406,7 @@ impl Drop for PageScope {
 /// - The inner and outer margin areas are those of an odd page, the left
 ///   and the top inner: the page a shape lands on is not known when it is
 ///   sized.
-/// - A shape set in the line keeps its written size, as does a floating one
-///   read where no page is published: in a note.
+/// - A shape set in the line keeps its written size.
 fn relative_size(style: &VmlStyle, (width, height): (f64, f64)) -> (f64, f64) {
     let Some(page) = PAGE
         .with(|p| p.get())
