@@ -328,12 +328,13 @@ pub(crate) fn position_story(
         inset_right,
         anchors,
     )
-    .placed
+    .0
 }
 
-/// The part of a story one band holds.
+/// How much of a story one band holds.
 pub(crate) struct StoryPart {
-    pub(crate) placed: PlacedStory,
+    /// Whether that is no line and no row.
+    pub(crate) is_empty: bool,
     /// Where its last line or row ends, the border below it included.
     pub(crate) bottom: f64,
     /// Where the next band goes on; `None` where the story ends here.
@@ -360,13 +361,78 @@ pub(crate) fn position_part(
     outer_width: f64,
     inset_left: f64,
     inset_right: f64,
-    mut anchors: Option<PlaceAnchors<'_>>,
-) -> StoryPart {
-    let mut placed = PlacedStory::default();
+    anchors: Option<PlaceAnchors<'_>>,
+) -> (PlacedStory, StoryPart) {
+    let placed = PlacedStory::default();
+    let mut band = Band { outer_width, inset_left, inset_right, anchors, placed };
+    let part = walk_part(cache, from, end, top, Some(&mut band));
+    (band.placed, part)
+}
+
+/// What [`position_part`] says of the same part, with nothing placed: for a
+/// host that has to try where a story ends.
+pub(crate) fn measure_part(cache: &StoryCache, from: &StoryCut, end: Option<BandEnd>, top: f64) -> StoryPart {
+    walk_part(cache, from, end, top, None)
+}
+
+/// A band from side to side, and what is placed in it.
+struct Band<'a> {
+    outer_width: f64,
+    inset_left: f64,
+    inset_right: f64,
+    anchors: Option<PlaceAnchors<'a>>,
+    placed: PlacedStory,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many lines this thread has placed.
+    pub(crate) static LINES_PLACED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Band<'_> {
+    fn place_line(&mut self, pc: &ParagraphCache, li: usize, baseline_y: f64, ascent: f64, line_height: f64) {
+        let (left, right) = (self.inset_left, self.outer_width - self.inset_right);
+        let line = PagedLine {
+            // A header's page-dependent fields already hold the page's values
+            // (`layout_page_hdr_ftr`), so the packed line is final.
+            segments: pc.placed_line(li, self.outer_width, left, self.inset_right),
+            // None but in a note, or in a text frame of the body.
+            para: pc.para_id.unwrap_or(PARA_SENTINEL),
+            baseline_y,
+            ascent,
+            para_shading: None,
+            line_height,
+            content_left: 0.0,
+            content_right: 0.0,
+            border_top: None,
+            border_bottom: None,
+            border_left: None,
+            border_right: None,
+            bar_tabs: pc.tab_stops.bar_xs(
+                left + pc.layout.indent_left_px,
+                right - pc.layout.indent_right_px,
+                pc.layout.base_rtl,
+            ),
+            is_first_line: false,
+            is_last_line: false,
+            turn: Default::default(),
+        };
+        #[cfg(test)]
+        LINES_PLACED.with(|n| n.set(n.get() + 1));
+        self.placed.lines.push(line.decorated(&pc.layout, li, pc.lines.len(), left, right));
+    }
+}
+
+/// The one walk down a story: [`position_part`] in a `band`, [`measure_part`]
+/// in none. To place a line is to copy its text, which costs far more than the
+/// line's height does; the rows of a table are built either way, since the cells
+/// merged over them have a say in their heights.
+fn walk_part(cache: &StoryCache, from: &StoryCut, end: Option<BandEnd>, top: f64, mut band: Option<&mut Band<'_>>) -> StoryPart {
+    let mut is_empty = true;
     let mut y = top;
     let mut bottom = top;
     let mut prev: Option<&ParagraphLayout> = None;
-    let band_width = outer_width - inset_left - inset_right;
     for (block, content) in cache.blocks.iter().enumerate().skip(from.block) {
         let first = if block == from.block { from.part } else { 0 };
         match content {
@@ -375,14 +441,13 @@ pub(crate) fn position_part(
                     let gap = paragraph_gap_parts(prev, &pc.layout);
                     let edge = y + gap.above_edge;
                     y += gap.total + pc.layout.border_reserve_top();
-                    if let Some(place) = anchors.as_mut() {
+                    if let Some(Band { anchors: Some(place), placed, .. }) = band.as_deref_mut() {
                         if pc.anchors().next().is_some() {
-                            place(pc, edge, y, &mut placed);
+                            place(pc, edge, y, placed);
                         }
                     }
                     y += pc.frame_room;
                 }
-                let n = pc.lines.len();
                 for (li, line) in pc.lines.iter().enumerate().skip(first) {
                     y += pc.room_above(li);
                     let ascent = pc.layout.ascent(line.max_ascent, line.max_descent, line.drawing_extra);
@@ -390,7 +455,7 @@ pub(crate) fn position_part(
                     let height = pc.height(li..li + 1);
                     if end.is_some_and(|end| {
                         height.overflows(y, end.bottom)
-                            && !(placed.is_empty() && end.keeps(Some(baseline_y)))
+                            && !(is_empty && end.keeps(Some(baseline_y)))
                     }) {
                         let cut = StoryCut {
                             block,
@@ -398,48 +463,16 @@ pub(crate) fn position_part(
                             ..StoryCut::default()
                         };
                         return StoryPart {
-                            placed,
+                            is_empty,
                             bottom,
                             cut: Some(cut),
                             needs: height.needs_to(y),
                         };
                     }
-                    // A header's page-dependent fields already hold the
-                    // page's values (`layout_page_hdr_ftr`), so the packed line
-                    // is final.
-                    let segments = pc.placed_line(li, outer_width, inset_left, inset_right);
-                    placed.lines.push(
-                        PagedLine {
-                            segments,
-                            // None but in a note, or in a text frame of the body.
-                            para: pc.para_id.unwrap_or(PARA_SENTINEL),
-                            baseline_y,
-                            ascent,
-                            para_shading: None,
-                            line_height: height.advance,
-                            content_left: 0.0,
-                            content_right: 0.0,
-                            border_top: None,
-                            border_bottom: None,
-                            border_left: None,
-                            border_right: None,
-                            bar_tabs: pc.tab_stops.bar_xs(
-                                inset_left + pc.layout.indent_left_px,
-                                outer_width - inset_right - pc.layout.indent_right_px,
-                                pc.layout.base_rtl,
-                            ),
-                            is_first_line: false,
-                            is_last_line: false,
-                            turn: Default::default(),
-                        }
-                        .decorated(
-                            &pc.layout,
-                            li,
-                            n,
-                            inset_left,
-                            outer_width - inset_right,
-                        ),
-                    );
+                    is_empty = false;
+                    if let Some(band) = band.as_deref_mut() {
+                        band.place_line(pc, li, baseline_y, ascent, height.advance);
+                    }
                     y += height.advance;
                     bottom = y;
                 }
@@ -463,11 +496,11 @@ pub(crate) fn position_part(
                     row_end = y + (merges.height(table, row_idx, y) + table.border_below(row_idx));
                     if end.is_some_and(|end| {
                         row_end > end.bottom
-                            && !(placed.is_empty() && rows.is_empty() && end.keeps(None))
+                            && !(is_empty && rows.is_empty() && end.keeps(None))
                     }) {
                         if row_idx > first {
                             for merged in merges.break_at(table, row_idx - 1, y) {
-                                merged.put_in(&mut rows, Some(&mut placed.floats));
+                                merged.put_in(&mut rows, band.as_deref_mut().map(|b| &mut b.placed.floats));
                             }
                             bottom = y + table.border_below(row_idx - 1);
                         }
@@ -478,20 +511,25 @@ pub(crate) fn position_part(
                         });
                         break;
                     }
-                    let x = inset_left + table.moved.0 + table.row_offset(row, band_width);
+                    let x = band.as_ref().map_or(0.0, |b| {
+                        b.inset_left + table.moved.0 + table.row_offset(row, b.outer_width - b.inset_left - b.inset_right)
+                    });
                     y = table.place_row(
                         row_idx,
                         x,
                         y,
                         &mut merges,
                         &mut rows,
-                        Some(&mut placed.floats),
+                        band.as_deref_mut().map(|b| &mut b.placed.floats),
                     );
                 }
-                placed.rows.append(&mut rows);
+                is_empty &= rows.is_empty();
+                if let Some(band) = band.as_deref_mut() {
+                    band.placed.rows.append(&mut rows);
+                }
                 if cut.is_some() {
                     return StoryPart {
-                        placed,
+                        is_empty,
                         bottom,
                         cut,
                         needs: row_end,
@@ -502,7 +540,7 @@ pub(crate) fn position_part(
         }
     }
     StoryPart {
-        placed,
+        is_empty,
         bottom,
         cut: None,
         needs: bottom,

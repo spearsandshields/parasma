@@ -22217,6 +22217,37 @@ fn a_note_in_a_later_column_lays_the_page_out_again() {
     assert_eq!((times, columns[0]), (1, [(51, 3), (50, 2)]), "below a title");
 }
 
+/// A page tries where its notes would end for each line that refers to one, over
+/// again where a later column makes it be laid out anew. None of that places a line
+/// of a note, which copies its text: each is placed once, where it stands.
+#[test]
+fn a_line_of_a_note_is_placed_once() {
+    use super::wml::story::LINES_PLACED;
+    let body: String = (1..=90).map(|id| noted("text", id) + &fillers(1)).collect();
+    for (mode, cols) in [(12, ""), (12, TWO_COLUMNS), (15, ""), (15, TWO_COLUMNS)] {
+        let docx = in_columns(noted_docx(mode, "", &[&*fillers(3); 90], &body), cols);
+        LINES_PLACED.set(0);
+        let v = layout(docx);
+        let stand: usize = v.pages.borrow().iter().map(|page| page.notes.lines.len()).sum();
+        assert_eq!(LINES_PLACED.get(), stand, "mode {mode}, columns {cols:?}");
+        assert!(stand > 270 && (v.layout_stats().pages_relaid > 0) == (mode == 15 && !cols.is_empty()));
+    }
+}
+
+/// The paragraphs of the notes have rising ids, as the notes follow one another,
+/// also where a page tries several notes at once: an end of a selection that is in
+/// another note is before or after it by them.
+#[test]
+fn the_paragraphs_of_notes_are_numbered_in_order() {
+    let lines: Vec<String> = (1..=9).map(|id| r("", "text") + &note_ref("footnote", id, false)).collect();
+    let body = p("<w:keepLines/>", &lines.join("<w:r><w:br/></w:r>"));
+    for mode in [12, 15] {
+        let v = layout(noted_docx(mode, "", &[&*fillers(2); 9], &body));
+        let ids: Vec<u32> = v.pages.borrow()[0].notes.lines.iter().map(|line| line.para).filter(|id| *id != super::wml::page::PARA_SENTINEL).collect();
+        assert_eq!(ids, (NOTE_PARAS..NOTE_PARAS + 18).collect::<Vec<_>>(), "mode {mode}");
+    }
+}
+
 /// In the compatibility modes before 15 a continuous section starts a new page
 /// if there is a note on the page that the one before it ends on (§17.18.77); in
 /// mode 15 it goes on there, above the note (both measured in Word).

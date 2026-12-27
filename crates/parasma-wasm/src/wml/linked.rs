@@ -230,7 +230,7 @@ impl Chain {
                     .flatten()
                     .all(|later| later.room() <= slot.room()),
             });
-            let part = position_part(
+            let (placed, part) = position_part(
                 &story,
                 &cut,
                 end,
@@ -241,7 +241,7 @@ impl Chain {
                 None,
             );
             parts[i] = Part {
-                placed: part.placed,
+                placed,
                 height: part.bottom,
             };
             let Some(next) = part.cut else { break };

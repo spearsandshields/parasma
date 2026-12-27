@@ -92,7 +92,7 @@ use crate::wml::page::{BlockCache, PageLayout, PagedLine, PlacedStory};
 use crate::wml::paragraph::{LineHeight, ParagraphCache};
 use crate::wml::section::ColumnDef;
 use crate::wml::select::{NoteText, ParaCapture};
-use crate::wml::story::{layout_story, position_part, position_story, BandEnd, StoryCache, StoryCut};
+use crate::wml::story::{layout_story, measure_part, position_part, position_story, BandEnd, StoryCache, StoryCut};
 use crate::wml::table::MergedBox;
 use crate::{legacy_layout, WmlRenderer};
 
@@ -127,14 +127,11 @@ struct Note {
     id: i64,
     /// The mark its reference has on that one's page, which its own one repeats.
     mark: Option<String>,
+    /// What it holds, as wide as a column of `band`.
+    story: Rc<StoryCache>,
     band: Band,
     /// Where it goes on, if an earlier page or column refers to it.
     rest: Option<StoryCut>,
-}
-
-/// `notes` as another column or page goes on with them.
-fn waiting(notes: &[Note]) -> impl Iterator<Item = Note> + '_ {
-    notes.iter().map(|note| Note { rest: note.rest.clone().or(Some(StoryCut::default())), ..note.clone() })
 }
 
 /// What laying a page out has shown about its notes, for laying it out again.
@@ -293,7 +290,7 @@ impl NoteArea {
             let under = room - y;
             let end = BandEnd { bottom: if waits { f64::NEG_INFINITY } else { under }, clip: f64::NEG_INFINITY, roomiest: !waits && y == 0.0 };
             let stand = book.fill(&self.notes, Some(end));
-            (self.height, self.end) = if stand.rest.is_empty() { (stand.height, None) } else { (under, Some(end)) };
+            (self.height, self.end) = if stand.rest.is_none() { (stand.height, None) } else { (under, Some(end)) };
         }
         self.full = self.end.is_some() || self.rest_alone || next().is_some_and(|next| {
             (self.taken() > 0.0 || !next.refs.iter().all(Vec::is_empty))
@@ -389,7 +386,7 @@ impl NoteArea {
                 with.add(book, above.iter().flatten());
                 if let Some(id) = last.iter().find(|id| with.is_new(book, **id)) {
                     with.add(book, [id]);
-                    can_wait = with.notes.last().map_or(0.0, |note| book.below_first_line(note));
+                    can_wait = with.notes.last().map_or(0.0, |note| below_first_line(&note.story));
                 }
             }
             _ => with.add(book, refs.iter().flatten()),
@@ -411,7 +408,8 @@ impl NoteArea {
                 self.refs.push(id);
             }
             if is_new {
-                self.notes.push(Note { id, mark: mark_on_page(id, &self.refs), band: self.band(), rest: None });
+                let (mark, band) = (mark_on_page(id, &self.refs), self.band());
+                self.notes.extend(book.story_of(id, &mark, &band).map(|story| Note { id, mark, story, band, rest: None }));
             }
         }
     }
@@ -468,25 +466,71 @@ impl NoteArea {
         for note in &self.notes {
             book.text.borrow_mut().set_mark((NoteKind::Foot, note.id), &note.mark);
         }
-        let mut stand = book.fill(&self.notes, self.end);
+        let stand = book.fill(&self.notes, self.end);
+        let mut placed = stand.place(&self.notes);
         let top = foot - stand.height;
-        stand.placed.shift_down(if self.beneath_text { top.min(text_bottom) } else { top });
-        page.notes.append_text(stand.placed);
-        *self = Self { notes: stand.rest, rest_alone: self.rest_alone, refs: std::mem::take(&mut self.refs), ..self.fresh() };
+        placed.shift_down(if self.beneath_text { top.min(text_bottom) } else { top });
+        page.notes.append_text(placed);
+        *self = Self { notes: stand.goes_on(&self.notes), rest_alone: self.rest_alone, refs: std::mem::take(&mut self.refs), ..self.fresh() };
     }
 }
 
-/// Footnotes as they stand under a separator.
+/// How footnotes stand under a separator, from 0 down. A page tries this for each
+/// of its lines that refers to one, so it only says where they are to stand;
+/// [`place`](Self::place) puts them there once the page is full.
 #[derive(Default)]
 struct Stand {
-    /// From 0 down.
-    placed: PlacedStory,
+    /// The separator that is drawn, and its top.
+    separator: Option<(Rc<StoryCache>, f64)>,
+    parts: Vec<NotePart>,
     /// How far down they reach.
     height: f64,
-    /// What has no room.
-    rest: Vec<Note>,
+    /// Where the first one that does not have all its room goes on. Those after
+    /// it have none.
+    rest: Option<(usize, StoryCut)>,
     /// The least height to which the columns have to go to hold more of them.
     needs: f64,
+}
+
+/// What one column holds of a footnote, which is number `note` of those that
+/// stand there, as [`position_part`] places it.
+struct NotePart {
+    note: usize,
+    from: StoryCut,
+    end: Option<BandEnd>,
+    top: f64,
+    left: f64,
+}
+
+impl Stand {
+    /// `notes`, for which this is worked out, as they stand.
+    fn place(&self, notes: &[Note]) -> PlacedStory {
+        let mut placed = PlacedStory::default();
+        if let (Some((separator, top)), Some(Note { band, .. })) = (&self.separator, notes.first()) {
+            let (left, width) = band.across();
+            placed.append_text(position_story(separator, *top, band.page, left, band.page - left - width, None));
+        }
+        for NotePart { note, from, end, top, left } in &self.parts {
+            let Note { story, band: Band { page, width, .. }, .. } = &notes[*note];
+            placed.append_text(position_part(story, from, *end, *top, *page, *left, page - left - width, None).0);
+        }
+        placed
+    }
+
+    /// What of `notes` another column or page goes on with.
+    fn goes_on(&self, notes: &[Note]) -> Vec<Note> {
+        let Some((first, cut)) = &self.rest else { return Vec::new() };
+        let mut rest = notes[*first..].to_vec();
+        rest.iter_mut().for_each(|note| { note.rest.get_or_insert_default(); });
+        rest[0].rest = Some(cut.clone());
+        rest
+    }
+}
+
+/// The height of `story`, a note's, below its first line, or its first row.
+fn below_first_line(story: &StoryCache) -> f64 {
+    let end = BandEnd { bottom: f64::NEG_INFINITY, clip: f64::NEG_INFINITY, roomiest: true };
+    story.total_height - measure_part(story, &StoryCut::default(), Some(end), 0.0).bottom
 }
 
 /// What a story the book has laid out depends on: the note, or which of the two
@@ -597,27 +641,20 @@ impl<'a> NoteBook<'a> {
 
     fn separator_over(&self, notes: &Note, continued: bool) -> Option<Rc<StoryCache>> {
         let key = (Err(usize::from(continued)), None, notes.band.across().1.to_bits());
-        self.story(key, self.separator(&self.doc.footnotes, continued))
+        self.story(key, || Some(self.separator(&self.doc.footnotes, continued)))
     }
 
-    fn story_of(&self, note: &Note) -> Option<Rc<StoryCache>> {
-        self.story((Ok(note.id), note.mark.clone(), note.band.width.to_bits()), content(&self.doc.footnotes, note.id)?)
-    }
-
-    /// The height of `note` below its first line, or its first row.
-    fn below_first_line(&self, note: &Note) -> f64 {
-        let Some(story) = self.story_of(note) else { return 0.0 };
-        let end = BandEnd { bottom: f64::NEG_INFINITY, clip: f64::NEG_INFINITY, roomiest: true };
-        let Band { page, width, .. } = note.band;
-        story.total_height - position_part(&story, &StoryCut::default(), Some(end), 0.0, page, 0.0, page - width, None).bottom
+    /// What the note `id` holds, which has the mark `mark`, in a column of `band`.
+    fn story_of(&self, id: i64, mark: &Option<String>, band: &Band) -> Option<Rc<StoryCache>> {
+        self.story((Ok(id), mark.clone(), band.width.to_bits()), || content(&self.doc.footnotes, id))
     }
 
     /// The story of `content`, laid out the first time `key` asks for it.
-    fn story(&self, key: StoryKey, content: &[BlockContent]) -> Option<Rc<StoryCache>> {
+    fn story<'c>(&self, key: StoryKey, content: impl FnOnce() -> Option<&'c [BlockContent]>) -> Option<Rc<StoryCache>> {
         if let Some(story) = self.laid_out.borrow().get(&key) {
             return Some(story.clone());
         }
-        let story = Rc::new(self.lay_out(NoteKind::Foot, key.0.ok(), key.1.clone(), content, f64::from_bits(key.2))?);
+        let story = Rc::new(self.lay_out(NoteKind::Foot, key.0.ok(), key.1.clone(), content()?, f64::from_bits(key.2))?);
         self.laid_out.borrow_mut().insert(key, story.clone());
         Some(story)
     }
@@ -644,7 +681,7 @@ impl<'a> NoteBook<'a> {
     }
 
     /// `notes` under their separator, down to where one has no room above `end`.
-    /// The one place that turns notes into what stands on a page.
+    /// The one place that says how notes stand on a page.
     fn fill(&self, notes: &[Note], end: Option<BandEnd>) -> Stand {
         let mut stand = Stand::default();
         let Some(first) = notes.first() else { return stand };
@@ -653,83 +690,77 @@ impl<'a> NoteBook<'a> {
         // Which one the notes leave room for.
         let counts = if continued && !legacy_layout() { self.separator_over(first, false) } else { drawn.clone() };
         stand.height = counts.as_ref().map_or(0.0, |s| s.total_height);
-        let separator = drawn.map(|s| {
-            let (left, width) = first.band.across();
-            position_story(&s, stand.height - s.total_height, first.band.page, left, first.band.page - left - width, None)
-        });
-        let (mut above, mut notes) = (counts, notes);
-        while !notes.is_empty() && stand.rest.is_empty() {
-            let (group, after) = notes.split_at(notes.iter().take_while(|note| note.band == notes[0].band).count());
-            let mut columns = self.pour_evenly(group, stand.height, above, end);
-            stand.placed.append_text(columns.placed);
-            stand.height = columns.height;
-            if !columns.rest.is_empty() {
-                columns.rest.extend(waiting(after));
-                stand.rest = columns.rest;
-            }
-            above = group.last().and_then(|note| self.story_of(note));
-            notes = after;
+        stand.separator = drawn.map(|s| (s.clone(), stand.height - s.total_height));
+        let (mut above, mut done) = (counts.as_deref(), 0);
+        while done < notes.len() && stand.rest.is_none() {
+            let group = done..done + notes[done..].iter().take_while(|note| note.band == notes[done].band).count();
+            let columns = pour_evenly(&notes[..group.end], done, stand.height, above, end);
+            stand.parts.extend(columns.parts);
+            (stand.height, stand.rest) = (columns.height, columns.rest);
+            above = Some(&notes[group.end - 1].story);
+            done = group.end;
         }
         // A separator stands over notes only.
-        if stand.placed.is_empty() && !stand.rest.is_empty() {
-            stand.height = 0.0;
-        } else if let Some(mut separator) = separator {
-            separator.append_text(stand.placed);
-            stand.placed = separator;
+        if stand.parts.is_empty() && stand.rest.is_some() {
+            (stand.height, stand.separator) = (0.0, None);
         }
         stand
     }
+}
 
-    /// `notes` of one band from `top` down in its columns, below the story
-    /// `above`: each column as tall as the next, and none below `end`.
-    fn pour_evenly(&self, notes: &[Note], top: f64, above: Option<Rc<StoryCache>>, end: Option<BandEnd>) -> Stand {
-        let columns = &*notes[0].band.lefts;
-        if columns.len() > 1 {
-            // A line does not divide, so the mean height can be too little. Then
-            // it is the next one that holds one more line.
-            let mut bottom = top + (self.pour(notes, &columns[..1], top, &above, None).height - top) / columns.len() as f64;
-            while end.is_none_or(|end| bottom < end.bottom) {
-                let even = BandEnd { bottom, clip: f64::NEG_INFINITY, roomiest: false };
-                let stand = self.pour(notes, columns, top, &above, Some(even));
-                if stand.rest.is_empty() {
-                    return stand;
-                }
-                bottom = stand.needs;
+/// Those of `notes` from number `first` on, which have one band, from `top` down
+/// in its columns, below the story `above`: each column as tall as the next, and
+/// none below `end`.
+fn pour_evenly(notes: &[Note], first: usize, top: f64, above: Option<&StoryCache>, end: Option<BandEnd>) -> Stand {
+    let columns = &*notes[first].band.lefts;
+    if columns.len() > 1 {
+        // A line does not divide, so the mean height can be too little. Then
+        // it is the next one that holds one more line.
+        let mut bottom = top + (pour(notes, first, &columns[..1], top, above, None).height - top) / columns.len() as f64;
+        while end.is_none_or(|end| bottom < end.bottom) {
+            let even = BandEnd { bottom, clip: f64::NEG_INFINITY, roomiest: false };
+            let stand = pour(notes, first, columns, top, above, Some(even));
+            if stand.rest.is_none() {
+                return stand;
             }
+            bottom = stand.needs;
         }
-        self.pour(notes, columns, top, &above, end)
     }
+    pour(notes, first, columns, top, above, end)
+}
 
-    /// `notes` from `top` down in one column after another of those that start at
-    /// `lefts`, each full down to `end`.
-    fn pour(&self, notes: &[Note], lefts: &[f64], top: f64, above: &Option<Rc<StoryCache>>, end: Option<BandEnd>) -> Stand {
-        let mut stand = Stand { height: top, rest: notes.to_vec(), needs: f64::INFINITY, ..Stand::default() };
-        for &left in lefts {
-            let notes = std::mem::take(&mut stand.rest);
-            let (mut above, mut bottom) = (above.clone(), top);
-            for (i, note) in notes.iter().enumerate() {
-                let Some(story) = self.story_of(note) else { continue };
-                let from = note.rest.clone().unwrap_or_default();
-                let last = above.as_ref().and_then(|above| BlockCache::paragraph_before(&above.blocks, above.blocks.len()));
-                let top = bottom + story.space_below(last, &from);
-                let end = end.map(|end| BandEnd { roomiest: end.roomiest && i == 0, ..end });
-                let Band { page, width, .. } = note.band;
-                let part = position_part(&story, &from, end, top, page, left, page - left - width, None);
-                if part.cut.is_none() || !part.placed.is_empty() {
-                    bottom = part.bottom;
-                }
-                stand.placed.append_text(part.placed);
-                if let Some(cut) = part.cut {
-                    stand.needs = stand.needs.min(part.needs);
-                    stand.rest = std::iter::once(Note { rest: Some(cut), ..note.clone() }).chain(waiting(&notes[i + 1..])).collect();
-                    break;
-                }
-                above = Some(story);
+/// Those of `notes` from number `first` on, from `top` down in one column after
+/// another of those that start at `lefts`, each full down to `end`.
+fn pour(notes: &[Note], first: usize, lefts: &[f64], top: f64, above: Option<&StoryCache>, end: Option<BandEnd>) -> Stand {
+    let start = notes[first].rest.clone().unwrap_or_default();
+    let mut stand = Stand { height: top, rest: Some((first, start)), needs: f64::INFINITY, ..Stand::default() };
+    for &left in lefts {
+        let Some((first, mut from)) = stand.rest.take() else { break };
+        let (mut above, mut bottom) = (above, top);
+        for (i, Note { story, .. }) in notes.iter().enumerate().skip(first) {
+            if i > first {
+                from = notes[i].rest.clone().unwrap_or_default();
             }
-            stand.height = stand.height.max(bottom);
+            let last = above.and_then(|above| BlockCache::paragraph_before(&above.blocks, above.blocks.len()));
+            let top = bottom + story.space_below(last, &from);
+            let end = end.map(|end| BandEnd { roomiest: end.roomiest && i == first, ..end });
+            let part = measure_part(story, &from, end, top);
+            if part.cut.is_none() || !part.is_empty {
+                bottom = part.bottom;
+            }
+            if !part.is_empty {
+                stand.parts.push(NotePart { note: i, from: std::mem::take(&mut from), end, top, left });
+            }
+            if let Some(cut) = part.cut {
+                stand.needs = stand.needs.min(part.needs);
+                stand.rest = Some((i, cut));
+                break;
+            }
+            above = Some(story);
         }
-        stand
+        stand.height = stand.height.max(bottom);
     }
+    stand
 }
 
 /// The footnotes that `items` refer to, in their order.
