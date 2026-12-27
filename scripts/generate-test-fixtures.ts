@@ -109,6 +109,16 @@ function r(text: string, rPr = ""): string {
   return `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ""}<w:t xml:space="preserve">${text}</w:t></w:r>`;
 }
 
+/** A paragraph with an equation in it (§22.1.2.77). */
+function math(content: string): string {
+  return p(`<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">${content}</m:oMath>`);
+}
+
+/** Text in an equation. */
+function mr(text: string): string {
+  return `<m:r><m:t>${text}</m:t></m:r>`;
+}
+
 function makeDocx(bodyXml: string): Uint8Array {
   return zipSync({
     "word/document.xml": strToU8(docXml(bodyXml)),
@@ -283,6 +293,20 @@ const fixtures: Fixture[] = [
         `${rowA}${rowB}${rowC}</w:tbl>`
       );
     })(),
+  },
+  // These two take the place of files of the parser's own set, whose equations hold their
+  // markup as text, so that there is nothing to show.
+  {
+    path: "math/math-plain.docx",
+    category: "math",
+    name: "math-plain",
+    body: math(mr("x")),
+  },
+  {
+    path: "math/math-fraction.docx",
+    category: "math",
+    name: "math-fraction",
+    body: math(`<m:f><m:num>${mr("1")}</m:num><m:den>${mr("2")}</m:den></m:f>`),
   },
 ];
 
