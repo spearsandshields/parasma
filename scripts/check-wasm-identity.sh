@@ -56,15 +56,11 @@ WASM_OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/parasma-wasm-identity.XXXXXX")"
 trap 'rm -rf "$WASM_OUT_DIR"' EXIT
 WASM="$WASM_OUT_DIR/parasma_wasm_bg.wasm"
 
-# Hard ceiling on the gzip-transfer size of the docx-only wasm (bytes).
-# The original baseline gzip was ~978 KB. Bumped 1050000 → 1075000 (2026-06-09) for
-# the consolidated parser-repair module (src/repair/): RULE 2 (docx gutter-less
-# <w:pgMar>) legitimately compiles the zip-WRITE path into the docx-only build,
-# because the WML fork takes the whole package and the repair must re-zip the
-# patched document.xml (~6 KB gzip). Deliberate, not feature creep — lenient
-# codegen in the parser fork would delete the module and reclaim this. Still the
-# line that, if crossed, should prompt splitting out a second, lazily loaded wasm.
-GZIP_BUDGET=1075000
+# Hard ceiling on the gzip-transfer size of the docx-only wasm (bytes). This build
+# does not ship: the shipped one, with every format, has its own budget in ci.yml.
+# 0.1.3 was 1,335,011 here, far over a ceiling of 1,075,000 that nobody ran.
+# 2026-12-27: 1,571,464, with drawings, charts, equations and right-to-left text.
+GZIP_BUDGET=1600000
 
 MODE="verify"
 if [ "${1:-}" = "--record" ]; then

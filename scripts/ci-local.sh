@@ -241,6 +241,14 @@ if [ "$STRICT" = 1 ]; then
   n=$(cargo clippy -p parasma-wasm --features sml,pml,emf --all-targets --locked 2>&1 \
         | grep -cE "^(warning|error)(\[|:)" || true)
   note "--all-targets surfaces $n lints (test-code included). Not gated."
+  # Builds with fewer formats do not ship, but Cargo.toml offers them.
+  for formats in "" sml pml; do
+    if cargo check -q -p parasma-wasm --no-default-features --features "$formats" --locked >/dev/null 2>&1; then
+      note "compiles with the formats: docx${formats:+, $formats}"
+    else
+      note "does NOT compile with the formats: docx${formats:+, $formats}"
+    fi
+  done
 fi
 
 # ── Summary ──────────────────────────────────────────────────────────────────
