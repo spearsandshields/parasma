@@ -21853,6 +21853,26 @@ fn a_turned_cell_of_an_endnote_stands_on_its_page() {
     assert_eq!(rows, [864.0]);
 }
 
+/// A paragraph whose first line has no room in a column goes to the next one and
+/// starts there, with its indent: where it is packed around a frame that hangs on
+/// it, whose note goes with it, and where it is packed for a wider column.
+#[test]
+fn a_paragraph_starts_in_the_column_that_has_room_for_it() {
+    const UNEQUAL: &str = r#"<w:cols w:num="2" w:space="720" w:equalWidth="0"><w:col w:w="2800" w:space="720"/><w:col w:w="5840"/></w:cols>"#;
+    let frame = r#"<w:framePr w:w="2800" w:wrap="around" w:vAnchor="margin" w:hAnchor="margin" w:x="1" w:y="12720"/>"#;
+    let framed = p(frame, &(r("", "frame") + &note_ref("footnote", 1, false)));
+    let text = p(r#"<w:ind w:firstLine="720"/>"#, &r("", &"text ".repeat(30)));
+    let cases = [(TWO_COLUMNS, 336.0, fillers(53) + &framed, vec![vec!["-", "note"]]), (UNEQUAL, 3520.0 / 15.0, fillers(54), vec![vec![]])];
+    for (columns, second, above, notes) in cases {
+        let v = layout(in_columns(noted_docx(14, "", &[&p("", &r("", "note"))], &(above + &text)), columns));
+        let page = v.pages.borrow()[0].clone();
+        let first = page_lines(&page).into_iter().find(|line| text_or_rule(line).starts_with("text")).expect("the text");
+        assert!((first.segments[0].x_start - 96.0 - second - 48.0).abs() < 0.01, "{} {columns}", first.segments[0].x_start);
+        assert!(first.is_first_line, "{columns}");
+        assert_eq!(page_notes(&v), notes, "{columns}");
+    }
+}
+
 /// How many lines of text each page has, its table rows' too.
 fn lines_per_page(v: &Viewer) -> Vec<usize> {
     v.pages.borrow().iter().map(|page| page.elements.iter().map(|e| match e {

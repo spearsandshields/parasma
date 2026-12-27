@@ -4028,13 +4028,13 @@ impl Viewer {
                             }
                         } else {
                             if to_page { col_idx = geo.columns.len() - 1; }
+                            is_first_batch &= placed == 0;
                             overflow_col!($relay, $block_idx, ResumeAt::ParaItems {
                                 block: $block_idx,
                                 items_remaining: remaining.len(),
-                                is_first_batch: false,
+                                is_first_batch,
                                 src: ParaItemsSrc::FloatAware,
                             }, remainder = remaining);
-                            is_first_batch = false;
                         }
                     }
                     remaining.len()
@@ -4941,13 +4941,13 @@ impl Viewer {
                                 // A page break skips any columns left (§17.18.4).
                                 if hard == Some(BreakAfter::PageBreak) { col_idx = geo.columns.len() - 1; }
                                 if hard.is_some() || !remaining.is_empty() {
+                                    is_first_batch &= placed == 0;
                                     overflow_col!('relay, block_idx, ResumeAt::ParaItems {
                                         block: block_idx,
                                         items_remaining: remaining.len(),
-                                        is_first_batch: false,
+                                        is_first_batch,
                                         src: ParaItemsSrc::UnequalCols,
                                     }, remainder = remaining);
-                                    is_first_batch = false;
                                 }
                             }
                             }
@@ -5072,10 +5072,11 @@ impl Viewer {
                                 // Float-aware path: re-pack this paragraph's items
                                 // around active floats, re-flowing the remainder onto
                                 // each subsequent page (step 2). Floated from the start,
-                                // so the first batch keeps the first-line indent; a
+                                // so the first batch keeps the first-line indent. A
                                 // ParaItems re-entry passes the checkpoint-owned
-                                // remainder with first_batch = false (an EMPTY remainder
-                                // re-enters just so the arm epilogue replays).
+                                // remainder, as the first batch if no line of it is
+                                // placed (an EMPTY remainder re-enters just so the arm
+                                // epilogue replays).
                                 let left = place_float_aware!('relay, cache, block_idx, items, first_batch, cut_line);
                                 broken_off = cut_line.map(|_| cache.logical().count() - left);
                             }

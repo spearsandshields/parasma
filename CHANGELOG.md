@@ -428,7 +428,8 @@ reader notices first:
   the text, or the page's notes. The text after a section in columns starts
   below the tallest column, where it could be drawn over the others. In
   columns of unequal width, page and column breaks work, and the text keeps
-  its spaces and the order of Hebrew and Arabic words.
+  its spaces, the order of Hebrew and Arabic words, and the indent of a
+  paragraph that starts at the top of a column.
 - **Documents, spacing**: the space before and after a paragraph is what Word
   gives it. Automatic spacing is 14 pt, whatever the size of the text, and
   nothing between two items of a list or at the top and the bottom of a table
