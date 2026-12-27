@@ -950,14 +950,18 @@ impl RowCut {
 
     /// The next fragment of the row of `cells`, as [`new`](Self::new) with `room`
     /// px, but that ends above a line whose notes have no room: `has_room` says
-    /// whether they do, given a fragment's height and what it refers to.
+    /// whether they do, given a fragment's height and what it refers to. Where they
+    /// have none under the shortest fragment either, it is that one.
     pub(crate) fn above_notes(
         cells: &[CutCell], first: bool, content_top: f64, room: f64, has_room: impl Fn(f64, &[Vec<i64>]) -> bool,
     ) -> Self {
         let mut cut = Self::new(cells, first, content_top, room);
         while !has_room(cut.height, &cut.refs(cells)) {
-            let less = Self::new(cells, first, content_top, (cut.lowest(cells) - 2.0 * CUT_EPS).max(0.0));
-            if less.lines() == cut.lines() {
+            let lowest = cut.lowest(cells);
+            let less = Self::new(cells, first, content_top, (lowest - 2.0 * CUT_EPS).max(0.0));
+            // With no room for any line it has one of every cell, so it may reach
+            // further down.
+            if less.lowest(cells) >= lowest {
                 break;
             }
             cut = less;
@@ -969,10 +973,6 @@ impl RowCut {
     /// any.
     pub(crate) fn refs(&self, cells: &[CutCell]) -> Vec<Vec<i64>> {
         cells.iter().zip(&self.parts).flat_map(|(c, part)| c.refs(part.next.lines)).collect()
-    }
-
-    fn lines(&self) -> usize {
-        self.parts.iter().map(|part| part.next.lines).sum()
     }
 
     /// The least room in which the fragment has its lowest line.

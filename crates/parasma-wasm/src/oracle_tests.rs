@@ -22248,6 +22248,21 @@ fn the_paragraphs_of_notes_are_numbered_in_order() {
     }
 }
 
+/// A row at the top of a page has a line there, whatever that refers to. If the
+/// note has no room even under the highest one, the row is cut below that, and
+/// goes on once the note is finished.
+#[test]
+fn a_row_is_cut_below_its_highest_line_if_no_note_has_room() {
+    let (high, low) = (noted("text", 1), p(r#"<w:spacing w:before="400"/>"#, &r("", "low")));
+    for cells in [[&high, &low], [&low, &high]] {
+        let row = format!("<w:tr>{}</w:tr>", cells.map(|cell| tc(cell)).concat());
+        let v = layout(noted_docx(15, "", &[&fillers(100)], &(tbl(&row) + "<w:p/>")));
+        let texts: Vec<String> = lines_of_pages(&v).iter().map(|page| page.concat()).collect();
+        assert_eq!(texts, ["text1", "low"]);
+        assert_eq!(page_notes(&v).concat().iter().filter(|line| line.starts_with('f')).count(), 100);
+    }
+}
+
 /// In the compatibility modes before 15 a continuous section starts a new page
 /// if there is a note on the page that the one before it ends on (§17.18.77); in
 /// mode 15 it goes on there, above the note (both measured in Word).
