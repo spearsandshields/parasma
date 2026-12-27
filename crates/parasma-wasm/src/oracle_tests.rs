@@ -21781,6 +21781,40 @@ fn endnotes_go_on_as_text() {
     }
 }
 
+/// Endnotes have the memory of their section's text, which leaves its pages some:
+/// where it ends, the pages show the text and the notes up to there.
+#[test]
+fn endnotes_end_with_the_memory_of_their_section() {
+    let one = p("", &r("", "note"));
+    let long = one.repeat(1_000);
+    let refs: String = (1..=1_000).map(|id| note_ref("endnote", id, false)).collect();
+    for (what, notes) in [("many", vec![one.as_str(); 1_000]), ("long", vec![&*long, &one])] {
+        let v = layout(with_endnotes(noted_docx(15, "", &[], &(fillers(100) + &p("", &refs))), "", &notes));
+        assert_eq!(v.layout_truncated_at_js(), None);
+        v.set_memory_budget(1_000.0);
+        crate::memory::set_stand_in(0, 1);
+        v.run_layout_native().expect("truncated layout");
+        crate::memory::set_stand_in(0, 0);
+        assert!(v.layout_truncated_at_js().is_some(), "{what}");
+        let shown = lines_of_pages(&v).concat().iter().filter(|line| *line == "note").count();
+        assert!((500..750).contains(&shown), "{what}: {shown} lines of notes");
+    }
+}
+
+/// Text on its side in an endnote is no longer than the text of its page, as in
+/// the text.
+#[test]
+fn a_turned_cell_of_an_endnote_stands_on_its_page() {
+    let turned = tc(&p("", &r("", &"word ".repeat(1_000)))).replace("</w:tcPr>", r#"<w:textDirection w:val="btLr"/></w:tcPr>"#);
+    let note = tbl(&format!("<w:tr>{turned}</w:tr>")) + "<w:p/>";
+    let v = layout(with_endnotes(noted_docx(15, "", &[], &p("", &note_ref("endnote", 1, false))), "", &[&note]));
+    let rows: Vec<f64> = v.pages.borrow().iter().flat_map(|page| &page.elements).filter_map(|e| match e {
+        PageElement::TableRow(row) => Some(row.height_px),
+        PageElement::Line(_) => None,
+    }).collect();
+    assert_eq!(rows, [864.0]);
+}
+
 /// How many lines of text each page has, its table rows' too.
 fn lines_per_page(v: &Viewer) -> Vec<usize> {
     v.pages.borrow().iter().map(|page| page.elements.iter().map(|e| match e {

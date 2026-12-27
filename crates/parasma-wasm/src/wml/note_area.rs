@@ -84,7 +84,7 @@ use ooxml_wml::types::{
 };
 
 use crate::engine::fonts::FontCache;
-use crate::memory::Room;
+use crate::memory::{is_full, Room};
 use crate::wml::linebreak::{Item, OPEN_COMMENT_IDS};
 use crate::wml::loader::Section;
 use crate::wml::notes::{mark, mark_on_page, within_note, NoteKind};
@@ -559,7 +559,8 @@ pub(crate) struct Endnotes {
 
 impl Endnotes {
     /// Take up those that `text` refers to, the text of a section, `width` wide,
-    /// and put them after it with the others that wait if they are `due` there.
+    /// and put them after it with the others that wait if they are `due` there, as
+    /// many as the memory has room for.
     pub(crate) fn follow(&mut self, book: &NoteBook, text: &mut Vec<BlockCache>, width: f64, due: bool) {
         let endnotes = &book.doc.endnotes;
         if endnotes.is_empty() {
@@ -576,6 +577,9 @@ impl Endnotes {
         let separator = book.separator(endnotes, false);
         let notes = self.waiting.drain(..).filter_map(|id| Some((Some(id), mark(NoteKind::End, id), content(endnotes, id)?)));
         for (id, mark, content) in std::iter::once((None, None, separator)).chain(notes) {
+            if is_full() {
+                return;
+            }
             text.extend(book.lay_out(NoteKind::End, id, mark, content, width).into_iter().flat_map(|story| story.blocks));
         }
     }
@@ -585,7 +589,8 @@ impl Endnotes {
 pub(crate) struct NoteBook<'a> {
     doc: &'a WmlRenderer,
     fonts: &'a FontCache,
-    /// How large the memory gets for them, bytes, and whether that cut one short.
+    /// How large the memory gets for the footnotes, bytes, and whether that cut one
+    /// short. The endnotes have the room of their section's text.
     memory: u64,
     pub(crate) cut: Cell<bool>,
     /// How many of them there are.
@@ -654,7 +659,10 @@ impl<'a> NoteBook<'a> {
         if let Some(story) = self.laid_out.borrow().get(&key) {
             return Some(story.clone());
         }
+        let room = Room::up_to(self.memory);
         let story = Rc::new(self.lay_out(NoteKind::Foot, key.0.ok(), key.1.clone(), content()?, f64::from_bits(key.2))?);
+        self.cut.set(self.cut.get() || room.was_cut());
+        drop(room);
         self.laid_out.borrow_mut().insert(key, story.clone());
         Some(story)
     }
@@ -666,7 +674,6 @@ impl<'a> NoteBook<'a> {
         // The comments open in the text around a reference do not reach into
         // its note.
         let open = OPEN_COMMENT_IDS.with(RefCell::take);
-        let room = Room::up_to(self.memory);
         let lay_out = |capture: Option<&mut ParaCapture>| within_note(kind, mark, || layout_story(
             content, self.fonts, width, &self.doc.style_ctx, self.doc.default_ppr.as_ref(),
             self.doc.default_tab_stop_px, &self.doc.theme_fonts, &self.doc.numbering_levels, None, capture,
@@ -676,7 +683,6 @@ impl<'a> NoteBook<'a> {
             None => lay_out(None),
         };
         OPEN_COMMENT_IDS.with(|c| c.replace(open));
-        self.cut.set(self.cut.get() || room.was_cut());
         story.ok()
     }
 

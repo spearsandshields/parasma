@@ -3183,11 +3183,6 @@ impl Viewer {
                     break;
                 }
             }
-            // Whether the memory ended the section before its text did.
-            let cut = room.was_cut();
-            drop(room);
-            drop(page_sizes);
-
             // Text frames stand apart from the text (§17.3.1.11).
             let body_height = laid_out_hf.page_setup(section, sec_idx, 0).frame.body_height;
             wml::text_frame::lift(&mut block_caches, content_width, body_height, &self.font_cache);
@@ -3207,6 +3202,11 @@ impl Viewer {
             }).collect());
 
             endnotes.follow(&note_book, &mut block_caches, content_width, section.notes.end_with_section || sec_idx + 1 == w.sections.len());
+
+            // Whether the memory ended the section before its text did.
+            let cut = room.was_cut();
+            drop(room);
+            drop(page_sizes);
 
             // Checkpoint re-entry: pre-checkpoint sections contribute ONLY their
             // prologue side effects (list_counters, cache-phase
