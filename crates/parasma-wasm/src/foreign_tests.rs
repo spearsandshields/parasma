@@ -361,6 +361,21 @@ fn a_character_can_be_written_as_its_number() {
     assert_eq!(words.text(), shown);
 }
 
+/// XML 1.0 does not allow every number as a character (§2.2, §4.1). A reference to one of the
+/// others gives nothing, and the file opens.
+#[test]
+fn a_reference_to_no_character_costs_nothing_else() {
+    let text = "a&#0;b&#x1F;c&#xD800;d&#xFFFF;e&#1114112;f";
+    let row = format!(r#"<row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>{text}</t></is></c></row>"#);
+    let styles = format!(r#"<numFmts><numFmt numFmtId="164" formatCode="&quot;{text}&quot;"/></numFmts><cellXfs><xf/><xf numFmtId="164"/></cellXfs>"#);
+    let number = r#"<row r="3"><c r="A3" s="1"><v>5</v></c></row>"#;
+    assert_eq!(workbook(&styles, &format!("<si><t>{text}</t></si>"), &(row + number), "").text(), "abcdef|abcdef|abcdef");
+    let mark = format!(r##"<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape type="#_x0000_t136" style="width:60pt;height:20pt"><v:textpath string="{text}"/></v:shape></w:pict></w:r></w:p>"##);
+    for file in [document(&paragraph(text)), document(&mark), deck(&shape(&format!("<a:p><a:r><a:t>{text}</a:t></a:r></a:p>")))] {
+        assert_eq!(file.text().replace('|', ""), "abcdef");
+    }
+}
+
 /// XML 1.0 §2.7: what stands in CDATA is text, and nothing in it is markup.
 #[test]
 fn a_text_can_stand_in_cdata() {

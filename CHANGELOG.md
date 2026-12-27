@@ -1363,7 +1363,7 @@ are held stable regardless.
 - A part is found wherever its relationship leads, with `..` or a backslash in the path too.
   A picture of a header or a chart that is kept in another folder was missing from a
   document. Of two parts that can be the main one, the first that the file names opens. It
-  was another one each time.
+  could be either.
 - Files whose parts are in UTF-16, ISO-8859-1 or windows-1252 show their text, as some
   programs write them. A cell with an accented letter in it was empty, and a part in UTF-16
   was empty as a whole.
@@ -1374,7 +1374,9 @@ are held stable regardless.
 - Documents and spreadsheets: a character that the file writes by its number, such as
   `&#8364;` for a euro sign, shows in every text. It was missing from the text of a
   document and from that of a cell. A text watermark showed the number itself, and a
-  conditional format whose cells are written that way did not show.
+  conditional format whose cells are written that way did not show. A number that stands
+  for no character, such as `&#0;`, shows nothing. In a number format and in a watermark it
+  showed as it is written.
 - Text that a file has in a CDATA section, as some programs write it, shows in every place.
   It was missing where the element around it has an attribute, as most texts of a document
   have, and from the comments, the chart titles and the conditional formats of a workbook,

@@ -10,9 +10,9 @@ pub(crate) fn xml_local_name(s: &str) -> &str {
 }
 
 /// `s` as text: its character references and the five named ones of XML are read
-/// (XML 1.0 §4.1, §4.6), each once, and what is none of these stays as it is written, as do
-/// those to a character that XML does not allow. No other entity is known, and none is
-/// expanded. For what is read from the markup as it stands there, or kept raw: the generated
+/// (XML 1.0 §4.1, §4.6), each once. One to a number that XML does not allow as a character
+/// gives nothing, as in a text that the parser reads. What is none of these stays as it is
+/// written: no other entity is known, and none is expanded. For what is read from the markup as it stands there, or kept raw: the generated
 /// types have text already.
 ///
 /// Whatever splits such a value does so afterwards: Word writes `font-family:&quot;Calibri&quot;`
@@ -94,10 +94,11 @@ mod tests {
             ("font-family:&quot;Calibri&quot;;font-size:1pt", "font-family:\"Calibri\";font-size:1pt"),
             ("&amp;quot; &amp;amp; &#38;lt;", "&quot; &amp; &lt;"),
             ("&#8226; &#x2022; &#x1F600;", "\u{2022} \u{2022} \u{1F600}"),
-            // What is no reference stays: without an end, of no name, and of no character.
+            // What is no reference stays.
             ("&lt&gt; &quot x&y &", "&lt> &quot x&y &"),
-            ("&unknown; &; &#; &#x; &#X41; &#+65;", "&unknown; &; &#; &#x; &#X41; &#+65;"),
-            ("&#0; &#xFFFE; &#xD800; &#1114112; &#99999999999;", "&#0; &#xFFFE; &#xD800; &#1114112; &#99999999999;"),
+            ("&unknown; &; &#+65;", "&unknown; &; &#+65;"),
+            // One to no character gives nothing.
+            ("a&#0;&#xFFFE;&#xD800;&#1114112;&#99999999999;&#;&#x;&#X41;b", "ab"),
             ("", ""),
         ] {
             assert_eq!(decode_char_refs(written), text);
