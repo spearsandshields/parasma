@@ -21873,6 +21873,16 @@ fn a_paragraph_starts_in_the_column_that_has_room_for_it() {
     }
 }
 
+/// A line taller than what a section above leaves of the page goes to the next one,
+/// and not over the foot of a later column, which starts as low.
+#[test]
+fn a_line_too_tall_for_a_column_below_another_section_goes_to_the_next_page() {
+    let above = exact_lines(19) + &ends_section(&exact_lines(1), "");
+    let tall = p(r#"<w:spacing w:line="9000" w:lineRule="exact"/>"#, &r("", "tall"));
+    let v = layout(last_section_continuous(in_columns(paged_docx(&(above + &fillers(1) + &tall)), TWO_COLUMNS)));
+    assert_eq!((page_of(&v, "f0"), page_of(&v, "tall")), (0, 1));
+}
+
 /// How many lines of text each page has, its table rows' too.
 fn lines_per_page(v: &Viewer) -> Vec<usize> {
     v.pages.borrow().iter().map(|page| page.elements.iter().map(|e| match e {

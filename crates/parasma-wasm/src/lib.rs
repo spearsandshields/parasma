@@ -4965,22 +4965,26 @@ impl Viewer {
                             let run_handoff = if std::mem::replace(&mut resume_after_break, false) {
                                 true
                             } else {
-                            let room = current.setup.frame.body_height;
-                            let should_break = cache.breaks_before(line_idx, y_in_page, notes.foot(&note_book, room)) && !current.is_empty();
+                            let mut should_break = cache.breaks_before(line_idx, y_in_page, notes.foot(&note_book, current.setup.frame.body_height)) && !current.is_empty();
 
                             if should_break && cut_line.is_some() {
                                 broken_off = Some(placed_items(line_idx));
                                 break;
                             }
-                            if should_break {
+                            let run_handoff = should_break;
+                            while should_break {
                                 // Line `line_idx` opens the new page — whether via this
                                 // loop or the float-aware handoff below, which consumes
                                 // the same cache.lines[line_idx..] content.
                                 overflow_col!('relay, block_idx,
                                     ResumeAt::ParaLines { block: block_idx, next_line: line_idx,
                                         src: ParaLineSrc::OverflowBreak });
+                                // The next column has no more room where the section
+                                // starts below another on the page.
+                                should_break = y_in_page > 0.0
+                                    && cache.breaks_before(line_idx, y_in_page, notes.foot(&note_book, current.setup.frame.body_height));
                             }
-                            should_break
+                            run_handoff
                             };
                             if run_handoff {
                                 // The page that starts here may have a float on it
