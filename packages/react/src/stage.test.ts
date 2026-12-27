@@ -16,7 +16,8 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-it("the picture for loading moves only while a document loads", () => {
+/** A stage whose kernel says what `say` is given, and does nothing. */
+function bootStage() {
   const said = new Map<string, Array<(payload: unknown) => void>>();
   const kernel = {
     exec: async () => undefined,
@@ -31,14 +32,18 @@ it("the picture for loading moves only while a document loads", () => {
   const say = (event: string, payload: unknown) => said.get(event)?.forEach((told) => told(payload));
   const viewer = new Proxy({}, { get: () => () => () => {} }) as Viewer;
   const root = document.createElement("div");
-  const { stage } = attachDom(createRootScope(root), { viewer, kernel });
+  const dom = attachDom(createRootScope(root), { viewer, kernel });
   const style = document.createElement("style");
   style.textContent = SNIPPET_CSS;
-  root.append(style, stage);
+  root.append(style, dom.stage);
   document.body.append(root);
+  return { dom, say };
+}
 
+it("the picture for loading moves only while a document loads", () => {
+  const { dom, say } = bootStage();
   const moving = () =>
-    [...stage.querySelectorAll(".ps-skeleton *")]
+    [...dom.stage.querySelectorAll(".ps-skeleton *")]
       .map((e) => getComputedStyle(e))
       .filter((s) => s.animation && s.animationPlayState !== "paused").length;
   expect(moving()).toBe(0);
@@ -49,4 +54,17 @@ it("the picture for loading moves only while a document loads", () => {
   say("loader:status-changed", "loading");
   say("loader:error", new Error("not a document"));
   expect(moving()).toBe(0);
+});
+
+it("a cell of one sheet is no longer the selected one on the pages of another", () => {
+  const { dom, say } = bootStage();
+  const sheets = [0, 1].map((firstPage) => ({ name: `Sheet${firstPage}`, firstPage, pageCount: 1 }));
+  say("grid:mode-changed", { mode: "pages" });
+  say("sheets:changed", { active: 0, sheets });
+  const cells: unknown[] = [];
+  dom.onCellSelect((cell) => cells.push(cell));
+  say("sheets:changed", { active: 0, sheets });
+  expect(cells).toEqual([]);
+  say("sheets:changed", { active: 1, sheets });
+  expect(cells).toEqual([null]);
 });

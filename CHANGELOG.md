@@ -684,7 +684,8 @@ reader notices first:
 - **Search in spreadsheets**: a search of the whole workbook gives each match
   once. It gave each several times. It goes to a match on another sheet, also
   in the view of pages, where it opened the sheet and stayed where that was
-  left.
+  left. In that view the formula bar no longer keeps a cell of the sheet
+  before.
 - **Print** waits for the pictures of each page. One could come out as a grey
   box right after a document was opened. A page that has another shape than
   the first one is made smaller to fit the paper. It ran on over a second

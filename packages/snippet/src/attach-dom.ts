@@ -460,6 +460,7 @@ export function attachDom(
   }
   busUnsubs.push(
     kernel.bus.subscribe("sheets:changed", ({ active, sheets }) => {
+      const another = active !== activeSheet;
       currentSheets = sheets;
       activeSheet = active;
       if (sheets.length === 0) {
@@ -467,7 +468,12 @@ export function attachDom(
         sensor.schedule();
         return;
       }
-      if (gridMode === "pages") showSheetPages();
+      if (gridMode === "pages") {
+        // The grid drops what was selected on the sheet before when it sets up the next
+        // one. The pages have no such moment.
+        if (another) gridAdapter.clearSelection();
+        showSheetPages();
+      }
       // Re-sense after the filter applied (hidden pages changed the bands).
       sensor.schedule();
     }),
