@@ -723,7 +723,7 @@ pub(crate) fn faces_of(paragraphs: &[TextParagraph], rules: &BodyRules, chain: &
             add_all(styles.faces(props, text, theme), text);
         }
         if let (Some(faces), Some(EGTextBullet::BuChar(bullet))) = (styles.bullet_faces(theme), styles.p(|p| p.text_bullet.as_deref())) {
-            add_all(faces, &bullet.char);
+            add_all(faces, bullet_text(&bullet.char));
         }
     }
 }
@@ -960,6 +960,13 @@ impl Numbers {
     }
 }
 
+/// What is drawn of `a:buChar@char`, the character of a bullet (§21.1.2.4.3). It is any text,
+/// and that of a list style stands before each of its paragraphs, where the letters that a
+/// body may have do not count it. Declared: at most 16, room for a sign of several characters.
+fn bullet_text(char: &str) -> &str {
+    crate::engine::raw_xml::first_chars(char, 16)
+}
+
 /// The bullet or the number of a paragraph of `level` (§21.1.2.4), `None` where nothing names
 /// one. It looks like the run after it, whose properties `first` are, but for what it has of its
 /// own: a face, a colour (`a:buClr`, §21.1.2.4.4) and a size (`a:buSzPct` and `a:buSzPts`,
@@ -974,7 +981,7 @@ fn read_bullet<'a>(styles: &Styles<'a>, level: usize, first: RunProps<'a>, numbe
     let number = numbers.next(level, list.clone());
     let (text, number) = match own? {
         EGTextBullet::BuNone(_) => return None,
-        EGTextBullet::BuChar(bullet) => (bullet.char.clone(), None),
+        EGTextBullet::BuChar(bullet) => (bullet_text(&bullet.char).to_string(), None),
         EGTextBullet::BuAutoNum(_) => {
             let number = number?;
             let (text, counts) = format_autonum(&list?.0, number);

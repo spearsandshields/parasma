@@ -464,6 +464,8 @@ fn a_bullet_has_a_look_of_its_own() {
     assert_eq!(look("<a:buClrTx/><a:buSzTx/>"), of("\u{25aa}", 20.0, "#000000"));
     assert_eq!(look(r#"<a:buFontTx/><a:buChar char="-"/>"#), of("-", 10.0, "#ff0000"));
     assert_eq!(look(r#"<a:buSzPts val="1600"/><a:buFont typeface="Arial"/><a:buChar char="o"/>"#), of("o", 16.0, "#ff0000"));
+    let long = format!(r#"<a:buFontTx/><a:buChar char="{}"/>"#, "é".repeat(100_000));
+    assert_eq!(look(&long).0, "é".repeat(16));
     // One before a link has the colour of the text.
     let link = r#"<a:r><a:rPr><a:hlinkClick r:id="none"/></a:rPr><a:t>Hi</a:t></a:r>"#;
     let linked = shape_of(&wide("", "", "", &paragraph(r#"><a:buChar char="-"/>"#, link)));
