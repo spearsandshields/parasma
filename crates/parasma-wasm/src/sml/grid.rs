@@ -29,7 +29,7 @@ use super::merges::{MergeRegion, Merges, Outline, Walk};
 use super::model::{col_run, CellModel, CellText, CellValue, ColRun, ColWidth, RowData, SheetModel, ViewFlags};
 use super::heads::Head;
 use super::objects::{self, PageObject, Placed, SheetObject};
-use super::page_setup::{OnPaper, PageSetup};
+use super::page_setup::{OnPaper, PageSetup, Scaling, PERCENT};
 use super::prints::{before, Prints, Stretch};
 use super::reads::{Book, Reads};
 use super::rules::{Ruled, RuleWalk, Rules, Visual};
@@ -194,7 +194,7 @@ impl SheetPage {
 pub(crate) struct PageBox {
     // `width` drives column-band tiling: the usable width per page is
     // `width - row_gutter`, and a sheet wider than that splits into bands emitted
-    // downThenOver (§18.3.1.63). `height`, less the column gutter, drives row pagination.
+    // one after the other. `height`, less the column gutter, drives row pagination.
     pub(crate) width: f64,
     pub(crate) height: f64,
 }
@@ -209,8 +209,7 @@ impl PageBox {
 /// columns `band_min_col..=band_max_col` that fits one print-page width, with
 /// band-LOCAL x rails restarting at 0 (so each band paints from its own left
 /// edge). `plan_pages` walks the columns greedily filling bands to the
-/// usable page width, then emits all row-chunks of one band before the next
-/// (downThenOver, §18.3.1.63 default).
+/// usable page width.
 pub(crate) struct ColBand {
     pub(crate) min_col: u32,
     pub(crate) max_col: u32,
@@ -229,7 +228,7 @@ pub(crate) struct ColBand {
 impl ColBand {
     /// The columns from the first to the last of `cols` as one band.
     fn of(col_px: &dyn Fn(u32) -> f64, lefts: &[f64], cols: Stretch) -> Self {
-        split_col_bands(col_px, lefts, cols, None, f64::INFINITY).remove(0)
+        split_col_bands(col_px, lefts, cols, None, &[], f64::INFINITY).remove(0)
     }
 }
 
@@ -237,11 +236,11 @@ impl ColBand {
 /// each fit the usable page width, beside what of `titles` comes before them. Mirrors the
 /// single-oversized guard of [`split_rows`]: a column
 /// wider than the whole usable width still gets its own band rather than
-/// producing a zero-column band. `usable_w` is the page content width after the
+/// producing a zero-column band. Each of `breaks` begins one too. `usable_w` is the page content width after the
 /// row gutter is reserved (gutters consume width); a [`PageBox`] has no margins. `col_px` is the §18.3.1.13
 /// pixel width of a 1-based column ([`col_px`]), and `lefts` has the left edge of each
 /// on the sheet.
-fn split_col_bands(col_px: &dyn Fn(u32) -> f64, lefts: &[f64], (min_col, max_col): Stretch, titles: Option<Stretch>, usable_w: f64) -> Vec<ColBand> {
+fn split_col_bands(col_px: &dyn Fn(u32) -> f64, lefts: &[f64], (min_col, max_col): Stretch, titles: Option<Stretch>, breaks: &[u32], usable_w: f64) -> Vec<ColBand> {
     let mut bands: Vec<ColBand> = Vec::new();
     let mut band_min = min_col;
     let mut col_x: Vec<f64> = vec![0.0];
@@ -257,12 +256,14 @@ fn split_col_bands(col_px: &dyn Fn(u32) -> f64, lefts: &[f64], (min_col, max_col
         last.clone()
     };
     let mut beside = titled(band_min);
+    let mut breaks = Breaks::after(breaks, min_col);
     for c in min_col..=max_col {
         let cw = col_px(c);
         // Start a new band when adding this column would overflow the usable
         // width AND the band already holds at least one column (a single
         // oversized column still gets its own band — the row-loop guard).
-        if c > band_min && beside.as_ref().map_or(0.0, |titles| titles.content_w) + x + cw > usable_w {
+        let is_full = c > band_min && beside.as_ref().map_or(0.0, |titles| titles.content_w) + x + cw > usable_w;
+        if breaks.is_due(c, cw) && x > 0.0 || is_full {
             bands.push(ColBand {
                 min_col: band_min,
                 max_col: c - 1,
@@ -282,23 +283,45 @@ fn split_col_bands(col_px: &dyn Fn(u32) -> f64, lefts: &[f64], (min_col, max_col
     bands
 }
 
+/// The breaks of a sheet on a walk over its rows or its columns. One before something hidden
+/// comes with the next that shows, so that no page has hidden ones alone.
+struct Breaks<'a>(std::iter::Peekable<std::iter::Copied<std::slice::Iter<'a, u32>>>);
+
+impl<'a> Breaks<'a> {
+    /// Those of `breaks` that come after `first`.
+    fn after(breaks: &'a [u32], first: u32) -> Self {
+        Breaks(breaks[breaks.partition_point(|at| *at <= first)..].iter().copied().peekable())
+    }
+
+    /// Whether there is one before the row or the column `at`, which has this size. They are
+    /// asked for one after the other.
+    fn is_due(&mut self, at: u32, size: f64) -> bool {
+        let mut is_due = false;
+        while size > 0.0 && self.0.next_if(|first| *first <= at).is_some() {
+            is_due = true;
+        }
+        is_due
+    }
+}
+
 /// Split the rows from the first to the last of `rows` into those of a page each, which are at
-/// most `page_h` high with what of `titles` comes before them.
+/// most `page_h` high with what of `titles` comes before them. Each of `breaks` begins a page.
 ///
 /// The walk is over NUMBERS only — one pass, shared by every band of an area (heights
 /// are band-independent, so the ranges are too).
-fn split_rows(heights: &RowHeights, (min_row, max_row): Stretch, titles: Option<Stretch>, page_h: f64) -> Vec<RowRange> {
+fn split_rows(heights: &RowHeights, (min_row, max_row): Stretch, titles: Option<Stretch>, breaks: &[u32], page_h: f64) -> Vec<RowRange> {
     let titled = |first| before(titles, first).map_or(0.0, |(from, to)| heights.between(from, to + 1));
     let mut ranges = Vec::new();
     let (mut start, mut above, mut used) = (min_row, titled(min_row), 0.0);
     // Running absolute y, which is `row_top(r)` at row r.
     let mut y_abs = heights.between(1, min_row);
     let mut y_start = y_abs;
+    let mut breaks = Breaks::after(breaks, min_row);
     for (r, h) in (min_row..=max_row).zip(heights.from(min_row)) {
         // Paginate: if adding this row overflows the page (and the page
         // already has at least one row), close it first. A single oversized
         // row still gets its own page rather than looping forever.
-        if r > start && above + used + h > page_h {
+        if breaks.is_due(r, h) && used > 0.0 || r > start && above + used + h > page_h {
             ranges.push((start, r - 1, y_start, used));
             (start, above, used) = (r, titled(r), 0.0);
             y_start = y_abs;
@@ -326,10 +349,7 @@ pub(crate) const EMPTY_SHEET_DEFAULT_COLS: u32 = 9;
 /// Splits the sheet, from A1 to the end of its used range (§18.3.1.35), into
 /// column BANDS that each fit one print-page width (tiling), then walks each
 /// band column-by-column for x rails and row-by-row for y rails, paginating
-/// whenever the next row would overflow the page height. Page order is
-/// downThenOver (§18.3.1.63 `pageSetup@pageOrder`, ST_PageOrder §18.18.51,
-/// DEFAULT): ALL row-chunks of band 1 (top-to-bottom) precede band 2's, etc.
-/// `pageOrder` itself is fixed to the default for v1 (no `pageSetup` parse).
+/// whenever the next row would overflow the page height.
 /// Missing rows/cells are EMPTY — they still occupy a default-height rail so the
 /// grid stays aligned (a sparse sheet is not a collapsed sheet).
 pub(crate) fn paginate(model: &SheetModel, page: PageBox, book: &dyn Book) -> Vec<SheetPage> {
@@ -388,7 +408,7 @@ pub(crate) struct PlanInput<'a> {
 impl PlanInput<'_> {
     /// The plan with these bands, objects that print and pages, those of each of the `areas`
     /// after the others.
-    fn plan(self, bands: Vec<ColBand>, objects: Vec<PageObject>, pages: Vec<PlanPage>, areas: Vec<PrintedArea>, title_rows: Option<Stretch>) -> SheetPlan {
+    fn plan(self, bands: Vec<ColBand>, objects: Vec<PageObject>, pages: Vec<PlanPage>, areas: Vec<PrintedArea>, title_rows: Option<Stretch>, scale: f64) -> SheetPlan {
         SheetPlan {
             name: self.name,
             formats: self.formats,
@@ -405,6 +425,7 @@ impl PlanInput<'_> {
             pages,
             areas,
             title_rows,
+            scale,
         }
     }
 }
@@ -456,29 +477,40 @@ pub(crate) struct SheetPlan {
     areas: Vec<PrintedArea>,
     /// The rows that the pages after them have once more. The columns are in the bands.
     title_rows: Option<Stretch>,
+    /// How many pixels of the paper one of the pages is.
+    scale: f64,
 }
 
 /// The pages of one area that is printed (§18.2.5 `_xlnm.Print_Area`), or of all of the sheet:
-/// band after band, each with the same row ranges.
+/// bands that each have the same row ranges.
 struct PrintedArea {
     first_page: usize,
-    /// The place of its first band.
-    first_band: usize,
-    pages_per_band: usize,
+    /// The places of its bands.
+    bands: std::ops::Range<usize>,
+    /// The last row of each range.
+    last_rows: Vec<u32>,
+}
+
+impl PrintedArea {
+    /// The page of the band and the range at these places in it: band after band, or range after
+    /// range if the pages go `over_then_down` (§18.18.51).
+    fn page(&self, over_then_down: bool, band: usize, range: usize) -> usize {
+        self.first_page + if over_then_down { range * self.bands.len() + band } else { band * self.last_rows.len() + range }
+    }
 }
 
 impl SheetPlan {
     /// The page a cell prints on, `None` for a cell that is on none. It is not one that has the
     /// cell among its titles.
     pub(crate) fn page_of(&self, row: u32, col: u32) -> Option<usize> {
-        let ends = self.areas.iter().skip(1).map(|area| area.first_band).chain([self.bands.len()]);
-        self.areas.iter().zip(ends).find_map(|(area, end)| {
-            let band = area.first_band + self.bands[area.first_band..end].partition_point(|b| b.max_col < col);
-            let pages = self.pages.get(area.first_page..)?;
-            let of_first_band = &pages[..area.pages_per_band.min(pages.len())];
-            let page = area.first_page + (band - area.first_band) * area.pages_per_band + of_first_band.partition_point(|p| p.r1 < row);
-            let pp = self.pages.get(page)?;
-            (pp.band == band && (pp.r0..=pp.r1).contains(&row) && self.bands[band].min_col <= col).then_some(page)
+        self.areas.iter().find_map(|area| {
+            let bands = &self.bands[area.bands.clone()];
+            let (band, range) = (bands.partition_point(|b| b.max_col < col), area.last_rows.partition_point(|last| *last < row));
+            if range == area.last_rows.len() || bands.get(band)?.min_col > col {
+                return None;
+            }
+            let page = area.page(self.prints.setup.over_then_down, band, range);
+            (self.pages.get(page)?.r0 <= row).then_some(page)
         })
     }
 
@@ -525,8 +557,8 @@ impl SheetPlan {
     }
 }
 
-/// Compute a sheet's pagination plan from metadata alone — the §18.3.1.63
-/// downThenOver walk over NUMBERS, not cells. This is the load-bearing
+/// Compute a sheet's pagination plan from metadata alone — a walk over
+/// NUMBERS, not cells. This is the load-bearing
 /// extraction behind both [`paginate`] (eager, model-fed) and the lazy
 /// path (index-fed): page row-ranges fall out of one sequential walk over the
 /// row heights (default runs + `@ht` exceptions — the EXACT `used + h >
@@ -539,6 +571,12 @@ impl SheetPlan {
 /// that are on every page once more ([`Prints`]) take their part of its room. Declared: they are
 /// not there if they leave none.
 ///
+/// A sheet can ask to be on so many pages (§18.3.1.65 `@fitToPage`). It is then as large as that
+/// lets it be, in whole percent from 10 to 100. Declared, as the standard does not say it: it is
+/// never made larger for that, and on more pages if 10 percent are too many. Its breaks do not
+/// count. Of several areas each is on so many pages, and all are as small as the one that has to
+/// be smallest.
+///
 /// A chart sheet has the one page that its file asks for, whatever `page` is.
 pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
     if input.view.is_chart {
@@ -547,8 +585,8 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
         objects.retain(|object| object.prints);
         let band = ColBand { min_col: 1, max_col: 0, col_x: vec![0.0], content_w, x0: 0.0, titles: None };
         let page = PlanPage { band: 0, r0: 1, r1: 0, y0: 0.0, content_h };
-        let area = PrintedArea { first_page: 0, first_band: 0, pages_per_band: 1 };
-        return input.plan(vec![band], objects, vec![page], vec![area], None);
+        let area = PrintedArea { first_page: 0, bands: 0..1, last_rows: vec![0] };
+        return input.plan(vec![band], objects, vec![page], vec![area], None, 1.0);
     }
     // An EMPTY sheet (no populated rows → `dims` None, §18.3.1.35)
     // synthesizes a default used range instead of yielding zero pages. Zero
@@ -599,16 +637,37 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
     // width depends only on the digit count of the largest row number, which is
     // page-independent (the last row of all areas), so it is computed once here.
     let row_gutter_w = row_gutter_width_for_max_row(areas.iter().map(|area| area.max_row).max().unwrap_or(max_row));
-    let usable_w = (page.width - row_gutter_w).max(1.0);
-    let usable_h = (page.height - COL_GUTTER_H).max(1.0);
+    let usable_w = |scale: f64| (page.width / scale - row_gutter_w).max(1.0);
+    let usable_h = |scale: f64| (page.height / scale - COL_GUTTER_H).max(1.0);
     let last_col = areas.iter().map(|area| area.max_col).max().unwrap_or(max_col);
     let mut lefts = vec![0.0];
     lefts.extend((1..last_col).map(col_px).scan(0.0, |x, width| {
         *x += width;
         Some(*x)
     }));
-    let title_cols = input.prints.cols.filter(|&(from, to)| (from..=to).map(col_px).sum::<f64>() < usable_w);
-    let title_rows = input.prints.rows.filter(|&(from, to)| heights.between(from, to + 1) < usable_h);
+    let title_cols = |scale| input.prints.cols.filter(|&(from, to)| (from..=to).map(col_px).sum::<f64>() < usable_w(scale));
+    let title_rows = |scale| input.prints.rows.filter(|&(from, to)| heights.between(from, to + 1) < usable_h(scale));
+    let bands_of = |area: &MergeRegion, scale: f64, breaks: &[u32]| {
+        split_col_bands(col_px, &lefts, (area.min_col, area.max_col), title_cols(scale), breaks, usable_w(scale))
+    };
+    let ranges_of = |area: &MergeRegion, scale: f64, breaks: &[u32]| split_rows(heights, (area.min_row, area.max_row), title_rows(scale), breaks, usable_h(scale));
+
+    let setup = &input.prints.setup;
+    let (scale, [row_breaks, col_breaks]) = match setup.scaling {
+        Scaling::By(scale) => (scale, setup.breaks.each_ref().map(|breaks| &breaks[..])),
+        Scaling::Into { wide, high } => {
+            let fits = |percent: &u32| {
+                let scale = f64::from(*percent) / 100.0;
+                let is_in = |pages: usize, most: u32| pages <= most as usize;
+                areas.iter().all(|area| {
+                    (wide == 0 || is_in(bands_of(area, scale, &[]).len(), wide)) && (high == 0 || is_in(ranges_of(area, scale, &[]).len(), high))
+                })
+            };
+            let percents: Vec<u32> = (*PERCENT.start()..=100).collect();
+            let largest = percents.partition_point(fits).saturating_sub(1);
+            (f64::from(percents[largest]) / 100.0, [&[][..]; 2])
+        }
+    };
 
     // The pages begin at A1, as in Excel, however far on the first cell is. Declared:
     // - What is empty before it is on paper as empty pages. Excel leaves some of them out.
@@ -625,9 +684,9 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
 
     let (mut bands, mut pages, mut printed) = (Vec::new(), Vec::new(), Vec::new());
     for area in areas {
-        let mut own = split_col_bands(col_px, &lefts, (area.min_col, area.max_col), title_cols, usable_w);
+        let mut own = bands_of(&area, scale, col_breaks);
         // The row walk (§18.3.1.63): page row-ranges from heights alone.
-        let mut ranges = split_rows(heights, (area.min_row, area.max_row), title_rows, usable_h);
+        let mut ranges = ranges_of(&area, scale, row_breaks);
 
         if let Some((x, y)) = first {
             let across = own.iter().take(own.len() - 1).take_while(|band| band.x0 + band.content_w < x + 0.01).count();
@@ -638,17 +697,19 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
             }
         }
 
-        // downThenOver (§18.3.1.63 default): ALL row-chunks of band 1
-        // (top-to-bottom) precede band 2's, etc.
-        printed.push(PrintedArea { first_page: pages.len(), first_band: bands.len(), pages_per_band: ranges.len() });
-        let (ranges, first_band, left) = (&ranges, bands.len(), MAX_PAGES - pages.len());
-        let of_area = (0..own.len())
-            .flat_map(|band| ranges.iter().map(move |&(r0, r1, y0, content_h)| PlanPage { band: first_band + band, r0, r1, y0, content_h }));
-        pages.extend(of_area.take(left));
+        let (first_band, left) = (bands.len(), MAX_PAGES - pages.len());
+        printed.push(PrintedArea { first_page: pages.len(), bands: first_band..first_band + own.len(), last_rows: ranges.iter().map(|range| range.1).collect() });
+        let page = |band: usize, &(r0, r1, y0, content_h): &RowRange| PlanPage { band: first_band + band, r0, r1, y0, content_h };
+        if setup.over_then_down {
+            pages.extend(ranges.iter().flat_map(|range| (0..own.len()).map(move |band| page(band, range))).take(left));
+        } else {
+            pages.extend((0..own.len()).flat_map(|band| ranges.iter().map(move |range| page(band, range))).take(left));
+        }
         bands.extend(own);
     }
 
-    input.plan(bands, objects, pages, printed, title_rows)
+    let title_rows = title_rows(scale);
+    input.plan(bands, objects, pages, printed, title_rows, scale)
 }
 
 /// Materialize ONE planned page into a full `SheetPage` — the original
@@ -692,6 +753,8 @@ pub(crate) fn fill_plan_page<'a>(
         page.titles.extend(beside.map(|titles| ((0.0, 0.0), part(titles, rows, y0, height))));
     }
     page.titles.extend(beside.map(|titles| ((0.0, page.own_at.1), part(titles, (pp.r0, pp.r1), pp.y0, pp.content_h))));
+    let (gutters, size) = (gutter_dims(&page), page.size());
+    page.on_paper = OnPaper::of(&plan.prints.setup, plan.scale, (gutters.0 + size.0, gutters.1 + size.1));
     page
 }
 

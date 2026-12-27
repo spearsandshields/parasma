@@ -338,6 +338,11 @@ are held stable regardless.
   upright or on its side, and its margins. Every page was Letter, upright, with margins of
   an inch. Each sheet of a workbook has its own, and "fit width" and "fit page" go by that of
   the sheet that shows. Paper with a number that the standard gives no size for is Letter.
+- Spreadsheets: the pages of a sheet have the scale that its file asks for, or the one at
+  which it goes on so many pages, as with "Fit to" in Excel. They end where a break was put
+  by hand, go down first or over first, and can be in the middle of the paper. The cells
+  were always in their full size, and a page ended only where it was full. A sheet that is
+  made to fit is never larger than that, and its breaks do not count.
 - Spreadsheets: the Pages view keeps the cells within the margins of each page. A page was
   filled as if it had none, so that its last rows and columns ran off the paper and were on
   no page at all. A large sheet has more pages now.

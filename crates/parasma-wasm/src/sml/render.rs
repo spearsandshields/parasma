@@ -45,6 +45,7 @@ use super::look::Looks;
 use super::merges::MergeRegion;
 use super::model::{CellValue, HAlign, SheetFont};
 use super::objects::{in_view, PageObject, Shape, Shown};
+use super::page_setup::OnPaper;
 use super::sign::{PlacedSign, Sign};
 use super::slant;
 use super::spark::Sparks;
@@ -149,8 +150,8 @@ pub(crate) fn paint_sheet_page(
     search: Option<&SearchHighlight>,
 ) -> Result<(), JsValue> {
     let room = (origin_x, origin_y, page_w - 2.0 * origin_x, page_h - 2.0 * origin_y);
-    let setup = super::page_setup::PageSetup { paper: (page_w, page_h), room };
-    let on_paper = super::page_setup::OnPaper::new(&setup.into());
+    let setup = super::page_setup::PageSetup { paper: (page_w, page_h), room, ..Default::default() };
+    let on_paper = OnPaper::new(&setup.into());
     paint_sheet_page_clipped(p, &SheetPage { on_paper, ..page.clone() }, font_cache, charts, None, search)
 }
 
@@ -165,8 +166,8 @@ pub(crate) fn paint_sheet_page(
 /// cell and what is drawn on the sheet cull by their own boxes. Gridlines/gutters are O(rails over
 /// the page's used range) chrome → painted unconditionally (the rail count is
 /// bounded by the print page, not the whole sheet). The window arrives in
-/// PAGE-LOGICAL px (canvas space); it is shifted into grid-content space by the
-/// same gutter origin shift the cells use.
+/// PAGE-LOGICAL px (canvas space); it is brought into grid-content space by the
+/// scale of the page and the same gutter origin shift the cells use.
 pub(crate) fn paint_sheet_page_clipped(
     p: &dyn Painter,
     page: &SheetPage,
@@ -175,7 +176,7 @@ pub(crate) fn paint_sheet_page_clipped(
     clip: Option<&Rect>,
     search: Option<&SearchHighlight>,
 ) -> Result<(), JsValue> {
-    let (setup, (origin_x, origin_y)) = (&page.on_paper.setup, page.on_paper.at);
+    let OnPaper { setup, at, scale } = &page.on_paper;
     let (page_w, page_h) = setup.paper;
     // ── Page background (paper) ──────────────────────────────────────────────
     // Reduced to the window ∩ page box under a windowed paint (`cull::bg_rect`) so
@@ -192,10 +193,24 @@ pub(crate) fn paint_sheet_page_clipped(
         head.paint(p, (left, left + width), page_h);
     }
 
+    // From here on the coordinates are those of the content, if it is scaled.
+    let is_scaled = *scale != 1.0;
+    let ((origin_x, origin_y), right) = if is_scaled { ((0.0, 0.0), page.on_paper.inside((page_w, 0.0)).0) } else { (*at, page_w) };
+    let inside = clip.filter(|_| is_scaled).map(|win| {
+        let ((x0, y0), (x1, y1)) = (page.on_paper.inside((win.x0, win.y0)), page.on_paper.inside((win.x1, win.y1)));
+        Rect { x0, y0, x1, y1 }
+    });
+    let clip = inside.as_ref().or(clip);
+    if is_scaled {
+        p.save();
+        p.translate(at.0, at.1)?;
+        p.scale(*scale, *scale)?;
+    }
+
     // ── Header gutters: A/B/C column letters + 1/2/3 row numbers ─────────────
     // The gutters live INSIDE the page content box as an ORIGIN SHIFT: the grid
-    // content begins at (margin + gutter), not the bare margin. `origin_x`/
-    // `origin_y` are the MARGIN origin (where the gutter bands start);
+    // content begins at (origin + gutter). `origin_x`/`origin_y` are where
+    // the gutter bands start;
     // the grid below shifts right+down by the gutter widths. cellAt applies the
     // SAME shift via the shared `gutter_dims` so hit-testing stays aligned.
     let (row_gutter_w, col_gutter_h) = gutter_dims(page);
@@ -210,8 +225,11 @@ pub(crate) fn paint_sheet_page_clipped(
     for (at, part) in page.parts() {
         let origin = (grid_origin_x + at.0, grid_origin_y + at.1);
         // What stands slanted can go on to the edge of the paper, or to the page's own cells.
-        let far = if origin.0 < own_x { part.content_w } else { part.content_w.max(page_w - origin.0) };
+        let far = if origin.0 < own_x { part.content_w } else { part.content_w.max(right - origin.0) };
         paint_part(p, part, origin, far, font_cache, charts, clip, search)?;
+    }
+    if is_scaled {
+        p.restore();
     }
     Ok(())
 }

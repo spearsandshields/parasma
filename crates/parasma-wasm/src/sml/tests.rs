@@ -82,7 +82,7 @@ const ROOM: PageBox = PageBox { width: 816.0, height: 1056.0 };
 
 /// The workbook with pages that have it.
 fn roomy(mut r: SmlRenderer) -> SmlRenderer {
-    let setup = PageSetup { paper: (ROOM.width, ROOM.height), room: (0.0, 0.0, ROOM.width, ROOM.height) };
+    let setup = PageSetup { paper: (ROOM.width, ROOM.height), room: (0.0, 0.0, ROOM.width, ROOM.height), ..Default::default() };
     for index in &mut r.indexes {
         Rc::make_mut(&mut index.prints).setup = setup.clone().into();
     }

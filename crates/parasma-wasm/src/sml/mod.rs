@@ -1147,7 +1147,7 @@ impl SmlRenderer {
     }
 
     /// Compute sheet `i`'s lazy pagination PLAN — pure metadata math off the
-    /// [`SheetIndex`] (the heights of the grid, col runs, the §18.3.1.63 downThenOver walk over numbers): NO cell
+    /// [`SheetIndex`] (the heights of the grid, col runs): NO cell
     /// parsing. The plan's range is the value-bearing print clip, or the areas that the
     /// workbook names; its
     /// page boundaries are identical to the eager `paginate`'s because BOTH

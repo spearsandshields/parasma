@@ -84,9 +84,13 @@ fn at_px(viewer: &Viewer, sheet: usize, (x, y): (i64, i64)) -> Option<String> {
 
 /// The link at a point of a page, from the corner of its cells.
 fn on_paper(viewer: &Viewer, page: usize, (x, y): (i64, i64)) -> Option<String> {
-    let (headings, corner) = (gutter_dims(&viewer.sml_pages.borrow()[page]), viewer.sml_pages.borrow()[page].on_paper.at);
-    let (left, top) = (corner.0 + headings.0, corner.1 + headings.1);
-    viewer.link_under(page, None, (left + x as f64, top + y as f64)).map(|link| link.to_string())
+    let at = {
+        let page = &viewer.sml_pages.borrow()[page];
+        let headings = gutter_dims(page);
+        let (x, y, ..) = page.on_paper.outside((headings.0 + x as f64, headings.1 + y as f64, 0.0, 0.0));
+        (x, y)
+    };
+    viewer.link_under(page, None, at).map(|link| link.to_string())
 }
 
 /// The link of a cell, by a point in it.
@@ -147,18 +151,20 @@ fn a_link_is_where_its_cell_shows() {
 #[test]
 fn a_printed_page_has_the_links_of_its_cells_and_shapes() {
     let anchors = between((4, 4), (6, 6), &with_link("web", &solid(RED)));
-    let rest = r#"<hyperlinks><hyperlink ref="A1:H30" r:id="mail"/></hyperlinks><drawing r:id="rId1"/>"#;
-    let viewer = opened(&[(r#"name="S""#, sheet("", rest))], "", &anchors);
-    let on_page = |x: i64, y: i64| on_paper(&viewer, 0, (x, y));
-    assert_eq!(on_page(9, 9), is("url:mailto:a@a.test"));
-    assert_eq!(on_page(5 * COL, 5 * ROW), is("url:https://a.test/?x=1&y=2"));
-    assert_eq!([on_page(-5, 9), on_page(9, 31 * ROW)], [None, None], "beside the cells");
+    for scale in [100, 60] {
+        let rest = format!(r#"<hyperlinks><hyperlink ref="A1:H30" r:id="mail"/></hyperlinks><pageSetup scale="{scale}"/><drawing r:id="rId1"/>"#);
+        let viewer = opened(&[(r#"name="S""#, sheet("", &rest))], "", &anchors);
+        let on_page = |x: i64, y: i64| on_paper(&viewer, 0, (x, y));
+        assert_eq!(on_page(9, 9), is("url:mailto:a@a.test"));
+        assert_eq!(on_page(5 * COL, 5 * ROW), is("url:https://a.test/?x=1&y=2"));
+        assert_eq!([on_page(-5, 9), on_page(9, 31 * ROW)], [None, None], "beside the cells");
+    }
 }
 
 #[test]
 fn a_title_that_a_page_repeats_has_its_links() {
     let anchors = between((7, 0), (8, 1), &with_link("run", &solid(RED)));
-    let rest = r#"<hyperlinks><hyperlink ref="G1" r:id="web"/><hyperlink ref="G20" r:id="mail"/></hyperlinks><drawing r:id="rId1"/>"#;
+    let rest = r#"<hyperlinks><hyperlink ref="G1" r:id="web"/><hyperlink ref="G20" r:id="mail"/></hyperlinks><pageSetup scale="130"/><drawing r:id="rId1"/>"#;
     let names = r#"<definedName name="_xlnm.Print_Area" localSheetId="0">S!$A$1:$B$2,S!$G$20:$H$30</definedName><definedName name="_xlnm.Print_Titles" localSheetId="0">S!$1:$2</definedName>"#;
     let viewer = opened(&[(r#"name="S""#, sheet("", rest))], names, &anchors);
     let on_page = |x: i64, y: i64| on_paper(&viewer, 1, (x, y));
