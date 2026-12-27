@@ -83,7 +83,8 @@ declare module "../bus" {
 export interface ViewportState extends Record<string, unknown> {
   /** Number of pages laid out so far (max idx+1; final = loadComplete total). */
   pageCount: number;
-  /** Per-page CSS size, captured once from viewer.pageSize() on first pageReady. */
+  /** CSS size of the first page, captured once from viewer.pageSize() on first pageReady.
+   *  Others can have another: ask viewer.pageSize(idx). */
   pageSize: PageSize | null;
   /** Sorted, de-duplicated indices currently inside the visible window. */
   visible: number[];
@@ -119,7 +120,6 @@ function makeSlice(): StoreSlice<ViewportState> {
       pageReady: (s, payload: { idx: number; pageSize: PageSize | null }) => ({
         ...s,
         pageCount: Math.max(s.pageCount, payload.idx + 1),
-        // Capture pageSize once (it is uniform per document for the paged path).
         pageSize: s.pageSize ?? payload.pageSize,
       }),
       loadComplete: (s, total: number) => ({
@@ -174,8 +174,8 @@ export function viewportPlugin(viewer: ViewportViewer): Plugin {
         ctx.bus.subscribe("pageReady", (idx) => {
           // viewer.pageSize() is a worker-ready async seam; the bus
           // handler can't be async. Capture it once: if we already have a
-          // pageSize, stay fully synchronous (the common case — pageSize is
-          // uniform per document, fetched on the FIRST pageReady only); otherwise
+          // pageSize, stay fully synchronous (the common case — that of the first
+          // page is fetched on the FIRST pageReady only); otherwise
           // await it inside a void IIFE (resolves immediately in-process).
           const known = state().pageSize;
           if (known) {

@@ -71,11 +71,11 @@ fn alone(setup: &str, anchors: &str) -> Viewer {
 /// The charts and shapes in a window of 2000 by 1500 px on a chart sheet, from its corner,
 /// and those on its page. The lines are those of the charts themselves.
 fn seen(viewer: &Viewer) -> [Vec<Mark>; 2] {
-    let page = sheet(viewer).chart_page(0).expect("a page of its own");
+    let room = viewer.sml_pages.borrow()[0].on_paper.setup.room;
     let on_grid = viewer.record_grid(0, 0.0, 0.0, 2000.0, 1500.0, 1.0).expect("grid");
     let on_paper = viewer.record_page(0, None).expect("page");
     let filled = |cmds: &[DrawCmd], corner| marks(cmds, corner).into_iter().filter(|(what, _)| !what.starts_with("line")).collect();
-    [filled(&on_grid, (0.0, 0.0)), filled(&on_paper, (page.room.0, page.room.1))]
+    [filled(&on_grid, (0.0, 0.0)), filled(&on_paper, (room.0, room.1))]
 }
 
 fn chart(at: [i64; 4]) -> Mark {
@@ -143,7 +143,7 @@ fn the_chart_is_as_large_as_its_page_inside_the_margins() {
         let viewer = alone(&setup, &at([500, 400, 300, 200], CHART));
         let page = viewer.page_px(0);
         assert_eq!((page.0.round() as i64, page.1.round() as i64), (w, h), "{setup}");
-        let own = sheet(&viewer).chart_page(0).expect("a page").room;
+        let own = viewer.sml_pages.borrow()[0].on_paper.setup.room;
         assert_eq!((own.0.round() as i64, own.1.round() as i64), (x, y), "{setup}");
         let all = vec![chart([0, 0, room_w, room_h])];
         assert_eq!(seen(&viewer), [all.clone(), all], "{setup}");

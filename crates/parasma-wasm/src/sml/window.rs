@@ -45,6 +45,7 @@ use super::format::CellFormats;
 use super::grid::{fill_page, SheetPage, EMPTY_SHEET_DEFAULT_COLS, EMPTY_SHEET_DEFAULT_ROWS};
 use super::index::{IndexGeom, SheetIndex};
 use super::model::{build_rows, RowData, MAX_ADDRESSABLE_ROW};
+use super::page_setup::OnPaper;
 use super::reads::Book;
 use super::text::CellString;
 
@@ -227,6 +228,7 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
         titles: Vec::new(),
         own_at: (0.0, 0.0),
         heads: Default::default(),
+        on_paper: OnPaper::new(&index.prints.setup),
     };
     // Base offset closed-form (full range: row_top(min_row) == 0, bit-exact);
     // within-window heights accumulate sequentially (flush's FP order).

@@ -40,6 +40,7 @@ mod object_tests;
 mod ops_golden_tests;
 mod origin_tests;
 mod pane_tests;
+mod page_setup_tests;
 mod part_tests;
 mod period_tests;
 mod pivot_tests;
@@ -68,6 +69,7 @@ mod width_tests;
 mod window_tests;
 
 use std::io::{Cursor, Write};
+use std::rc::Rc;
 
 use ooxml_sml::workbook::Workbook;
 
@@ -80,15 +82,19 @@ const ROOM: PageBox = PageBox { width: 816.0, height: 1056.0 };
 
 /// The workbook with pages that have it.
 fn roomy(mut r: SmlRenderer) -> SmlRenderer {
-    r.page_box = ROOM;
+    let setup = PageSetup { paper: (ROOM.width, ROOM.height), room: (0.0, 0.0, ROOM.width, ROOM.height) };
+    for index in &mut r.indexes {
+        Rc::make_mut(&mut index.prints).setup = setup.clone().into();
+    }
     r
 }
 use super::model::{HAlign, SheetModel, ViewFlags};
+use super::page_setup::PageSetup;
 use super::SmlRenderer;
 use crate::engine::fonts::FontCache;
 
 /// The view of a sheet that says nothing of it.
-const ALL_SHOWN: ViewFlags = ViewFlags { grid_lines: true, zeros: true, headings: true, chart: None };
+const ALL_SHOWN: ViewFlags = ViewFlags { grid_lines: true, zeros: true, headings: true, is_chart: false };
 
 // ─── xlsx builder ────────────────────────────────────────────────────────────
 
@@ -517,6 +523,7 @@ fn gutter_dims_widen_with_row_digit_count() {
         titles: Vec::new(),
         own_at: (0.0, 0.0),
         heads: Default::default(),
+        on_paper: Default::default(),
     };
     // Minimal gutter (col band 13px): 1 digit → floor of 16px (4 + 1*6.5 = 10.5 < 16).
     assert_eq!(grid::gutter_dims(&mk(1)), (16.0, 13.0));
@@ -530,8 +537,8 @@ fn gutter_dims_widen_with_row_digit_count() {
 fn cell_at_round_trips_through_gutter_shifted_grid() {
     // A click in the gutter-shifted grid must resolve the right A1 ref. The
     // painter shifts the grid origin right+down by `gutter_dims`; cellAt (in
-    // mod.rs) subtracts the SAME shift, so a CONTENT-space coordinate (= page
-    // coord minus margins, what lib.rs passes) lands on the correct cell.
+    // mod.rs) subtracts the SAME shift, so a point of the paper lands on the
+    // correct cell.
     let fc = calibri_font_cache();
     let sheet = r#"<?xml version="1.0"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
@@ -553,9 +560,10 @@ fn cell_at_round_trips_through_gutter_shifted_grid() {
         .expect("B2 cell");
     let local_cx = b2_cell.x + b2_cell.w / 2.0;
     let local_cy = b2_cell.y + b2_cell.h / 2.0;
-    // The content-space coordinate cellAt receives = grid-local + gutter shift.
-    let content_x = local_cx + row_gutter_w;
-    let content_y = local_cy + col_gutter_h;
+    // The coordinate cellAt receives = grid-local + gutter shift + corner of the content.
+    let corner = pages[0].on_paper.at;
+    let content_x = corner.0 + local_cx + row_gutter_w;
+    let content_y = corner.1 + local_cy + col_gutter_h;
 
     let cell = std::cell::RefCell::new(pages);
     let hit = super::SmlRenderer::cell_at(&cell, 0, content_x, content_y)
@@ -565,7 +573,7 @@ fn cell_at_round_trips_through_gutter_shifted_grid() {
     // A click INSIDE the gutter band (content coord below both gutter widths)
     // resolves nothing — no cell box has a negative page-local origin.
     assert!(
-        super::SmlRenderer::cell_at(&cell, 0, 2.0, 2.0).is_none(),
+        super::SmlRenderer::cell_at(&cell, 0, corner.0 + 2.0, corner.1 + 2.0).is_none(),
         "a click inside the gutter bands hits no cell"
     );
 }
@@ -820,6 +828,7 @@ fn sheet_spans_run_length_groups_contiguous_sheets() {
         titles: Vec::new(),
         own_at: (0.0, 0.0),
         heads: Default::default(),
+        on_paper: Default::default(),
     };
     let pages = vec![mk("Summary"), mk("Data"), mk("Data"), mk("Notes")];
     let spans = grid::sheet_spans(&pages);
@@ -4092,13 +4101,14 @@ fn cell_at_reports_empty_cells_by_ref_not_null() {
     let p0 = &pages[0];
     let bx = (p0.col_rails[1] + p0.col_rails[2]) / 2.0; // band k=1 → column B
     let by = (p0.row_rails[1] + p0.row_rails[2]) / 2.0; // band j=1 → row 2
+    let corner = p0.on_paper.at;
     let cell = std::cell::RefCell::new(pages);
-    let hit = super::SmlRenderer::cell_at(&cell, 0, bx + row_gutter_w, by + col_gutter_h)
+    let hit = super::SmlRenderer::cell_at(&cell, 0, corner.0 + bx + row_gutter_w, corner.1 + by + col_gutter_h)
         .expect("an in-rail empty coordinate must still resolve to its cell");
     assert_eq!(hit, ("B2".to_string(), String::new(), String::new()));
 
     // The distinction survives: gutter clicks still mean "nothing".
-    assert!(super::SmlRenderer::cell_at(&cell, 0, 2.0, 2.0).is_none());
+    assert!(super::SmlRenderer::cell_at(&cell, 0, corner.0 + 2.0, corner.1 + 2.0).is_none());
 
     // Grid path, same contract: an empty in-bounds coordinate reports its ref.
     let r = SmlRenderer::from_xlsx(xlsx_with(sheet, &sst(&[]))).expect("from_xlsx");

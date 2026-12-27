@@ -178,8 +178,8 @@ pub(crate) struct Goal {
 /// Where a [`Goal`] is.
 pub(crate) struct Located {
     pub(crate) goal: Goal,
-    /// The page and the point on it from its margins, those of the first page of the sheet
-    /// for a cell that no page has.
+    /// The page and the point on its paper, those of the first page of the sheet for a cell
+    /// that no page has.
     pub(crate) on_page: (usize, f64, f64),
     /// The point of the content of the grid. A column past its last one is that one.
     pub(crate) in_grid: (f64, f64),
@@ -246,7 +246,7 @@ impl SmlRenderer {
     /// reader who selects them by their headings.
     pub(crate) fn locate(&self, goal: Goal, fonts: &FontCache) -> Option<Located> {
         let Goal { sheet, cells } = goal;
-        let first_page = (self.first_page(sheet), 0.0, 0.0);
+        let first_page = self.first_corner(sheet);
         let Some(cells) = cells else { return Some(Located { goal, on_page: first_page, in_grid: (0.0, 0.0), cell: None }) };
         let (_, _, last_row, last_col) = self.content_bounds(sheet)?;
         let cells = cells.to_the_end(last_row, last_col);
@@ -278,11 +278,11 @@ impl SmlRenderer {
             None => from,
         };
         let index = self.indexes.get(sheet)?;
-        if index.view.chart.is_some() && name.is_some() {
+        if index.view.is_chart && name.is_some() {
             return Some(Goal { sheet, cells: None });
         }
         if let Some(cells) = rest.split(',').next().and_then(area) {
-            return index.view.chart.is_none().then_some(Goal { sheet, cells: Some(cells) });
+            return (!index.view.is_chart).then_some(Goal { sheet, cells: Some(cells) });
         }
         let names = names.checked_sub(1)?;
         self.look_up(sheet, &self.book.stands_for(rest, index.place)?, names)

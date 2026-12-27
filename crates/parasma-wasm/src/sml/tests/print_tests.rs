@@ -216,8 +216,9 @@ fn all_cells_are_on_the_paper() {
     for page in &pages {
         let (beside, above) = grid::gutter_dims(page);
         let (w, h) = page.size();
-        assert!(2.0 * grid::MARGIN + beside + w <= grid::PAPER.0, "{w} wide");
-        assert!(2.0 * grid::MARGIN + above + h <= grid::PAPER.1, "{h} high");
+        let (_, _, wide, high) = page.on_paper.setup.room;
+        assert!(beside + w <= wide, "{w} wide");
+        assert!(above + h <= high, "{h} high");
     }
     assert_eq!(pages.iter().map(|page| page.cells.len()).sum::<usize>(), 120 * 20);
 }

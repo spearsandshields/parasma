@@ -272,10 +272,7 @@ impl Viewer {
             #[cfg(feature = "sml")]
             (LoadedDoc::Sml(s), Some(scroll)) => s.grid_link_at(surface, (x, y), scroll, &self.font_cache),
             #[cfg(feature = "sml")]
-            (LoadedDoc::Sml(s), None) => {
-                let margins = (self.page_size.margin_left_px, self.page_size.margin_top_px);
-                s.page_link_at(surface, &self.sml_pages, margins, (x, y), &self.font_cache)
-            }
+            (LoadedDoc::Sml(s), None) => s.page_link_at(surface, &self.sml_pages, (x, y), &self.font_cache),
             #[cfg(feature = "pml")]
             (LoadedDoc::Pml(_), _) => crate::pml::links::link_at(self.pml_pages.borrow().get(surface)?, (x, y), &self.font_cache),
             _ => None,

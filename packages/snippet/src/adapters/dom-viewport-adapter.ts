@@ -196,7 +196,7 @@ export class DomViewportAdapter {
    * checks). contentX = (cursorX − page.left)/baseScale; contentY likewise from the
    * container's visible top. See latchZoom() + cameraAxis().
    */
-  private zoomLatch: { cursorX: number; cursorY: number; contentX: number; contentY: number } | null = null;
+  private zoomLatch: { cursorX: number; cursorY: number; contentX: number; contentY: number; page: number } | null = null;
   /** Coalescing guard for the per-frame crisp windowed repaint (grid pattern):
    * at most one in-flight batch + one trailing batch, whatever the tick rate. */
   private zoomPainting = false;
@@ -472,7 +472,7 @@ export class DomViewportAdapter {
       // microtask later. No-op if the cache is warm but pageSize is genuinely
       // unavailable (no document) — then primePageSize's catch keeps it cold and
       // the next real intent retries.
-      if (!this.pageSize(idx)) {
+      if (!this.sizeOf(idx)) {
         this.pendingPaints.add(idx);
         this.primePageSize(idx);
       }
@@ -541,7 +541,7 @@ export class DomViewportAdapter {
     const existing = this.lookupPlaceholder(idx);
     if (existing) return existing;
 
-    const size = this.pageSize(idx);
+    const size = this.sizeOf(idx);
     if (!size) return null;
 
     const dpr = this.scope.dpr();
@@ -568,7 +568,7 @@ export class DomViewportAdapter {
    * "not ready yet" and the re-scheduled intent paints once the entry warms.
    * A uniform doc stores the same size under every key.
    */
-  private pageSize(idx: number): PageSize | null {
+  sizeOf(idx: number): PageSize | null {
     return this.pageSizes.get(idx) ?? null;
   }
 
@@ -1080,6 +1080,8 @@ export class DomViewportAdapter {
    * Latch the zoom anchor for a burst: the cursor's client point + the unzoomed
    * content coord under it (X from the page's left edge, Y from the container's
    * visible top), at the current scale. Measured in live untransformed geometry.
+   * The page is the first that shows: the ones before it are those of other sheets
+   * of a workbook, whose paper can have another size.
    */
   private latchZoom(): void {
     this.gestureAnchor = this.zoomAnchor;
@@ -1087,7 +1089,8 @@ export class DomViewportAdapter {
     const vRect = this.viewerEl.getBoundingClientRect();
     const cursorX = a ? a.x : vRect.left + vRect.width / 2;
     const cursorY = a ? a.y : vRect.top + vRect.height / 2;
-    const pEl = this.pagesContainer.querySelector<HTMLElement>(".page");
+    const pages = Array.from(this.pagesContainer.querySelectorAll<HTMLElement>(".page"));
+    const pEl = pages.find((page) => page.style.display !== "none");
     const pRect = (pEl ?? this.pagesContainer).getBoundingClientRect();
     const cTop = this.pagesContainer.getBoundingClientRect().top;
     const base = this.currentScale || 1;
@@ -1096,6 +1099,7 @@ export class DomViewportAdapter {
       cursorY,
       contentX: (cursorX - pRect.left) / base,
       contentY: (cursorY - cTop) / base,
+      page: Number(pEl?.dataset.page ?? 0),
     };
   }
 
@@ -1163,7 +1167,7 @@ export class DomViewportAdapter {
     const latch = this.zoomLatch;
     if (!latch) return axis === "x" ? this.viewerEl.scrollLeft : this.viewerEl.scrollTop;
     const x = axis === "x";
-    const size = this.cachedPageSize;
+    const size = this.sizeOf(latch.page) ?? this.cachedPageSize;
     const vRect = this.viewerEl.getBoundingClientRect();
     if (this.viewerPadTop < 0) {
       this.viewerPadTop = parseFloat(getComputedStyle(this.viewerEl).paddingTop) || 0;

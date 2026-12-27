@@ -138,7 +138,9 @@ export function attachDom(
 
   // ── Fit computation ─────────────────────────────────────────────────────────
   function computeFit(mode: "width" | "page"): number {
-    const size = lastPageSize;
+    // Each sheet of a workbook has paper of its own, the same for all of its pages.
+    const sheet = gridMode === "pages" ? currentSheets[activeSheet] : undefined;
+    const size = (sheet && viewportAdapter.sizeOf(sheet.firstPage)) ?? lastPageSize;
     if (!size) return currentScale;
     const stageW = viewerEl.clientWidth - 48;
     const stageH = stage.clientHeight - 48;

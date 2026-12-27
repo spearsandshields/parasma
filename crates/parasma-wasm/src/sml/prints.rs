@@ -20,6 +20,7 @@ use super::index::{attr_val, text_at};
 use super::links::{area, defined_names};
 use super::merges::MergeRegion;
 use super::model::{MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
+use super::page_setup::PageSetup;
 
 /// The most rows or columns that are on every page once more. Declared: with more there are none.
 /// Each page has them anew, also where they are hidden and take no room.
@@ -29,8 +30,10 @@ const MOST_REPEATED: u32 = 1_000;
 pub(super) type Stretch = (u32, u32);
 
 /// What a workbook says of the pages of a sheet.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct Prints {
+    /// What the sheet says itself.
+    pub(crate) setup: Rc<PageSetup>,
     /// Each begins a page. If there are none, all of the sheet is printed.
     pub(super) areas: Vec<MergeRegion>,
     /// The rows and the columns that each page after them has once more.
@@ -42,6 +45,11 @@ pub(crate) struct Prints {
 }
 
 impl Prints {
+    /// Those of a sheet that no name is for.
+    pub(super) fn of(setup: PageSetup) -> Self {
+        Prints { setup: Rc::new(setup), ..Prints::default() }
+    }
+
     /// What the names say of the sheets, by their places in the workbook. `names` is the markup after the list
     /// of sheets. Of two names for the same the first counts.
     pub(super) fn read(names: &[u8]) -> HashMap<usize, Prints> {

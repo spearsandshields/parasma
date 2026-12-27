@@ -1,8 +1,6 @@
 //! Cells the sheet does not write: a row or a column that is formatted as a
 //! whole shows its fill and borders there (§18.3.1.73, §18.3.1.13).
 
-use std::collections::HashMap;
-
 use crate::cull::Rect;
 use crate::engine::displaylist::{DrawCmd, RecordingPainter};
 use crate::sml::{grid, render, SmlRenderer};
@@ -174,11 +172,8 @@ fn a_view_draws_formats_as_large_rectangles() {
     let r = sheet(&format!(r#"<cols>{whole}</cols><sheetData><row r="1"/><row r="50"><c r="E50"/></row></sheetData>"#));
     let rec = RecordingPainter::new();
     let window = Rect { x0: 100.0, y0: 400.0, x1: 300.0, y1: 500.0 };
-    let (page, none) = (&r.paginate_all(&calibri_font_cache())[0], HashMap::new());
-    render::paint_sheet_page_clipped(
-        &rec, page, 0.0, 0.0, 816.0, 1056.0, &calibri_font_cache(), &none, &Default::default(), Some(&window), None,
-    )
-    .expect("paper");
+    let page = &r.paginate_all(&calibri_font_cache())[0];
+    render::paint_sheet_page_clipped(&rec, page, &calibri_font_cache(), &Default::default(), Some(&window), None).expect("paper");
     let tallest = rec.take().iter().fold(0.0, |tallest, cmd| match cmd {
         DrawCmd::FillOnPixels { y0, y1, .. } if *y0 > 300.0 => (y1 - y0).max(tallest),
         _ => tallest,

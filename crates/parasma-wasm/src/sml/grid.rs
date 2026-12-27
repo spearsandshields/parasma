@@ -20,7 +20,6 @@ use crate::cull::Rect;
 use crate::engine::transform::Xywh;
 
 use super::blank::{format_at, written, Blank, Blanks, Place};
-use super::chart_sheet::ChartPage;
 use super::filter::Filters;
 use super::notes::Notes;
 use super::format::{CellFormat, CellFormats};
@@ -30,6 +29,7 @@ use super::merges::{MergeRegion, Merges, Outline, Walk};
 use super::model::{col_run, CellModel, CellText, CellValue, ColRun, ColWidth, RowData, SheetModel, ViewFlags};
 use super::heads::Head;
 use super::objects::{self, PageObject, Placed, SheetObject};
+use super::page_setup::{OnPaper, PageSetup};
 use super::prints::{before, Prints, Stretch};
 use super::reads::{Book, Reads};
 use super::rules::{Ruled, RuleWalk, Rules, Visual};
@@ -165,6 +165,8 @@ pub(crate) struct SheetPage {
     pub(crate) own_at: (f64, f64),
     /// The pictures in its header and its footer.
     pub(crate) heads: Rc<[Head]>,
+    /// Its paper, and where on it all this is.
+    pub(crate) on_paper: OnPaper,
 }
 
 impl SheetPage {
@@ -197,15 +199,9 @@ pub(crate) struct PageBox {
     pub(crate) height: f64,
 }
 
-/// The paper of a worksheet and each of its margins, px: US Letter with an inch.
-/// Declared: the paper, the margins and the scale that the sheet asks for (§18.3.1.62,
-/// §18.3.1.63) are not followed.
-pub(crate) const PAPER: (f64, f64) = (816.0, 1056.0);
-pub(crate) const MARGIN: f64 = 96.0;
-
-impl Default for PageBox {
-    fn default() -> Self {
-        PageBox { width: PAPER.0 - 2.0 * MARGIN, height: PAPER.1 - 2.0 * MARGIN }
+impl PageBox {
+    pub(crate) fn of(setup: &PageSetup) -> Self {
+        PageBox { width: setup.room.2, height: setup.room.3 }
     }
 }
 
@@ -454,7 +450,7 @@ pub(crate) struct SheetPlan {
     tables: Rc<Tables>,
     rules: Rc<Rules>,
     sparks: Rc<Sparks>,
-    prints: Rc<Prints>,
+    pub(crate) prints: Rc<Prints>,
     /// Those of one area after those of another, and none after [`MAX_PAGES`].
     pub(crate) pages: Vec<PlanPage>,
     areas: Vec<PrintedArea>,
@@ -524,6 +520,7 @@ impl SheetPlan {
             titles: Vec::new(),
             own_at: (0.0, 0.0),
             heads: Rc::default(),
+            on_paper: OnPaper::new(&self.prints.setup),
         }
     }
 }
@@ -544,7 +541,8 @@ impl SheetPlan {
 ///
 /// A chart sheet has the one page that its file asks for, whatever `page` is.
 pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
-    if let Some(ChartPage { room: (_, _, content_w, content_h), .. }) = input.view.chart {
+    if input.view.is_chart {
+        let (_, _, content_w, content_h) = input.prints.setup.room;
         let mut objects = objects::place_on_page(input.objects, (content_w, content_h));
         objects.retain(|object| object.prints);
         let band = ColBand { min_col: 1, max_col: 0, col_x: vec![0.0], content_w, x0: 0.0, titles: None };
@@ -668,7 +666,7 @@ pub(crate) fn fill_plan_page<'a>(
     let band = &plan.bands[pp.band];
     let part = |band: &ColBand, rows: Stretch, y0: f64, content_h: f64| {
         let mut part = plan.skeleton(band, content_h);
-        if plan.view.chart.is_none() {
+        if !plan.view.is_chart {
             part.col_rails = band.col_x.clone();
             fill_page(&mut part, rows, 0.0, &plan.heights, &plan.merges, true, &row_at, book);
         }
@@ -1019,7 +1017,7 @@ pub(crate) fn geometry_hash(pages: &[SheetPage]) -> u64 {
 /// derive the same origin shift from the borrowed page — there is exactly one
 /// place the gutter geometry is defined. A chart sheet has none.
 pub(crate) fn gutter_dims(page: &SheetPage) -> (f64, f64) {
-    if page.view.chart.is_some() {
+    if page.view.is_chart {
         return (0.0, 0.0);
     }
     let max_row = page.row_numbers.iter().copied().max().unwrap_or(1);

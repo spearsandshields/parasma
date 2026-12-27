@@ -7,7 +7,7 @@ use crate::sml::SmlRenderer;
 use super::calibri_font_cache;
 use super::chart_sheet_tests::chart_sheet;
 use super::look_tests::NS;
-use super::tab_tests::{open, rel, rels};
+use super::tab_tests::{package, rel, rels};
 use super::window_tests::run_layout_native;
 use super::STYLES;
 
@@ -36,7 +36,7 @@ fn book(xml: String, shapes: &str) -> SmlRenderer {
         ("xl/drawings/_rels/vmlDrawing1.vml.rels", &*rels(&rel("rId1", "image", "../media/image1.png"))),
         ("xl/media/image1.png", "a picture"),
     ];
-    open(&book, STYLES, &[xml], &parts)
+    SmlRenderer::from_xlsx(package(&book, STYLES, &[xml], &parts)).expect("a workbook")
 }
 
 /// A sheet of 120 rows, which are three pages, with these headers and footers.
@@ -45,13 +45,13 @@ fn sheet(settings: &str, texts: &str) -> String {
     format!(r#"<worksheet xmlns="{NS}" xmlns:r="{REL}"><sheetData>{rows}</sheetData>{MARGINS}<headerFooter {settings}>{texts}</headerFooter><legacyDrawingHF r:id="rId9"/></worksheet>"#)
 }
 
-/// What is drawn on each page of paper that is 816 pixels wide and 1056 high, with margins of 96.
+/// What is drawn on each page of paper that is 816 pixels wide and 1056 high.
 fn drawn(r: &SmlRenderer) -> Vec<Vec<DrawCmd>> {
     let fc = calibri_font_cache();
     let (count, pages) = run_layout_native(r, &fc);
     let page = |page: u32| {
         let rec = RecordingPainter::new();
-        r.paint_page(&rec, page as usize, &pages, (96.0, 96.0), (816.0, 1056.0), &fc, &Default::default(), None, None).expect("a page");
+        r.paint_page(&rec, page as usize, &pages, &fc, &Default::default(), None, None).expect("a page");
         rec.take()
     };
     (0..count).map(page).collect()
@@ -59,7 +59,8 @@ fn drawn(r: &SmlRenderer) -> Vec<Vec<DrawCmd>> {
 
 /// Where a page has pictures: how far right and down, how wide and high.
 fn pictures(page: &[DrawCmd]) -> Vec<[f64; 4]> {
-    let place = |cmd: &DrawCmd| if let DrawCmd::DrawImage { dx, dy, dw, dh, .. } = cmd { Some([*dx, *dy, *dw, *dh]) } else { None };
+    let round = |px: &f64| (px * 1000.0).round() / 1000.0;
+    let place = |cmd: &DrawCmd| if let DrawCmd::DrawImage { dx, dy, dw, dh, .. } = cmd { Some([dx, dy, dw, dh].map(round)) } else { None };
     page.iter().filter_map(place).collect()
 }
 
@@ -68,9 +69,9 @@ fn on_pages(settings: &str, texts: &str, names: &[&str]) -> Vec<Vec<[f64; 4]>> {
     drawn(&book(sheet(settings, texts), &shapes)).iter().map(|page| pictures(page)).collect()
 }
 
-const LEFT: [f64; 4] = [96.0, 24.0, 60.0, 30.0];
+const LEFT: [f64; 4] = [67.2, 24.0, 60.0, 30.0];
 const MIDDLE: [f64; 4] = [378.0, 24.0, 60.0, 30.0];
-const RIGHT: [f64; 4] = [660.0, 24.0, 60.0, 30.0];
+const RIGHT: [f64; 4] = [688.8, 24.0, 60.0, 30.0];
 /// Half an inch above the lower edge.
 const FOOT: [f64; 4] = [378.0, 1056.0 - 48.0 - 30.0, 60.0, 30.0];
 

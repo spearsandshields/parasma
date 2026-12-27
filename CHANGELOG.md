@@ -334,6 +334,10 @@ are held stable regardless.
   repeats on every page are on every page. All of the sheet was there, and its headings
   on the first page only. An area that a formula works out, as with `OFFSET`, does not
   count. The Grid view shows the whole sheet, as before.
+- Spreadsheets: the pages of a sheet have the paper that its file asks for: its size,
+  upright or on its side, and its margins. Every page was Letter, upright, with margins of
+  an inch. Each sheet of a workbook has its own, and "fit width" and "fit page" go by that of
+  the sheet that shows. Paper with a number that the standard gives no size for is Letter.
 - Spreadsheets: the Pages view keeps the cells within the margins of each page. A page was
   filled as if it had none, so that its last rows and columns ran off the paper and were on
   no page at all. A large sheet has more pages now.

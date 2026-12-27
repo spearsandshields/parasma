@@ -25,11 +25,12 @@ use crate::engine::units::pt_to_px;
 use crate::field::DateTime;
 
 use super::blank::blank_format;
-use super::chart_sheet::ChartPage;
 use super::format::{CellFormat, CellFormats};
 use super::heights::{given, RowHeights};
 use super::index::{attr_val, find_tag_end, next_tag, tag_name};
 use super::merges::Merges;
+use super::page_setup::PageSetup;
+use super::prints::Prints;
 use super::rules::Rules;
 use super::spark::Sparks;
 use super::runs::RunFonts;
@@ -461,7 +462,7 @@ pub(crate) struct SheetModel {
     pub(crate) tables: Rc<Tables>,
     pub(crate) rules: Rc<Rules>,
     pub(crate) sparks: Rc<Sparks>,
-    pub(crate) prints: Rc<super::prints::Prints>,
+    pub(crate) prints: Rc<Prints>,
     /// What the sheet's drawing part draws on it (§18.3.1.36 +
     /// §20.5). `from_resolved` leaves this EMPTY — the fork's `ResolvedSheet`
     /// carries no drawing data; `SmlRenderer` attaches what it read through OPC
@@ -520,7 +521,7 @@ impl SheetModel {
             tables: Default::default(),
             rules: Default::default(),
             sparks: Default::default(),
-            prints: Default::default(),
+            prints: Rc::new(Prints::of(PageSetup::of(sheet.worksheet(), false))),
             objects: Rc::default(),
         }
     }
@@ -994,8 +995,8 @@ pub(crate) struct ViewFlags {
     /// `@showRowColHeaders`. On the grid alone: whether paper has them is for
     /// `printOptions@headings` (§18.3.1.70) to say, which is not read yet.
     pub(crate) headings: bool,
-    /// The page of a chart sheet, which has this instead of cells.
-    pub(crate) chart: Option<ChartPage>,
+    /// Whether it is a chart sheet, which has a chart as large as its page instead of cells.
+    pub(crate) is_chart: bool,
 }
 
 impl ViewFlags {
@@ -1005,13 +1006,11 @@ impl ViewFlags {
             grid_lines: view.and_then(|v| v.show_grid_lines).unwrap_or(true),
             zeros: view.and_then(|v| v.show_zeros).unwrap_or(true),
             headings: view.and_then(|v| v.show_row_col_headers).unwrap_or(true),
-            chart: None,
+            is_chart: false,
         }
     }
 
-    pub(super) fn of_chart(page: ChartPage) -> Self {
-        ViewFlags { grid_lines: false, zeros: true, headings: false, chart: Some(page) }
-    }
+    pub(super) const OF_CHART: Self = ViewFlags { grid_lines: false, zeros: true, headings: false, is_chart: true };
 }
 
 /// The sheet's FROZEN pane (§18.3.1.66), if any — mirrors [`ViewFlags::of`]'s

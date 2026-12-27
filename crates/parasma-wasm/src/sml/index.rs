@@ -47,7 +47,7 @@ use std::rc::Rc;
 
 use ooxml_sml::ext::{parse_worksheet, ResolvedSheet};
 
-use super::chart_sheet::{self, ChartPage};
+use super::chart_sheet;
 use super::format::CellFormats;
 use super::heights::{given, Raiser, Raisers, RowHeights};
 use super::links::CellLinks;
@@ -58,6 +58,7 @@ use super::grid::{
 use super::filter::Filters;
 use super::merges::{parse_merge_ref, Merges};
 use super::notes::Notes;
+use super::page_setup::PageSetup;
 use super::prints::Prints;
 use super::objects::{self, PageObject, SheetObject};
 use super::rules::Rules;
@@ -139,7 +140,7 @@ pub(crate) struct SheetIndex {
     pub(crate) links: CellLinks,
     /// Set by [`Notes::read`]: they are in parts of their own.
     pub(crate) notes: Rc<Notes>,
-    /// Set by `SmlRenderer::from_xlsx`: its workbook says it.
+    /// What its workbook says of its pages is set by `SmlRenderer::from_xlsx`.
     pub(crate) prints: Rc<Prints>,
     /// The sheet's FROZEN pane (§18.3.1.66; grid view only). `None` for the
     /// overwhelmingly common pane-less sheet AND for `state="split"` — every
@@ -195,13 +196,13 @@ impl SheetIndex {
         // Reuse the model's metadata extractors verbatim over a husk-backed
         // ResolvedSheet (no shared strings needed — the husk has no cells).
         let tab_color = worksheet.sheet_properties.as_ref().and_then(|p| p.tab_color.clone());
-        let chart = is_chart_sheet.then(|| ChartPage::of(&worksheet));
+        let prints = Rc::new(Prints::of(PageSetup::of(&worksheet, is_chart_sheet)));
         let rs = ResolvedSheet::new(name.to_string(), worksheet, Vec::new());
         let col_runs = collect_col_runs(&rs);
         let (default_row_height_pt, default_col_width) = sheet_defaults(&rs);
-        let view = chart.map_or_else(|| ViewFlags::of(&rs), ViewFlags::of_chart);
+        let view = if is_chart_sheet { ViewFlags::OF_CHART } else { ViewFlags::of(&rs) };
         let merges = Rc::new(Merges::of(&rs));
-        let pane = frozen_pane(&rs).filter(|_| chart.is_none());
+        let pane = frozen_pane(&rs).filter(|_| !is_chart_sheet);
 
         let mut raisers = rows_fit(&rs).then(|| Raisers::new(formats, strings, &col_runs, merges.iter().copied().collect()));
         let mut families = RunFamilies::new(&formats.run_fonts);
@@ -275,7 +276,7 @@ impl SheetIndex {
             filters: Default::default(),
             links: Default::default(),
             notes: Default::default(),
-            prints: Default::default(),
+            prints,
             pane,
             used_range_v1,
             content_bounds: cb,
@@ -328,7 +329,8 @@ impl SheetIndex {
     /// under it exactly as `plan_pages` extends it. A chart sheet has no rows and no columns,
     /// and what the margins leave of its page is all that shows.
     pub(crate) fn geom(&self, heights: Rc<RowHeights>, mdw: f64, objects: &[SheetObject]) -> IndexGeom {
-        if let Some(ChartPage { room: (_, _, content_w, content_h), .. }) = self.view.chart {
+        if self.view.is_chart {
+            let (_, _, content_w, content_h) = self.prints.setup.room;
             let objects = objects::place_on_page(objects, (content_w, content_h)).into();
             return IndexGeom { min_row: 1, max_row: 0, min_col: 1, max_col: 0, heights, col_x: vec![0.0], content_w, content_h, objects, headings: false };
         }

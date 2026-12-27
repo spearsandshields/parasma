@@ -2533,11 +2533,8 @@ impl Viewer {
         // (the exact loadPptx contract). Keys are sheet-namespaced
         // (`chart::sml::{sheetIdx}::{relId}`) and cleared on every doc switch.
         self.chart_xml = RefCell::new(renderer.take_charts().into_iter().collect());
-        // The SML print-page box → shared page_size. A chart sheet has its own (`chart_page`).
-        let mut geo = PageGeometry::us_letter();
-        (geo.width_px, geo.height_px) = sml::grid::PAPER;
-        (geo.margin_left_px, geo.margin_top_px) = (sml::grid::MARGIN, sml::grid::MARGIN);
-        self.page_size = geo;
+        // Each sheet has paper of its own (`SmlRenderer::paper`).
+        self.page_size = PageGeometry::us_letter();
         self.loaded = LoadedDoc::Sml(renderer);
         Ok(())
     }
@@ -2944,8 +2941,8 @@ impl Viewer {
     fn page_px(&self, page_idx: usize) -> (f64, f64) {
         #[cfg(feature = "sml")]
         if let LoadedDoc::Sml(s) = &self.loaded {
-            if let Some(page) = s.chart_page(page_idx) {
-                return page.paper;
+            if let Some(paper) = s.paper(page_idx) {
+                return paper;
             }
         }
         let geo = self.page_geometry_at(page_idx);
@@ -6076,9 +6073,8 @@ impl Viewer {
     #[wasm_bindgen(js_name = cellAt)]
     pub fn cell_at(&self, page: u32, x: f64, y: f64) -> JsValue {
         if let LoadedDoc::Sml(s) = &self.loaded {
-            let (cx, cy) = (x - self.page_size.margin_left_px, y - self.page_size.margin_top_px);
             s.ensure_page(page as usize, &self.sml_pages); // fill before the hit-test
-            if let Some(readout) = sml::SmlRenderer::cell_at(&self.sml_pages, page as usize, cx, cy) {
+            if let Some(readout) = sml::SmlRenderer::cell_at(&self.sml_pages, page as usize, x, y) {
                 return readout_js(readout);
             }
         }
@@ -6108,7 +6104,7 @@ impl Viewer {
                 let max_row = s.ensure_geom(sheet, &self.font_cache).map_or(0, |gs| gs.geom.max_row);
                 let obj = js_sys::Object::new();
                 js_set(&obj, "name", &(&*span.name).into());
-                js_set(&obj, "kind", &(if s.chart_page(span.first_page).is_some() { "chart" } else { "cells" }).into());
+                js_set(&obj, "kind", &(if pages[span.first_page].view.is_chart { "chart" } else { "cells" }).into());
                 js_set(&obj, "firstPage", &(span.first_page as f64).into());
                 js_set(&obj, "pageCount", &(span.page_count as f64).into());
                 js_set(&obj, "maxRow", &max_row.into());
@@ -6259,10 +6255,10 @@ impl Viewer {
 
     /// Return `{ widthPx, heightPx }` for page `idx`. Per-page: resolves the
     /// page's section geometry (§17.6), falling back to the shared `page_size`
-    /// (SML/PML, or an out-of-range index) — so a mixed-size multi-section WML
+    /// (PML, or an out-of-range index) — so a mixed-size multi-section WML
     /// doc reports each section's own dimensions, while a doc whose pages all
-    /// share a size returns identical numbers for every idx. The page of a chart
-    /// sheet has the size that its own file asks for.
+    /// share a size returns identical numbers for every idx. A page of a workbook
+    /// has the paper that its sheet asks for.
     #[wasm_bindgen(js_name = pageSize)]
     pub fn page_size_js(&self, idx: u32) -> JsValue {
         let (width, height) = self.page_px(idx as usize);
@@ -6325,8 +6321,6 @@ impl Viewer {
                 p,
                 idx as usize,
                 &self.sml_pages,
-                (self.page_size.margin_left_px, self.page_size.margin_top_px),
-                (self.page_size.width_px, self.page_size.height_px),
                 &self.font_cache,
                 &self.chart_xml.borrow(),
                 clip,
@@ -6920,8 +6914,7 @@ impl Viewer {
     /// Pages view — replaces the per-match `fill_plan_page` that search used to
     /// run M times. `sheet` is the match's FLAT PAGE index (mapped through
     /// `sheet_of_flat_page` like `search_sml_sheet`); `cell_ref` is its A1 ref.
-    /// Returns `{page, x, y, w, h}` in paint space (page margins added, mirroring
-    /// the facade), or NULL for non-SML / a cell beyond the print range (the
+    /// Returns `{page, x, y, w, h}` on the paper of that page, or NULL for non-SML / a cell beyond the print range (the
     /// consumer falls back to the page origin — harmless, it can't be in print view).
     #[cfg(feature = "sml")]
     #[wasm_bindgen(js_name = resolveSearchRect)]
@@ -6938,12 +6931,12 @@ impl Viewer {
         let _ = js_sys::Reflect::set(
             &o,
             &"x".into(),
-            &JsValue::from_f64(self.page_size.margin_left_px + x),
+            &JsValue::from_f64(x),
         );
         let _ = js_sys::Reflect::set(
             &o,
             &"y".into(),
-            &JsValue::from_f64(self.page_size.margin_top_px + y),
+            &JsValue::from_f64(y),
         );
         let _ = js_sys::Reflect::set(&o, &"w".into(), &JsValue::from_f64(w));
         let _ = js_sys::Reflect::set(&o, &"h".into(), &JsValue::from_f64(h));
@@ -7102,11 +7095,8 @@ impl Viewer {
     /// ACTIVE sheet index JS owns (mirroring `cellAt`/`gridCellAt`). Default
     /// (active-sheet) scope searches only that sheet's cell model; `workbook`
     /// scope loops every surviving sheet (each independent, carrying its own
-    /// flat-page offset). Converts each `SheetSearchHit`'s page-local cell rect
-    /// into the page's PAINT coordinate space (`+ margin + gutter`), the same
-    /// space `cellAt` inverts — so a JS overlay positioned at a match rect lands
-    /// on the painted cell. Materializes only matching cells' pages (the model-
-    /// not-layout invariant the native test pins).
+    /// flat-page offset). No page is materialized (the model-not-layout invariant
+    /// the native test pins).
     #[cfg(feature = "sml")]
     fn search_sml_sheet(
         &self,
@@ -7132,15 +7122,12 @@ impl Viewer {
         let mut out = Vec::new();
         for si in sheets {
             for hit in s.search_sheet_window(si, query, opts, &self.font_cache, row_window) {
-                // `hit.x`/`hit.y` are now DEFERRED (0) at search time — the
-                // facade still adds the page margins, but the meaningful print rect
-                // is resolved lazily by `resolveSearchRect` on Pages-view navigate.
-                let x = self.page_size.margin_left_px + hit.x;
-                let y = self.page_size.margin_top_px + hit.y;
+                // The rect of the cell itself is resolved lazily by
+                // `resolveSearchRect` on Pages-view navigate.
                 out.push(SearchMatch {
                     page: hit.flat_page,
-                    rects: vec![SearchRect { x, y, w: hit.w, h: hit.h }],
-                    y,
+                    rects: vec![SearchRect { x: hit.x, y: hit.y, w: 0.0, h: 0.0 }],
+                    y: hit.y,
                     sheet: Some(hit.sheet_name),
                     layer: PaintLayer::Body,
                     cell_ref: Some(hit.ref_a1),
@@ -7598,8 +7585,8 @@ impl Viewer {
         }
         let o = js_sys::Object::new();
         js_set(&o, "page", &(page as f64).into());
-        js_set(&o, "x", &(self.page_size.margin_left_px + x).into());
-        js_set(&o, "y", &(self.page_size.margin_top_px + y).into());
+        js_set(&o, "x", &x.into());
+        js_set(&o, "y", &y.into());
         js_set(&o, "sheet", &sheet);
         o.into()
     }

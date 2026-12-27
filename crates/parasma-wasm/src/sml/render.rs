@@ -133,7 +133,7 @@ impl<'a> SearchHighlight<'a> {
     }
 }
 
-/// [`paint_sheet_page_clipped`] without a window.
+/// [`paint_sheet_page_clipped`] without a window, on other paper than the page asks for.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_sheet_page(
@@ -144,19 +144,18 @@ pub(crate) fn paint_sheet_page(
     page_w: f64,
     page_h: f64,
     font_cache: &FontCache,
-    bitmaps: &HashMap<String, ImageBitmap>,
+    _bitmaps: &HashMap<String, ImageBitmap>,
     charts: &ChartPaint,
     search: Option<&SearchHighlight>,
 ) -> Result<(), JsValue> {
-    paint_sheet_page_clipped(
-        p, page, origin_x, origin_y, page_w, page_h, font_cache, bitmaps, charts,
-        None, search,
-    )
+    let room = (origin_x, origin_y, page_w - 2.0 * origin_x, page_h - 2.0 * origin_y);
+    let setup = super::page_setup::PageSetup { paper: (page_w, page_h), room };
+    let on_paper = super::page_setup::OnPaper::new(&setup.into());
+    paint_sheet_page_clipped(p, &SheetPage { on_paper, ..page.clone() }, font_cache, charts, None, search)
 }
 
 /// Paint one sheet page onto `p`: all of it, or with a `clip` what shows in it.
-/// `origin_x`/`origin_y` is the top-left of its content on the paper, which is
-/// `page_w`×`page_h`. `charts` is the Viewer's shared chart-XML map (keyed by the
+/// `charts` is the Viewer's shared chart-XML map (keyed by the
 /// sheet-namespaced chart key). `search` highlights the matching cells.
 ///
 /// Cells are culled by ROW BAND (whole rows whose y-band intersects the window
@@ -168,20 +167,16 @@ pub(crate) fn paint_sheet_page(
 /// bounded by the print page, not the whole sheet). The window arrives in
 /// PAGE-LOGICAL px (canvas space); it is shifted into grid-content space by the
 /// same gutter origin shift the cells use.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_sheet_page_clipped(
     p: &dyn Painter,
     page: &SheetPage,
-    origin_x: f64,
-    origin_y: f64,
-    page_w: f64,
-    page_h: f64,
     font_cache: &FontCache,
-    _bitmaps: &HashMap<String, ImageBitmap>,
     charts: &ChartPaint,
     clip: Option<&Rect>,
     search: Option<&SearchHighlight>,
 ) -> Result<(), JsValue> {
+    let (setup, (origin_x, origin_y)) = (&page.on_paper.setup, page.on_paper.at);
+    let (page_w, page_h) = setup.paper;
     // ── Page background (paper) ──────────────────────────────────────────────
     // Reduced to the window ∩ page box under a windowed paint (`cull::bg_rect`) so
     // the ONE page-spanning fill stays device-bounded at high zoom (offset alone
@@ -192,15 +187,15 @@ pub(crate) fn paint_sheet_page_clipped(
     }
 
     // ── The pictures of the header and the footer, below all else ─────────────
-    let right = if page.view.chart.is_some() { origin_x + page.content_w } else { page_w - origin_x };
+    let (left, _, width, _) = setup.room;
     for head in &*page.heads {
-        head.paint(p, (origin_x, right), page_h);
+        head.paint(p, (left, left + width), page_h);
     }
 
     // ── Header gutters: A/B/C column letters + 1/2/3 row numbers ─────────────
     // The gutters live INSIDE the page content box as an ORIGIN SHIFT: the grid
     // content begins at (margin + gutter), not the bare margin. `origin_x`/
-    // `origin_y` as passed are the MARGIN origin (where the gutter bands start);
+    // `origin_y` are the MARGIN origin (where the gutter bands start);
     // the grid below shifts right+down by the gutter widths. cellAt applies the
     // SAME shift via the shared `gutter_dims` so hit-testing stays aligned.
     let (row_gutter_w, col_gutter_h) = gutter_dims(page);

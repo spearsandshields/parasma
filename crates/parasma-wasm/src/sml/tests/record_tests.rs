@@ -1,7 +1,5 @@
 //! A page of a sheet as the worker records it for the main thread to draw.
 
-use std::collections::HashMap;
-
 use crate::cull::Rect;
 use crate::engine::displaylist::{DrawCmd, RecordingPainter};
 use crate::sml::render::{self, SearchHighlight};
@@ -46,7 +44,6 @@ fn a_page_records_what_a_canvas_draws() {
         let recorded = viewer.record_page(0, None).expect("the page records");
 
         let canvas = RecordingPainter::new();
-        let size = &viewer.page_size;
         let highlight = SearchHighlight {
             needle: query,
             opts: Default::default(),
@@ -57,16 +54,12 @@ fn a_page_records_what_a_canvas_draws() {
             active_shape: None,
             active_ref: None,
         };
-        render::paint_sheet_page(
+        render::paint_sheet_page_clipped(
             &canvas,
             &viewer.sml_pages.borrow()[0],
-            size.margin_left_px,
-            size.margin_top_px,
-            size.width_px,
-            size.height_px,
             &viewer.font_cache,
-            &HashMap::new(),
             &viewer.chart_paint(&viewer.chart_xml.borrow(), "").expect("a workbook"),
+            None,
             Some(&highlight),
         )
         .expect("the page paints");

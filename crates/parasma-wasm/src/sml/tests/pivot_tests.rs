@@ -433,7 +433,7 @@ fn a_column_subheading_has_its_lines_around_it() {
 fn plain(view: &str, rows: &str, after: &str) -> SmlRenderer {
     let at = r#"ref="C4:F6" firstHeaderRow="1" firstDataRow="1" firstDataCol="1" rowPageCount="1" colPageCount="1""#;
     let part = pivot(at, COMPACT, (&[0], "i01 g"), (&[], "i00"), r#"<pageFields><pageField fld="4" hier="-1"/></pageFields>"#);
-    let sheet = format!(r#"{view}<sheetData><row r="1"><c r="A1"/></row>{rows}<row r="14"><c r="I14"/></row></sheetData>{after}<printOptions gridLines="1"/>"#);
+    let sheet = format!(r#"{view}<sheetData><row r="1"><c r="A1"/></row>{rows}<row r="14"><c r="I14"/></row></sheetData>{after}<printOptions gridLines="1"/><pageMargins left="1" right="1" top="1" bottom="1" header="0.3" footer="0.3"/>"#);
     open("", &sheet, &[("pivotTable", &part)])
 }
 

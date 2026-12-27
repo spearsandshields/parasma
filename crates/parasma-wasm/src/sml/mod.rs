@@ -51,6 +51,7 @@ pub(crate) mod objects;
 pub(crate) mod pane;
 mod pivot;
 mod points;
+mod page_setup;
 mod prints;
 mod reads;
 pub(crate) mod render;
@@ -90,7 +91,6 @@ use crate::engine::opc;
 use crate::engine::text_body::BodyTheme;
 use crate::repair::strict::downgrade_strict_package;
 
-use chart_sheet::ChartPage;
 use format::CellFormats;
 use grid::{paginate, PageBox, SheetPage};
 use index::{IndexGeom, SheetIndex};
@@ -98,6 +98,7 @@ use links::{CellLinks, Goal};
 use look::Looks;
 use model::{SheetFont, SheetModel};
 use objects::{FoundShape, PageObject, Shape, SheetObject};
+use prints::Prints;
 use runs::RunFonts;
 use text::CellString;
 
@@ -155,8 +156,6 @@ pub(crate) struct SmlRenderer {
     chart_parts: Vec<(String, PartBytes)>,
     /// Per-sheet load warnings, for later surfacing via documentInfo.
     warnings: Vec<SheetWarning>,
-    /// The room for cells on a page, the same for every worksheet ([`grid::PAPER`]).
-    page_box: PageBox,
     /// Per-sheet closed-form geometry, measured in the fonts of the last layout.
     geoms: RefCell<HashMap<usize, Rc<GeomState>>>,
     /// The chunk LRU: materialized row slices keyed (sheet, chunk).
@@ -222,16 +221,14 @@ struct PageSlot {
 /// One matching cell or shape from [`SmlRenderer::search_sheet`] (full-text
 /// search): the FLAT page index it lives on (into `sml_pages` / the JS page
 /// list), the sheet name (the Excel tab the TS layer selects when navigating
-/// across the workbook), and the cell's PAGE-LOCAL pixel rect (the lib.rs facade
-/// adds page margins + gutters for a viewport coordinate). A shape has the cell
-/// that it is found in.
+/// across the workbook). A shape has the cell that it is found in.
 pub(crate) struct SheetSearchHit {
     pub(crate) flat_page: usize,
     pub(crate) sheet_name: Rc<str>,
+    /// The corner of what that page has between its margins. Where the cell is
+    /// there, [`SmlRenderer::locate_cell_rect`] says.
     pub(crate) x: f64,
     pub(crate) y: f64,
-    pub(crate) w: f64,
-    pub(crate) h: f64,
     /// The cell's A1 ref (e.g. `"C7"`) — the identity the painter uses to pick the
     /// ACTIVE match (windowing/merge-invariant; see `render::SearchHighlight`).
     /// Several matches with the same one are shapes and, last, the cell
@@ -358,9 +355,11 @@ impl SmlRenderer {
         let tables = table::read_tables(pkg, &book, table_styles, &mut indexes);
         CellLinks::read_targets(pkg, &book, &mut indexes);
         notes::Notes::read(pkg, &book, &mut indexes, &|string| formats.run_fonts.read(string), MAX_REPEATED_BYTES);
-        let mut prints = prints::Prints::read(&book.after_sheets);
+        let mut prints = Prints::read(&book.after_sheets);
         for index in &mut indexes {
-            index.prints = prints.remove(&index.place).unwrap_or_default().into();
+            if let Some(named) = prints.remove(&index.place) {
+                index.prints = Prints { setup: index.prints.setup.clone(), ..named }.into();
+            }
         }
         let names = names::Names::new(&indexes, &book, &tables);
         for (place, index) in indexes.iter_mut().enumerate() {
@@ -386,7 +385,6 @@ impl SmlRenderer {
             color_ctx,
             text_theme,
             warnings,
-            page_box: PageBox::default(),
             geoms: RefCell::new(HashMap::new()),
             chunks: RefCell::new(window::ChunkStore::new(window::CHUNK_CAPACITY)),
             ruled: RefCell::default(),
@@ -456,9 +454,7 @@ impl SmlRenderer {
         std::mem::take(&mut self.chart_parts)
     }
 
-
-    /// Hit-test a page-content coordinate to its cell (formula-bar readout).
-    /// `x`/`y` are CONTENT coordinates (caller subtracts the page margins).
+    /// Hit-test a point of the paper to its cell (formula-bar readout).
     /// Returns (A1 ref, raw value, formatted display text). Static over the
     /// shared pages; a lazy-page caller (lib.rs `cellAt`) runs `ensure_page`
     /// first so a not-yet-painted page resolves through the same per-page
@@ -473,10 +469,11 @@ impl SmlRenderer {
         let page = pages.get(page_idx)?;
         // The grid content origin is shifted right+down by the header
         // gutters; the painter applied the SAME shift via `gutter_dims`, so
-        // subtract it here to map the content coordinate back to a page-local
+        // subtract it here to map the coordinate back to a page-local
         // cell box. A click inside the gutter bands lands at negative x/y and
         // matches nothing (no cell box has a negative origin).
         let (row_gutter_w, col_gutter_h) = grid::gutter_dims(page);
+        let (x, y) = page.on_paper.inside((x, y));
         let (page, (x, y)) = page.part_at((x - row_gutter_w, y - col_gutter_h));
         // Last match wins: merged anchors are pushed with expanded extents and
         // should win over any overlap ambiguity at the rails.
@@ -516,20 +513,15 @@ impl SmlRenderer {
 
     /// The index of a sheet that has cells: not that of a chart sheet.
     fn with_cells(&self, sheet_idx: usize) -> Option<&SheetIndex> {
-        self.indexes.get(sheet_idx).filter(|index| index.view.chart.is_none())
+        self.indexes.get(sheet_idx).filter(|index| !index.view.is_chart)
     }
 
-    /// The page of its own that page `idx` of the document is laid out on. Only a chart
-    /// sheet has one, and the others share [`grid::PAPER`]. Page 0 is that of the first
-    /// sheet before it is laid out, too.
-    pub(crate) fn chart_page(&self, idx: usize) -> Option<ChartPage> {
+    /// How wide and high the paper of page `idx` of the document is: that of the first sheet
+    /// before a layout.
+    pub(crate) fn paper(&self, idx: usize) -> Option<(f64, f64)> {
         let plan = self.page_map.borrow().get(idx).map(|slot| slot.plan);
-        let sheet = match plan {
-            Some(plan) => self.plans.borrow()[plan].sheet_idx,
-            None if idx == 0 => 0,
-            None => return None,
-        };
-        self.indexes.get(sheet)?.view.chart
+        let sheet = plan.map_or(0, |plan| self.plans.borrow()[plan].sheet_idx);
+        Some(self.indexes.get(sheet)?.prints.setup.paper)
     }
 
     /// What is drawn on the sheet `idx`.
@@ -964,16 +956,14 @@ impl SmlRenderer {
         }
     }
 
-    /// [`Self::grid_link_at`] for a point of page `page_idx`, whose content begins at
-    /// `origin` but for a [`Self::chart_page`].
-    pub(crate) fn page_link_at(&self, page_idx: usize, sml_pages: &RefCell<Vec<SheetPage>>, origin: (f64, f64), at: (f64, f64), font_cache: &FontCache) -> Option<Rc<str>> {
+    /// [`Self::grid_link_at`] for a point of page `page_idx`.
+    pub(crate) fn page_link_at(&self, page_idx: usize, sml_pages: &RefCell<Vec<SheetPage>>, at: (f64, f64), font_cache: &FontCache) -> Option<Rc<str>> {
         self.ensure_page(page_idx, sml_pages);
         let sheet_idx = self.plans.borrow()[self.page_map.borrow().get(page_idx)?.plan].sheet_idx;
-        let (x, y) = {
+        {
             let pages = sml_pages.borrow();
             let page = pages.get(page_idx)?;
-            let origin = page.view.chart.map_or(origin, |page| (page.room.0, page.room.1));
-            let (x, y) = (at.0 - origin.0, at.1 - origin.1);
+            let (x, y) = page.on_paper.inside(at);
             let (gw, gh) = grid::gutter_dims(page);
             let (on_grid, size) = ((x - gw, y - gh), page.size());
             if on_grid.0 < 0.0 || on_grid.1 < 0.0 || on_grid.0 > size.0 || on_grid.1 > size.1 {
@@ -983,9 +973,8 @@ impl SmlRenderer {
             if let Some(link) = objects::link_at(&part.objects, at, font_cache) {
                 return self.settled(sheet_idx, link?);
             }
-            (x, y)
-        };
-        let (cell, ..) = Self::cell_at(sml_pages, page_idx, x, y)?;
+        }
+        let (cell, ..) = Self::cell_at(sml_pages, page_idx, at.0, at.1)?;
         let (col, row) = model::parse_a1(&cell)?;
         self.link_of_cell(sheet_idx, (row, col))
     }
@@ -1185,7 +1174,7 @@ impl SmlRenderer {
                 sparks: idx.sparks.clone(),
                 prints: idx.prints.clone(),
             },
-            self.page_box,
+            PageBox::of(&idx.prints.setup),
         ))
     }
 
@@ -1266,7 +1255,7 @@ impl SmlRenderer {
         let mut out = Vec::new();
         for i in 0..self.indexes.len() {
             if let Some(model) = self.materialize_model(i, font_cache) {
-                out.extend(paginate(&model, self.page_box, self));
+                out.extend(paginate(&model, PageBox::of(&model.prints.setup), self));
             }
         }
         out
@@ -1369,11 +1358,9 @@ impl SmlRenderer {
     /// shape is before the cell that it is found in. Declared, and not how Excel
     /// goes, which looks for the text of shapes only where it is asked to. A hit has
     /// the FLAT page index
-    /// (into the Viewer's `sml_pages` / the JS page list), the sheet name, and
-    /// the cell's page-local pixel rect (origin relative to the band; the facade
-    /// adds page margins + gutters for a viewport coordinate, exactly as
-    /// `cell_at` does in reverse). Whole-cell granularity — a cell is one logical
-    /// unit (no wrapping), so a match yields exactly one rect.
+    /// (into the Viewer's `sml_pages` / the JS page list) and the sheet name.
+    /// Whole-cell granularity — a cell is one logical unit (no wrapping), so a match
+    /// is one hit.
     /// Full-sheet search (the 4-arg shim — byte-identical to an unwindowed walk).
     /// Kept stable for the native tests + the per-sheet benchmark.
     pub(crate) fn search_sheet(
@@ -1538,11 +1525,9 @@ impl SmlRenderer {
     /// Build the search hit for a matching cell `(row, col)`. The CONTENT-space
     /// grid coords (`grid_x`/`grid_y`) are always
     /// valid — that is what the continuous grid (the SML default view) + the count
-    /// use, so a hit is ALWAYS produced. The print-page rect (`flat_page`/x/y/w/h)
-    /// is BEST-EFFORT: laid out from the plan page covering this cell's row AND
-    /// column band (one off-to-the-side `fill_plan_page` over the chunk LRU); when
-    /// the cell has no print page (beyond the print range) those degrade to the
-    /// page origin with a zero rect — harmless, since it can't appear in print view.
+    /// use, so a hit is ALWAYS produced. A cell that has no print page (beyond the
+    /// print range) has the first one of the sheet — harmless, since it can't appear
+    /// in print view.
     fn locate_cell(
         &self,
         plan: &grid::SheetPlan,
@@ -1554,8 +1539,7 @@ impl SmlRenderer {
     ) -> SheetSearchHit {
         let target = format!("{}{}", grid::col_letters(col), row);
         // O(1) hit: the print rect is DEFERRED. The count + the grid view (the
-        // SML default) need only grid_x/grid_y — they
-        // never read x/y/w/h. Laying out a whole print page
+        // SML default) need only grid_x/grid_y. Laying out a whole print page
         // (`fill_plan_page`, cloning ~25-50 rows of cell strings) PER MATCH just to
         // fill that rect would be O(M·page) — a freeze on a huge dense sheet. Instead
         // each match only looks up its `flat_page` in the plan (which
@@ -1564,13 +1548,12 @@ impl SmlRenderer {
         // navigates to in Pages view (`resolveSearchRect`). Band-aware page pick
         // (row AND column band) still applies.
         let flat_page = first_flat_page + plan.page_of(row, col).unwrap_or(0);
+        let (x, y, ..) = plan.prints.setup.room;
         SheetSearchHit {
             flat_page,
             sheet_name: sheet_name.clone(),
-            x: 0.0,
-            y: 0.0,
-            w: 0.0,
-            h: 0.0,
+            x,
+            y,
             ref_a1: target,
             // CONTENT-space grid place from the row/col rails — the space the
             // continuous-grid scroller (and `grid_cell_at`) work in, NOT the print
@@ -1585,8 +1568,8 @@ impl SmlRenderer {
     /// split out so it runs ONCE for the single match the user navigates to in
     /// Pages view, not per match at search time. Resolves the plan + flat-page
     /// offset (like `search_sheet`), band-aware-picks the print page for (row,col),
-    /// lays out THAT page once (`fill_plan_page`) and returns the gutter-shifted
-    /// page-local rect + its flat page. `None` beyond the print range (the consumer
+    /// lays out THAT page once (`fill_plan_page`) and returns its flat page + the rect
+    /// of the cell on the paper. `None` beyond the print range (the consumer
     /// falls back to the page origin — harmless, the cell can't be in print view).
     pub(crate) fn locate_cell_rect(
         &self,
@@ -1615,7 +1598,14 @@ impl SmlRenderer {
             Some((x[0], y[0], x[1] - x[0], y[1] - y[0]))
         })?;
         let (gut_w, gut_h) = grid::gutter_dims(&page);
-        Some((first_flat_page + page_no, gut_w + page.own_at.0 + x, gut_h + page.own_at.1 + y, w, h))
+        let (x, y, w, h) = page.on_paper.outside((gut_w + page.own_at.0 + x, gut_h + page.own_at.1 + y, w, h));
+        Some((first_flat_page + page_no, x, y, w, h))
+    }
+
+    /// The first page of a sheet, and where its content begins on it.
+    fn first_corner(&self, sheet_idx: usize) -> (usize, f64, f64) {
+        let (x, y, ..) = self.indexes[sheet_idx].prints.setup.room;
+        (self.first_page(sheet_idx), x, y)
     }
 
     /// The first of the pages of the document that are those of the sheet, 0 before a layout.
@@ -1689,8 +1679,7 @@ impl SmlRenderer {
     }
 
     /// Paint page `idx` of the streamed `sml_pages`: all of it, or the rows and the
-    /// drawings that show in `clip` ([`render::paint_sheet_page_clipped`]). It is
-    /// `page_size` large and has its content at `origin`, but for a [`Self::chart_page`].
+    /// drawings that show in `clip` ([`render::paint_sheet_page_clipped`]).
     /// A page without cells yet gets them here, from the blocks of rows that the grid
     /// reads too.
     #[allow(clippy::too_many_arguments)]
@@ -1699,8 +1688,6 @@ impl SmlRenderer {
         p: &dyn crate::engine::paint::Painter,
         idx: usize,
         sml_pages: &RefCell<Vec<SheetPage>>,
-        origin: (f64, f64),
-        page_size: (f64, f64),
         font_cache: &FontCache,
         charts: &Charts,
         clip: Option<&crate::cull::Rect>,
@@ -1709,10 +1696,7 @@ impl SmlRenderer {
         self.ensure_page(idx, sml_pages);
         let pages = sml_pages.borrow();
         let page = pages.get(idx).ok_or_else(|| JsValue::from_str("page index out of range"))?;
-        let own = page.view.chart.map(|page| ((page.room.0, page.room.1), page.paper));
-        let ((origin_x, origin_y), (page_w, page_h)) = own.unwrap_or((origin, page_size));
-        let charts = self.chart_paint(charts, font_cache);
-        render::paint_sheet_page_clipped(p, page, origin_x, origin_y, page_w, page_h, font_cache, &HashMap::new(), &charts, clip, search)
+        render::paint_sheet_page_clipped(p, page, font_cache, &self.chart_paint(charts, font_cache), clip, search)
     }
 }
 

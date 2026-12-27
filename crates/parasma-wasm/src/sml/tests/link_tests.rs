@@ -84,8 +84,8 @@ fn at_px(viewer: &Viewer, sheet: usize, (x, y): (i64, i64)) -> Option<String> {
 
 /// The link at a point of a page, from the corner of its cells.
 fn on_paper(viewer: &Viewer, page: usize, (x, y): (i64, i64)) -> Option<String> {
-    let headings = gutter_dims(&viewer.sml_pages.borrow()[page]);
-    let (left, top) = (viewer.page_size.margin_left_px + headings.0, viewer.page_size.margin_top_px + headings.1);
+    let (headings, corner) = (gutter_dims(&viewer.sml_pages.borrow()[page]), viewer.sml_pages.borrow()[page].on_paper.at);
+    let (left, top) = (corner.0 + headings.0, corner.1 + headings.1);
     viewer.link_under(page, None, (left + x as f64, top + y as f64)).map(|link| link.to_string())
 }
 
@@ -373,7 +373,10 @@ fn a_place_is_found_on_its_page_and_in_its_grid() {
     let first_page = |sheet: &str| viewer.sml_pages.borrow().iter().position(|page| &*page.sheet_name == sheet).expect("a page");
     book.ensure_page(first_page("My Sheet"), &viewer.sml_pages);
     let headings = gutter_dims(&viewer.sml_pages.borrow()[first_page("My Sheet")]);
-    let on_page = |col: i64, row: i64| (first_page("My Sheet"), headings.0 + (col * COL) as f64, headings.1 + (row * ROW) as f64);
+    let corner = |sheet: &str| viewer.sml_pages.borrow()[first_page(sheet)].on_paper.at;
+    let at_corner = |sheet: &str| (first_page(sheet), corner(sheet).0, corner(sheet).1);
+    let (left, top) = corner("My Sheet");
+    let on_page = |col: i64, row: i64| (first_page("My Sheet"), left + headings.0 + (col * COL) as f64, top + headings.1 + (row * ROW) as f64);
     let cell = located("'My Sheet'!H30");
     assert_eq!(cell.on_page, on_page(7, 29));
     assert_eq!((cell.in_grid, cell.cell), (((7 * COL) as f64, (29 * ROW) as f64), Some(("H30".into(), "1".into(), "1".into()))));
@@ -381,11 +384,11 @@ fn a_place_is_found_on_its_page_and_in_its_grid() {
     assert_eq!(empty.on_page, on_page(2, 4), "nothing is written in it");
     assert_eq!(empty.cell, Some(("C5".into(), String::new(), String::new())));
     let far = located("'My Sheet'!A900000");
-    assert_eq!((far.on_page, far.in_grid.1), ((first_page("My Sheet"), 0.0, 0.0), (899_999 * ROW) as f64), "no page has it");
+    assert_eq!((far.on_page, far.in_grid.1), (at_corner("My Sheet"), (899_999 * ROW) as f64), "no page has it");
     let columns = located("'My Sheet'!B1:C1048576").goal.cells.expect("cells");
     assert_eq!((columns.min_row, columns.max_row, columns.max_col), (1, 30, 3), "as far as the sheet is written");
     let chart = located("'Chart'!");
-    assert_eq!((chart.on_page, chart.goal.cells), ((first_page("Chart"), 0.0, 0.0), None));
+    assert_eq!((chart.on_page, chart.goal.cells), (at_corner("Chart"), None));
 }
 
 // ─── Shapes and pictures ─────────────────────────────────────────────────────
@@ -478,9 +481,8 @@ fn a_shape_on_a_chart_sheet_has_its_link() {
     let viewer = opened(&[(r#"name="My Sheet""#, sheet("", "")), (r#"name="Chart""#, chart_sheet(""))], "", &drawn);
     let link = is("anchor:'My Sheet'!B2");
     assert_eq!([at_px(&viewer, 1, (50, 50)), at_px(&viewer, 1, (400, 50))], [link.clone(), None]);
-    let LoadedDoc::Sml(book) = &viewer.loaded else { panic!("a workbook") };
     let page = viewer.sml_pages.borrow().len() - 1;
-    let room = book.chart_page(page).expect("a page of its own").room;
+    let room = viewer.sml_pages.borrow()[page].on_paper.setup.room;
     let on_page = |x: f64| viewer.link_under(page, None, (room.0 + x, room.1 + 50.0)).map(|link| link.to_string());
     assert_eq!([on_page(50.0), on_page(400.0)], [link, None]);
 }

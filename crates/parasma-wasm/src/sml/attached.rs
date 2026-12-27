@@ -146,8 +146,7 @@ impl SmlRenderer {
         }
         for (own, heads) in heads {
             let prints = &mut self.indexes[own].prints;
-            let Prints { areas, rows, cols, .. } = &**prints;
-            *prints = Rc::new(Prints { areas: areas.clone(), rows: *rows, cols: *cols, heads });
+            *prints = Rc::new(Prints { heads, ..(**prints).clone() });
         }
     }
 }
