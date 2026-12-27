@@ -207,6 +207,7 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
     let mut page = SheetPage {
         sheet_name: index.name.clone(),
         content_w: geom.content_w.max(w.extend_to_x.min(1e15)),
+        texts_end: geom.content_w.max(w.extend_to_x.min(1e15)),
         col_rails: col_x,
         row_rails: Vec::new(),
         cells: Vec::new(),
@@ -242,21 +243,21 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
 // ─── print clip: the value-bearing range ─────────────────────────────────────
 
 /// The PRINT-mode pagination range (the default, with no toggle):
-/// the v1 used range CLIPPED to the value-bearing extent — content cells ∪
+/// the v1 used range CLIPPED to the value-bearing extent — cells that show ∪
 /// custom-height rows ∪ merge regions ∪ sparklines (drawings extend inside `paginate`
 /// itself, exactly as v1). The top-left is where the first of them is, though the pages
 /// begin at A1; only trailing void is clipped. Dimension-distrust: content
 /// beyond the explicit-row range (r-less tails) EXTENDS the range — an
 /// understating stamp never cuts content. A sheet with present-but-valueless
 /// rows clips to a default blank grid; a fully-empty sheet returns `None`
-/// (paginate's empty-sheet synthesis). Declared: a table (§18.5.1.2) does not extend
-/// the range, so on paper its rows after the last one with a value are not there. Nor does
-/// a rule (§18.3.1.10) that empty cells meet.
+/// (paginate's empty-sheet synthesis). Declared: a table (§18.5.1.2) extends the range only
+/// as far as the file has cells, so on paper its rows after them are not there. A rule (§18.3.1.10) that
+/// empty cells meet does not extend it.
 pub(crate) fn print_range(index: &SheetIndex) -> Option<(u32, u32, u32, u32)> {
     // A sheet with a sparkline and no row at all prints that cell.
     let v1 = index.used_range_v1.or_else(|| index.sparks.cells().next().map(|(row, col)| (row, col, row, col)))?;
 
-    // Value-bearing row/col bounds: content cells, @ht rows, merges, sparklines.
+    // Value-bearing row/col bounds: cells that show, @ht rows, merges, sparklines.
     let mut rows_b: Option<(u32, u32)> = None;
     let mut cols_b: Option<(u32, u32)> = None;
     let mut fold_rows = |a: u32, b: u32| {
@@ -271,9 +272,16 @@ pub(crate) fn print_range(index: &SheetIndex) -> Option<(u32, u32, u32, u32)> {
             Some((lo, hi)) => (lo.min(a), hi.max(b)),
         });
     };
-    if let Some((r0, c0, r1, c1)) = index.content_bounds {
-        fold_rows(r0, r1);
-        fold_cols(c0, c1);
+    if let Some((row, col)) = index.last_shown {
+        fold_rows(row, row);
+        fold_cols(col, col);
+    }
+    // The empty cells of a table show its style, as far as the file has any.
+    if let Some((.., last_row, last_col)) = index.content_bounds {
+        for area in index.tables.areas().filter(|area| area.min_row <= last_row && area.min_col <= last_col) {
+            fold_rows(area.min_row, area.max_row.min(last_row));
+            fold_cols(area.min_col, area.max_col.min(last_col));
+        }
     }
     // A custom-height row is the ONE fold whose row number comes straight
     // off the scan rather than out of an already-bounded range, so an
@@ -295,10 +303,11 @@ pub(crate) fn print_range(index: &SheetIndex) -> Option<(u32, u32, u32, u32)> {
         fold_cols(col, col);
     }
 
-    // Nothing value-bearing: a default blank grid anchored at v1's corner.
+    // Nothing value-bearing: a default blank grid anchored at v1's corner, no larger than what
+    // the file has.
     let (vr0, vr1) = rows_b
         .unwrap_or((v1.0, v1.2.min(v1.0 + EMPTY_SHEET_DEFAULT_ROWS - 1)));
-    let (vc0, vc1) = cols_b.unwrap_or((1, EMPTY_SHEET_DEFAULT_COLS));
+    let (vc0, vc1) = cols_b.unwrap_or((1, if v1.3 == 0 { EMPTY_SHEET_DEFAULT_COLS } else { v1.3.min(EMPTY_SHEET_DEFAULT_COLS) }));
 
     let min_row = v1.0.min(vr0);
     let max_row = vr1.max(min_row);

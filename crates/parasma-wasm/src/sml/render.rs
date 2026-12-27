@@ -251,6 +251,8 @@ fn paint_part(
     // x-extent is left intact within a kept row — matching `paint_grid_viewport`.
     let whole = Rect { x0: 0.0, y0: 0.0, x1: page.content_w, y1: page.content_h };
     let view = clip.map_or(whole, |win| Rect { y0: win.y0 - origin_y, y1: win.y1 - origin_y, ..whole });
+    // A text can go on beside the last column.
+    let beside = Rect { x1: far.max(page.texts_end), ..view };
     let cells = visible_cells(page, view.y0, view.y1);
 
     // ── Gridlines (§18.3.1.87) ───────────────────────────────────────────────
@@ -267,7 +269,7 @@ fn paint_part(
     // Fills (§18.8.20) over gridlines, borders (§18.8.4) over fills, then cell
     // text with §18 overflow semantics — shared with the grid-viewport path.
     // Search highlights are painted inside paint_cells (shared print + grid).
-    paint_cells(p, page, origin_x, origin_y, &cells, view, far, font_cache, search)?;
+    paint_cells(p, page, origin_x, origin_y, &cells, beside, far, font_cache, search)?;
 
     // ── What is drawn on the sheet — Excel's drawing layer floats ABOVE the grid ─
     // Clipped to the page content rect: an object spanning a page break keeps
@@ -722,7 +724,7 @@ fn place_texts<'a>(
             let after = starts.partition_point(|&start| start < end - 0.01);
             (
                 ends[..before].last().map_or(0.0, |end| end.max(0.0)),
-                starts.get(after).map_or(page.content_w, |start| start.min(page.content_w)),
+                starts.get(after).map_or(page.texts_end, |start| start.min(page.texts_end)),
             )
         };
         if clip_x1 <= view.x0 || clip_x0 >= view.x1 {
@@ -878,7 +880,7 @@ fn place_texts<'a>(
             if x > origin_x + view.x1 || x + w < origin_x + view.x0 {
                 continue;
             }
-            let (cell_x, end) = (origin_x + cell.x, origin_x + if leans { far } else { page.content_w });
+            let (cell_x, end) = (origin_x + cell.x, origin_x + if leans { far } else { page.texts_end });
             let within = |from: f64, to: f64, first: f64, last: f64| from > first - 0.01 && to < last + 0.01;
             let low = !within(y, y + h, on_page.1, on_page.1 + cell.h);
             if low || !within(x, x + w, cell_x, cell_x + cell.text_w) {

@@ -291,6 +291,11 @@ impl Tables {
         over.map(move |(number, area)| (number, (area.cells.min_col.max(cols.0), area.cells.max_col.min(cols.1))))
     }
 
+    /// The cells of each.
+    pub(super) fn areas(&self) -> impl Iterator<Item = MergeRegion> + '_ {
+        self.list.iter().map(|area| area.cells)
+    }
+
     /// The one that has a cell.
     pub(super) fn at(&self, row: u32, col: u32) -> Option<u16> {
         self.over_row(row, (col, col)).next().map(|(number, _)| number)

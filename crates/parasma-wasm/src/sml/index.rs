@@ -160,6 +160,9 @@ pub(crate) struct SheetIndex {
     /// `None` when no cells exist.
     /// The effective v2 extent is `max(stamped, content, kill-the-void)`.
     pub(crate) content_bounds: Option<(u32, u32, u32, u32)>,
+    /// The last row and the last column with a cell that shows on paper: one that holds
+    /// something, or whose format shows without that ([`Shown`]).
+    pub(crate) last_shown: Option<(u32, u32)>,
 }
 
 impl SheetIndex {
@@ -207,7 +210,9 @@ impl SheetIndex {
 
         let mut raisers = rows_fit(&rs).then(|| Raisers::new(formats, strings, &col_runs, merges.iter().copied().collect()));
         let mut families = RunFamilies::new(&formats.run_fonts);
-        let rows = scan_rows(&mut xml, content.clone(), &mut raisers, &mut families);
+        let mut shown = Shown::new(formats);
+        let rows = scan_rows(&mut xml, content.clone(), &mut raisers, &mut families, &mut shown);
+        let last_shown = shown.last;
         let raisers = raisers.map_or(Box::default(), |raisers| raisers.found.into());
 
         // ── used_range_v1: the fork's dimensions(), of all rows ─────────────
@@ -281,6 +286,7 @@ impl SheetIndex {
             pane,
             used_range_v1,
             content_bounds: cb,
+            last_shown,
         })
     }
 
@@ -654,13 +660,52 @@ fn find_sheet_data(b: &[u8]) -> Option<SheetDataSpan> {
     inside.map(|start| SheetDataSpan { content: start..b.len(), self_closing: false })
 }
 
+/// Finds the last row and the last column that have something to show on paper. A cell that the
+/// file writes for its font or its number format alone shows nothing while it is empty.
+/// Declared: that Excel leaves those out is not measured, but the scales that it saved in the
+/// files of sheets that are made to fit say so.
+struct Shown<'a> {
+    formats: &'a CellFormats,
+    last: Option<(u32, u32)>,
+    /// The cell that is empty as far as it is read.
+    empty: Option<(u32, u32)>,
+}
+
+impl<'a> Shown<'a> {
+    fn new(formats: &'a CellFormats) -> Self {
+        Shown { formats, last: None, empty: None }
+    }
+
+    /// A cell begins, with this start tag.
+    fn cell(&mut self, (row, col): (u32, u32), tag: &str) {
+        self.empty = None;
+        // Most cells lie before one that shows.
+        if row > MAX_ADDRESSABLE_ROW || self.last.is_some_and(|last| row <= last.0 && col <= last.1) {
+            return;
+        }
+        let format = self.formats.place(attr_val(tag, "s").and_then(|s| s.parse().ok()));
+        self.empty = Some((row, col));
+        if self.formats.get(format).prints_empty() {
+            self.holds();
+        }
+    }
+
+    /// What was read last is not empty.
+    fn holds(&mut self) {
+        if let Some((row, col)) = self.empty.take() {
+            let (last_row, last_col) = self.last.unwrap_or_default();
+            self.last = Some((last_row.max(row), last_col.max(col)));
+        }
+    }
+}
+
 /// The pre-scan row pass: walk the sheetData content span and
 /// record one [`RowEntry`] per `<row>` start tag — `@r` or implied numbering,
 /// byte offsets, `@ht`, and the populated-column bounds from its cells. The
 /// cells of rows without a height go to `raisers` too, if there are any to find, and the
-/// tags in inline strings to `families`.
+/// tags in inline strings to `families`. `shown` sees all cells.
 /// White space that is no part of a text goes on the way ([`text::trim`]).
-fn scan_rows(b: &mut [u8], span: Range<usize>, raisers: &mut Option<Raisers>, families: &mut RunFamilies) -> Vec<RowEntry> {
+fn scan_rows(b: &mut [u8], span: Range<usize>, raisers: &mut Option<Raisers>, families: &mut RunFamilies, shown: &mut Shown) -> Vec<RowEntry> {
     let mut out: Vec<RowEntry> = Vec::new();
     let mut next_row: u32 = 1;
     let mut last_col = 0;
@@ -716,12 +761,17 @@ fn scan_rows(b: &mut [u8], span: Range<usize>, raisers: &mut Option<Raisers>, fa
             let Some(col) = cell_column(attr_val(tag, "r"), &mut last_col) else { continue };
             e.min_col = if e.max_col == 0 { col } else { e.min_col.min(col) };
             e.max_col = e.max_col.max(col);
+            shown.cell((e.row, col), tag);
             if let Some(raisers) = raisers {
                 raisers.cell(col, tag, at);
             }
         } else if local == b"t" {
+            shown.holds();
             text::trim(&mut b[..end], at, tag_gt);
         } else {
+            if matches!(local, b"v" | b"f" | b"is") {
+                shown.holds();
+            }
             families.tag(local, &b[at..=tag_gt]);
             if let Some(raisers) = raisers {
                 raisers.inside(local, b, at..tag_gt + 1);
@@ -884,7 +934,7 @@ mod tests {
         );
         let sd = find_sheet_data(xml.as_bytes()).expect("sheetData located");
         assert!(!sd.self_closing);
-        let rows = scan_rows(&mut xml.clone().into_bytes(), sd.content.clone(), &mut None, &mut RunFamilies::new(&CellFormats::default().run_fonts));
+        let rows = scan_rows(&mut xml.clone().into_bytes(), sd.content.clone(), &mut None, &mut RunFamilies::new(&CellFormats::default().run_fonts), &mut Shown::new(&CellFormats::default()));
         assert_eq!(rows.len(), 2);
         assert_eq!((rows[0].row, rows[0].explicit_r, rows[0].max_col), (1, false, 1));
         assert_eq!((rows[1].row, rows[1].ht_pt), (5, Some(24.0)));

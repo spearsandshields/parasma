@@ -234,7 +234,7 @@ fn a_merged_label_has_one_sign() {
     let at = r#"ref="B2:E6" firstHeaderRow="1" firstDataRow="1" firstDataCol="3""#;
     let part = merged(&printed(&pivot(at, COMPACT, (&[0, 1, 2], "i03 i21 i21 g"), (&[], "i00"), "")));
     let rows: String = (3..).zip(cells).map(|(n, cell)| format!(r#"<row r="{n}"><c r="B{n}" {cell}</c></row>"#)).collect();
-    let sheet = format!(r#"<sheetData><row r="1"><c r="A1"/></row>{rows}<row r="14"><c r="I14"/></row></sheetData><mergeCells><mergeCell ref="B3:B5"/></mergeCells>"#);
+    let sheet = format!(r#"<sheetData><row r="1"><c r="A1"/></row>{rows}<row r="14"><c r="I14"><f>1</f></c></row></sheetData><mergeCells><mergeCell ref="B3:B5"/></mergeCells>"#);
     for (view, boxes) in views(&open_related("</dxfs>", &sheet, &[("pivotTable", &part)])) {
         let label = text(&view, "year");
         assert_eq!((view.texts.len(), label.x, boxes.len()), (1, LEFT + 19.0, 1));

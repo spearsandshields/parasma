@@ -117,7 +117,7 @@ fn sheet(borders: &[String], formats: &[(&str, usize, usize)], rows: &str, rest:
 
 /// The second row, and a first one with A1 and H1, so that a page begins and ends as the grid does.
 fn high(cells: &str) -> String {
-    format!(r#"<row r="1">{}</row><row r="2" ht="67.5" customHeight="1">{cells}</row>"#, empty("A1", 0) + &empty("H1", 0))
+    format!(r#"<row r="1">{}</row><row r="2" ht="67.5" customHeight="1">{cells}</row>"#, empty("A1", 0) + r#"<c r="H1"><f>1</f></c>"#)
 }
 
 fn empty(at: &str, format: usize) -> String {
@@ -330,7 +330,7 @@ fn a_slanted_cell_leaves_the_last_column_and_not_the_first() {
         let [_, on_paper] = seen(&r).map(|lines| lines[0].cut);
         on_paper.0 + on_paper.2
     };
-    assert!(last(1) > COLUMN + HIGH && last(0) == COLUMN, "{} {}", last(1), last(0));
+    assert!(last(1) > COLUMN + HIGH && last(0) > COLUMN + HIGH, "{} {}", last(1), last(0));
     let [_, left] = views(&sheet(&blue, &[("135", 1, 1)], &high(&empty("A2", 1)), ""));
     assert_eq!(left.at(3.0, 45.5), YELLOW);
     let heading = left.at(-5.0, 85.5);

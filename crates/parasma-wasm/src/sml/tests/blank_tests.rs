@@ -50,7 +50,7 @@ fn a_cell_that_is_not_written_looks_as_its_row_or_else_its_column() {
 <row r="5" s="2" customFormat="1"><c r="B5"/><c r="D5" s="1"/><c r="F5" t="s"><v>1</v></c></row>
 <row r="6" s="2"/>
 <row r="7" customFormat="1"/>
-<row r="9"><c r="A9"/></row></sheetData>"#,
+<row r="9"><c r="A9"><f>1</f></c></row></sheetData>"#,
     );
     let [on_grid, on_paper] = views(&r, &calibri_font_cache());
     for view in [&on_grid, &on_paper] {
@@ -70,7 +70,7 @@ fn a_cell_that_is_not_written_looks_as_its_row_or_else_its_column() {
 #[test]
 fn borders_go_around_each_cell_that_is_not_written() {
     let r = sheet(
-        r#"<cols><col min="2" max="3" style="3"/></cols><sheetData><row r="1"><c r="A1"/><c r="F1"><v>1</v></c></row><row r="4" s="3" customFormat="1"/><row r="6"><c r="A6"/></row></sheetData>"#,
+        r#"<cols><col min="2" max="3" style="3"/></cols><sheetData><row r="1"><c r="A1"/><c r="F1"><v>1</v></c></row><row r="4" s="3" customFormat="1"/><row r="6"><c r="A6"><f>1</f></c></row></sheetData>"#,
     );
     for view in views(&r, &calibri_font_cache()) {
         for (what, column, row) in [("columns", 2, 2), ("columns", 3, 6), ("a row", 2, 4), ("a row", 6, 4)] {
@@ -87,7 +87,7 @@ fn borders_go_around_each_cell_that_is_not_written() {
 #[test]
 fn what_is_hidden_shows_no_format() {
     let r = sheet(
-        r#"<cols><col min="2" max="2" hidden="1" style="3"/><col min="4" max="4" style="1"/></cols><sheetData><row r="1"><c r="A1"/><c r="F1"><v>1</v></c></row><row r="3" hidden="1" s="2" customFormat="1"/><row r="5" s="2" customFormat="1"/><row r="6"><c r="A6"/></row></sheetData>"#,
+        r#"<cols><col min="2" max="2" hidden="1" style="3"/><col min="4" max="4" style="1"/></cols><sheetData><row r="1"><c r="A1"/><c r="F1"><v>1</v></c></row><row r="3" hidden="1" s="2" customFormat="1"/><row r="5" s="2" customFormat="1"/><row r="6"><c r="A6"><f>1</f></c></row></sheetData>"#,
     );
     for view in views(&r, &calibri_font_cache()) {
         // Column D is the third to be seen, and row 5 the fourth.
@@ -184,10 +184,55 @@ fn a_view_draws_formats_as_large_rectangles() {
 #[test]
 fn of_two_records_over_a_column_one_counts() {
     let r = sheet(
-        r#"<cols><col min="4" max="6" style="2"/><col min="3" max="4" style="1"/><col min="9" max="8" style="1"/><col min="0" max="1" style="1"/></cols><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="I1"><v>1</v></c></row><row r="2"><c r="G2"/></row></sheetData>"#,
+        r#"<cols><col min="4" max="6" style="2"/><col min="3" max="4" style="1"/><col min="9" max="8" style="1"/><col min="0" max="1" style="1"/></cols><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="I1"><v>1</v></c></row><row r="2"><c r="G2"><f>1</f></c></row></sheetData>"#,
     );
     for view in views(&r, &calibri_font_cache()) {
         let row = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(|column| look(&view, column, 2));
         assert_eq!(row, [YELLOW, PAPER, YELLOW, GREEN, GREEN, GREEN, PAPER, PAPER, PAPER]);
     }
+}
+
+/// The last column and the last row on paper.
+fn printed(rows: &str) -> (u32, u32) {
+    let pages = sheet(&format!("<sheetData>{rows}</sheetData>")).paginate_all(&calibri_font_cache());
+    let col = pages.iter().map(|page| page.first_col + page.col_rails.len() as u32 - 2).max();
+    (col.unwrap_or(0), pages.iter().flat_map(|page| &page.row_numbers).copied().max().unwrap_or(0))
+}
+
+#[test]
+fn an_empty_cell_is_on_paper_only_if_it_shows() {
+    let with = |far: &str| printed(&format!(r#"<row r="1"><c r="A1"><v>1</v></c>{far}</row><row r="2"><c r="B2"><v>1</v></c></row>"#));
+    assert_eq!(with(r#"<c r="T1"/>"#), (2, 2));
+    assert_eq!(with(r#"<c r="T1" s="0"></c>"#), (2, 2), "one with an end tag");
+    assert_eq!(with(r#"<c r="T1" s="1"/>"#), (20, 2), "a fill");
+    assert_eq!(with(r#"<c r="T1" s="3"/>"#), (20, 2), "a border");
+    assert_eq!(with(r#"<c r="T1"><v>0</v></c>"#), (20, 2), "a value");
+    assert_eq!(with(r#"<c r="T1"><f>A1</f></c>"#), (20, 2), "a formula without one");
+    assert_eq!(with(r#"<c r="T1" t="inlineStr"><is><t>x</t></is></c>"#), (20, 2), "a text of its own");
+    let below = |cell: &str| printed(&format!(r#"<row r="1"><c r="B1"><v>1</v></c></row><row r="30">{cell}</row>"#));
+    assert_eq!(below(r#"<c r="A30"/>"#), (2, 1));
+    assert_eq!(below(r#"<c r="A30" s="1"/>"#), (2, 30));
+    assert_eq!(printed(r#"<row r="1"><c r="B1"/></row><row r="3"><c r="A3"/></row>"#), (2, 3), "a sheet with nothing to show");
+}
+
+#[test]
+fn a_text_goes_on_beside_the_last_column_up_to_the_margin() {
+    let long = "A title that is much longer than its column";
+    let end = |rest: &str| {
+        let r = sheet(&format!(r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>{long}</t></is></c>{rest}</row></sheetData>"#));
+        let pages = r.paginate_all(&calibri_font_cache());
+        let rec = RecordingPainter::new();
+        render::paint_sheet_page_clipped(&rec, &pages[0], &calibri_font_cache(), &Default::default(), None, None).expect("a page");
+        let drawn = rec.take();
+        assert!(drawn.iter().any(|cmd| format!("{cmd:?}").contains("much longer")), "the text is there");
+        drawn.windows(2).find_map(|cmds| match cmds {
+            [DrawCmd::Rect { x, w, .. }, DrawCmd::Clip] => Some(x + w),
+            _ => None,
+        })
+    };
+    // These pages are Letter without margins.
+    assert_eq!(end(""), Some(816.0));
+    assert_eq!(end(r#"<c r="B1"/>"#), end(""));
+    let first = grid::row_gutter_width_for_max_row(1) + CELL.0;
+    assert_eq!(end(r#"<c r="B1"><v>1</v></c>"#), Some(first), "a cell with a value ends it");
 }

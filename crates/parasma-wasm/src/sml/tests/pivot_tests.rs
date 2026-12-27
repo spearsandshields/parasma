@@ -284,7 +284,7 @@ fn page_fields_stand_above_their_table() {
 
 #[test]
 fn what_a_cell_has_of_its_own_goes_before_its_pivot_table() {
-    let sheet = r#"<sheetData><row r="1"><c r="A1"/></row><row r="4"><c r="B4" s="1"/><c r="C4"/></row><row r="14"><c r="I14"/></row></sheetData>"#;
+    let sheet = r#"<sheetData><row r="1"><c r="A1"/></row><row r="4"><c r="B4" s="1"/><c r="C4"/></row><row r="14"><c r="I14"><f>1</f></c></row></sheetData>"#;
     let r = open(STRONG, sheet, &[("pivotTable", &usual(&style(ALL)))]);
     assert_eq!(seen(&r, 5, 5)[2..], [".HAAL", ".o11L", ".fwwL"][..]);
 }
@@ -382,7 +382,7 @@ fn the_rows_that_do_not_show_do_not_count_in_the_stripes() {
 fn a_pivot_table_has_the_look_of_its_built_in_style() {
     let cell = |name: &str| format!(r#"<c r="{name}" t="str"><v>{name}</v></c>"#);
     let row = |n: u32| format!(r#"<row r="{n}">{}</row>"#, ["B", "C", "E"].map(|col| cell(&format!("{col}{n}"))).concat());
-    let sheet = format!(r#"<sheetData><row r="1"><c r="A1"/></row>{}<row r="14"><c r="I14"/></row></sheetData>"#, (2..=10).map(row).collect::<String>());
+    let sheet = format!(r#"<sheetData><row r="1"><c r="A1"/></row>{}<row r="14"><c r="I14"><f>1</f></c></row></sheetData>"#, (2..=10).map(row).collect::<String>());
     let named = |name: &str| usual(&style(ALL)).replace("Look", name);
     for view in views(&open("", &sheet, &[("pivotTable", &named("PivotStyleLight16"))]), &calibri_font_cache()) {
         let filled = [2, 3, 10];
@@ -433,7 +433,7 @@ fn a_column_subheading_has_its_lines_around_it() {
 fn plain(view: &str, rows: &str, after: &str) -> SmlRenderer {
     let at = r#"ref="C4:F6" firstHeaderRow="1" firstDataRow="1" firstDataCol="1" rowPageCount="1" colPageCount="1""#;
     let part = pivot(at, COMPACT, (&[0], "i01 g"), (&[], "i00"), r#"<pageFields><pageField fld="4" hier="-1"/></pageFields>"#);
-    let sheet = format!(r#"{view}<sheetData><row r="1"><c r="A1"/></row>{rows}<row r="14"><c r="I14"/></row></sheetData>{after}<printOptions gridLines="1"/><pageMargins left="1" right="1" top="1" bottom="1" header="0.3" footer="0.3"/>"#);
+    let sheet = format!(r#"{view}<sheetData><row r="1"><c r="A1"/></row>{rows}<row r="14"><c r="I14"><f>1</f></c></row></sheetData>{after}<printOptions gridLines="1"/><pageMargins left="1" right="1" top="1" bottom="1" header="0.3" footer="0.3"/>"#);
     open("", &sheet, &[("pivotTable", &part)])
 }
 

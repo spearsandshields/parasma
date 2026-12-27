@@ -343,6 +343,9 @@ are held stable regardless.
   by hand, go down first or over first, and can be in the middle of the paper. The cells
   were always in their full size, and a page ended only where it was full. A sheet that is
   made to fit is never larger than that, and its breaks do not count.
+- Spreadsheets: cells that are empty and that only have a font or a number format ask for no
+  pages any more, and do not make the pages smaller of a sheet that is made to fit. A text that
+  is longer than the last column goes on up to the margin. It was cut off at the column.
 - Spreadsheets: pages have gridlines and the headings of rows and columns only where the
   file has them printed, as in Excel. Every page had both. Most files print neither.
 - Spreadsheets: the sheet that shows can be printed, as its Pages view shows it. `print()`

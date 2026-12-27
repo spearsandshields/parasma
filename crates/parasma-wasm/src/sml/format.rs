@@ -199,6 +199,12 @@ impl CellFormat {
         self.fill.is_some() || self.borders.is_some() || self.table_lines.is_some()
     }
 
+    /// Whether an empty cell with this format is a part of what is printed: it shows, or the text
+    /// of a cell before it goes on in it.
+    pub(super) fn prints_empty(&self) -> bool {
+        self.has_ink() || matches!(self.horizontal, HorizontalAlignment::Fill | HorizontalAlignment::CenterContinuous)
+    }
+
     /// Fold every field into the geometry hash `h` via the caller's FNV
     /// closures. The destructuring without `..` makes a new field fail to
     /// compile until it is folded here.

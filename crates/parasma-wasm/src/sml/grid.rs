@@ -144,6 +144,8 @@ pub(crate) struct SheetPage {
     /// Total content width / height used on this page (px).
     pub(crate) content_w: f64,
     pub(crate) content_h: f64,
+    /// Where a text ends at the latest that runs over the empty cells beside it.
+    pub(crate) texts_end: f64,
     /// 1-based column number of the page's FIRST column rail (header gutters).
     /// Under wide-sheet column tiling this is the band's start column. The painter
     /// derives each column-letter label as `col_letters(first_col + k)` for the
@@ -545,6 +547,7 @@ impl SheetPlan {
             view: self.view,
             content_w: band.content_w,
             content_h,
+            texts_end: band.content_w,
             first_col: band.min_col,
             row_numbers: Vec::new(),
             objects: Rc::default(),
@@ -754,6 +757,18 @@ pub(crate) fn fill_plan_page<'a>(
     page.titles.extend(beside.map(|titles| ((0.0, page.own_at.1), part(titles, (pp.r0, pp.r1), pp.y0, pp.content_h))));
     let (gutters, size) = (gutter_dims(&page), page.size());
     page.on_paper = OnPaper::of(&plan.prints.setup, plan.scale, (gutters.0 + size.0, gutters.1 + size.1));
+    // Beside the last columns there is nothing but the margin. Declared: a text that is longer
+    // than that is cut off there, and asks for no further page. Of an area that the workbook
+    // names nothing goes beyond it.
+    if plan.prints.areas.is_empty() && pp.band + 1 == plan.bands.len() {
+        let (left, _, width, _) = plan.prints.setup.room;
+        let margin = page.on_paper.inside((left + width, 0.0)).0 - gutters.0 - page.own_at.0;
+        page.texts_end = page.content_w.max(margin);
+        // The rows above its cells are in the same columns.
+        for (_, above) in page.titles.iter_mut().filter(|(_, titles)| titles.first_col == band.min_col) {
+            above.texts_end = page.texts_end;
+        }
+    }
     page
 }
 
