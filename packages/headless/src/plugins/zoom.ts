@@ -50,9 +50,11 @@ declare module "../bus" {
      * Zoom changed (plugin-zoom). `scale` is 0.25–32.0. `gesturing` is true during
      * an active pinch/drag (Tier A: the consumer applies a cheap CSS transform for
      * 60fps), false at rest (Tier B: re-render canvases crisp at the new scale).
+     * `fitMode` says whether the scale is a fit, which the consumer works out again
+     * when the room or the paper is another one.
      * Sticky ("latest") so a late-attached adapter knows the current zoom.
      */
-    "zoom:changed": { scale: number; gesturing: boolean };
+    "zoom:changed": { scale: number; gesturing: boolean; fitMode: FitMode };
   }
 }
 
@@ -105,11 +107,11 @@ export function zoomPlugin(): Plugin {
   const state = (): ZoomState => store.get();
   let ctxRef: KernelContext | null = null;
 
-  /** Emit zoom:changed if the scale or gesturing flag actually moved. */
+  /** Emit zoom:changed if the scale, the fit or the gesturing flag actually moved. */
   function emit(prev: ZoomState): void {
-    const s = state();
-    if (s.scale !== prev.scale || s.gesturing !== prev.gesturing) {
-      ctxRef?.bus.emit("zoom:changed", { scale: s.scale, gesturing: s.gesturing });
+    const { scale, gesturing, fitMode } = state();
+    if (scale !== prev.scale || gesturing !== prev.gesturing || fitMode !== prev.fitMode) {
+      ctxRef?.bus.emit("zoom:changed", { scale, gesturing, fitMode });
     }
   }
 
@@ -157,7 +159,8 @@ export function zoomPlugin(): Plugin {
         // (Tier B) re-render even if the scale was already at its final value.
         ctx.commands.register("zoom.setGesturing", (g: boolean) => {
           store.dispatch("setGesturing", g);
-          ctx.bus.emit("zoom:changed", { scale: state().scale, gesturing: g });
+          const { scale, fitMode } = state();
+          ctx.bus.emit("zoom:changed", { scale, gesturing: g, fitMode });
         }),
         // Queries.
         ctx.commands.register("zoom.scale", () => state().scale),

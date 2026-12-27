@@ -17,7 +17,7 @@
  * SIDE-EFFECT-FREE / BARREL-FREE: imports no chrome, no snippet barrel, no
  * @fontsource, and registers no custom element.
  */
-import { ZOOM_MIN, ZOOM_MAX, type Kernel, type LinkDecision } from "@parasma/headless";
+import { ZOOM_MIN, ZOOM_MAX, type FitMode, type Kernel, type LinkDecision } from "@parasma/headless";
 import type { BookmarkPosition, Viewer, DocumentKind, DocumentInfo } from "@parasma/core";
 
 import { DomViewportAdapter } from "./adapters/dom-viewport-adapter";
@@ -119,6 +119,7 @@ export function attachDom(
 
   // ── Core cache ──────────────────────────────────────────────────────────────
   let currentScale = 1;
+  let fitMode: FitMode = "none";
   let currentKind: DocumentKind | null = null;
   let currentName: string | null = null;
   let lastPageSize: { widthPx: number; heightPx: number } | null = null;
@@ -261,9 +262,10 @@ export function attachDom(
 
   // ── Zoom ────────────────────────────────────────────────────────────────────
   busUnsubs.push(
-    kernel.bus.subscribe("zoom:changed", ({ scale, gesturing }) => {
-      currentScale = scale;
-      viewportAdapter.setScale(scale, gesturing);
+    kernel.bus.subscribe("zoom:changed", (zoom) => {
+      currentScale = zoom.scale;
+      fitMode = zoom.fitMode;
+      viewportAdapter.setScale(zoom.scale, zoom.gesturing);
       // Zoom belt: a zoom-about-anchor at scrollTop=0 can change the topmost
       // page with NO scroll event — re-sense.
       sensor.schedule();
@@ -323,7 +325,7 @@ export function attachDom(
   viewerEl.addEventListener("wheel", onViewerWheel, { passive: false });
   gridviewEl.addEventListener("wheel", onGridWheel, { passive: false });
 
-  // ── Refit on resize ─────────────────────────────────────────────────────────
+  // ── Refit on resize, and for a sheet on other paper ─────────────────────────
   let refitRaf = 0;
   const refitObserver = new ResizeObserver(() => {
     // A container resize can change which page is topmost without any scroll or
@@ -333,15 +335,18 @@ export function attachDom(
     if (refitRaf) return;
     refitRaf = requestAnimationFrame(() => {
       refitRaf = 0;
-      void kernel.exec("zoom.fitMode").then((mode) => {
-        if (mode !== "width" && mode !== "page") return;
-        const scale = computeFit(mode);
-        const putBack = holdPage();
-        void kernel.exec("zoom.fit", { scale, mode }).then(putBack);
-      });
+      refit();
     });
   });
   refitObserver.observe(viewerEl);
+  /** Works out a chosen fit again. A zoom that the reader set by hand stays. The grid has no
+   *  paper to fit to, and the pages behind it have no room. */
+  function refit(): void {
+    if (fitMode === "none" || gridMode === "grid") return;
+    const putBack = holdPage();
+    void kernel.exec("zoom.fit", { scale: computeFit(fitMode), mode: fitMode });
+    putBack();
+  }
   /** Gives what brings the page in view back to its place in the window, once that and the
    *  pages above it have another size. */
   function holdPage(): () => void {
@@ -439,6 +444,12 @@ export function attachDom(
       pageEl.style.display = "";
     }
   }
+  /** Its pages alone, at a chosen fit to their own paper, from the first one on. */
+  function showSheetPages(): void {
+    applySheetPageFilter();
+    refit();
+    scrollToSheetStart();
+  }
   function scrollToSheetStart(): void {
     const tab = currentSheets[activeSheet];
     if (!tab) return;
@@ -456,10 +467,7 @@ export function attachDom(
         sensor.schedule();
         return;
       }
-      if (gridMode === "pages") {
-        applySheetPageFilter();
-        scrollToSheetStart();
-      }
+      if (gridMode === "pages") showSheetPages();
       // Re-sense after the filter applied (hidden pages changed the bands).
       sensor.schedule();
     }),
@@ -467,10 +475,7 @@ export function attachDom(
   busUnsubs.push(
     kernel.bus.subscribe("grid:mode-changed", ({ mode }) => {
       gridMode = mode;
-      if (mode === "pages" && currentSheets.length > 0) {
-        applySheetPageFilter();
-        scrollToSheetStart();
-      }
+      if (mode === "pages" && currentSheets.length > 0) showSheetPages();
       // Enter-grid is a no-op via the suspended guard (no phantom pageChange);
       // return-to-pages re-senses the restored surface.
       sensor.schedule();

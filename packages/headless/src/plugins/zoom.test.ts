@@ -76,6 +76,16 @@ describe("plugin-zoom", () => {
     expect(gestures.at(-1)).toBe(false);
   });
 
+  it("says whether the scale is a fit, also when it is the scale that was there", async () => {
+    const kernel = await boot();
+    const seen: string[] = [];
+    kernel.bus.subscribe("zoom:changed", ({ scale, fitMode }) => seen.push(`${scale} ${fitMode}`));
+    await kernel.exec("zoom.fit", { scale: 1, mode: "width" });
+    await kernel.exec("zoom.fit", { scale: 1, mode: "width" });
+    await kernel.exec("zoom.set", 1);
+    expect(seen).toEqual(["1 width", "1 none"]);
+  });
+
   it("zoom.reset returns to 100%", async () => {
     const kernel = await boot();
     await kernel.exec("zoom.set", 3);

@@ -151,6 +151,7 @@ are held stable regardless.
 - Pages keep to the zoom that the toolbar shows. After a file that was zoomed, the pages
   of the next one could have the old zoom while the toolbar said 100 %, and choosing
   100 % did nothing. The pages of a spreadsheet that was zoomed as a grid were not zoomed.
+  And a fit that was chosen for the pages made the grid tiny when the view changed to it.
 - Spreadsheets: a search of the whole workbook gave each match several times,
   once for each sheet and each part of a large sheet. It gives each once.
 - Search: the first Enter, or the first click on "next", goes to the first match. It went
@@ -344,7 +345,8 @@ are held stable regardless.
 - Spreadsheets: the pages of a sheet have the paper that its file asks for: its size,
   upright or on its side, and its margins. Every page was Letter, upright, with margins of
   an inch. Each sheet of a workbook has its own, and "fit width" and "fit page" go by that of
-  the sheet that shows. Paper with a number that the standard gives no size for is Letter.
+  the sheet that shows: a fit is worked out again for the next sheet, and a zoom that was set
+  by hand stays. Paper with a number that the standard gives no size for is Letter.
 - Spreadsheets: the pages of a sheet have the scale that its file asks for, or the one at
   which it goes on so many pages, as with "Fit to" in Excel. They end where a break was put
   by hand, go down first or over first, and can be in the middle of the paper. The cells
