@@ -794,7 +794,12 @@ impl ParagraphCache {
         if self.footnote_ids.is_empty() {
             return Vec::new();
         }
-        let loose = self.footnote_ids.iter().filter(|id| first && !self.logical().any(|item| item.footnote_id == Some(**id)));
-        loose.copied().chain(refs_in(items)).collect()
+        let mut refs = Vec::new();
+        if first {
+            let marked: HashSet<i64> = self.logical().filter_map(|item| item.footnote_id).collect();
+            refs.extend(self.footnote_ids.iter().filter(|id| !marked.contains(id)));
+        }
+        refs.extend(refs_in(items));
+        refs
     }
 }
