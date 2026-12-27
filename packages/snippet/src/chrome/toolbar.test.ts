@@ -103,7 +103,8 @@ function find(root: FakeEl, pred: (n: FakeEl) => boolean): FakeEl | null {
 
 // ── harness ───────────────────────────────────────────────────────────────────
 
-function makeHarness(pageNav?: boolean) {
+/** `sent` are the last events before the toolbar is there, which the bus gives to one that comes late. */
+function makeHarness(pageNav?: boolean, sent: Record<string, unknown> = {}) {
   const busHandlers = new Map<string, Set<(p: unknown) => void>>();
   const exec = vi.fn(async () => undefined);
   const kernel = {
@@ -116,6 +117,7 @@ function makeHarness(pageNav?: boolean) {
           busHandlers.set(event, s);
         }
         s.add(cb);
+        if (event in sent) cb(sent[event]);
         return () => s!.delete(cb);
       },
       clearReplay: () => {},
@@ -193,6 +195,11 @@ describe("toolbar — pure current-page consumer", () => {
     showSheet(3);
     toolbar.setPrintProgress({ done: 1, total: 3 });
     expect([printBtn.disabled, printBtn.title]).toEqual([true, "Printing… 1/3"]);
+  });
+
+  it("knows the sheet that shows, also when it comes after it", () => {
+    const { printBtn } = makeHarness(undefined, { "sheets:changed": { active: 0, sheets: [{ pageCount: 22_311 }] } });
+    expect([printBtn.disabled, printBtn.title]).toEqual([true, "Too many pages to print (22311)"]);
   });
 
   it("typed-N jump: clamps and dispatches; NaN entry restores the input", () => {

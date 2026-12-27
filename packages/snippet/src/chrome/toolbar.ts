@@ -224,11 +224,6 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
     flash(nInput);
   });
 
-  const unsubSheets = kernel.bus.subscribe("sheets:changed", ({ active, sheets }) => {
-    sheetPages = sheets[active]?.pageCount ?? 0;
-    showPrint();
-  });
-
   function goTo(page1: number): void {
     // Non-numeric entry ("abc") restores the current page instead of coercing
     // to NaN|0 === 0 and jumping to page 1.
@@ -308,6 +303,11 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
     printBtn.disabled = printProgress !== null || tooMany;
     printBtn.title = printProgress ? `Printing… ${printProgress.done}/${printProgress.total}` : tooMany ? `Too many pages to print (${sheetPages})` : "Print";
   };
+  // Calls back at once if there is a workbook already.
+  const unsubSheets = kernel.bus.subscribe("sheets:changed", ({ active, sheets }) => {
+    sheetPages = sheets[active]?.pageCount ?? 0;
+    showPrint();
+  });
   themeBtn.addEventListener("click", () => deps.onToggleTheme());
   // aria-pressed is NOT toggled here: the comments panel owns its open state
   // (the × button / doc-switch close used to desync the button); the panel's
