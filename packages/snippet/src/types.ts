@@ -585,9 +585,9 @@ export interface HeadlessViewerHandle {
   /**
    * @advanced Composition fan-in — emit a snippet event into the same listener
    * registry `on(...)` reads. Used by a chrome layer built on this handle (e.g.
-   * mountViewer's default chrome) to surface its themeChange/pageChange/
-   * sheetChange through the single subscription point. A plain headless consumer
-   * rarely needs it; the core lifecycle events (load/unload/error/zoomChange) are
+   * mountViewer's default chrome) to surface its themeChange through
+   * the single subscription point. A plain headless consumer
+   * rarely needs it; the core lifecycle events (load/unload/error/pageChange/sheetChange/zoomChange) are
    * emitted for you.
    */
   emit<E extends SnippetEvent>(event: E, ...args: SnippetEventMap[E]): void;

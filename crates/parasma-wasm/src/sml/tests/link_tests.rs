@@ -386,15 +386,18 @@ fn a_place_is_found_on_its_page_and_in_its_grid() {
     let cell = located("'My Sheet'!H30");
     assert_eq!(cell.on_page, on_page(7, 29));
     assert_eq!((cell.in_grid, cell.cell), (((7 * COL) as f64, (29 * ROW) as f64), Some(("H30".into(), "1".into(), "1".into()))));
+    assert!(!cell.off_pages);
     let empty = located("'My Sheet'!C5:D9");
     assert_eq!(empty.on_page, on_page(2, 4), "nothing is written in it");
     assert_eq!(empty.cell, Some(("C5".into(), String::new(), String::new())));
     let far = located("'My Sheet'!A900000");
     assert_eq!((far.on_page, far.in_grid.1), (at_corner("My Sheet"), (899_999 * ROW) as f64), "no page has it");
+    assert!(far.off_pages);
     let columns = located("'My Sheet'!B1:C1048576").goal.cells.expect("cells");
     assert_eq!((columns.min_row, columns.max_row, columns.max_col), (1, 30, 3), "as far as the sheet is written");
     let chart = located("'Chart'!");
     assert_eq!((chart.on_page, chart.goal.cells), (at_corner("Chart"), None));
+    assert!(!chart.off_pages, "a chart sheet is on its page");
 }
 
 // ─── Shapes and pictures ─────────────────────────────────────────────────────

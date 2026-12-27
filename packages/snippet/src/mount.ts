@@ -146,10 +146,7 @@ export async function mountViewer(
 
   // ── Toolbar ─────────────────────────────────────────────────────────────────
   const formulaBar = createFormulaBar();
-  const sheetTabs = createSheetTabs({
-    kernel,
-    onSheetChange: (i) => core.emit("sheetChange", i),
-  });
+  const sheetTabs = createSheetTabs({ kernel });
 
   // The toolbar is a PURE current-page consumer: it subscribes the
   // kernel bus for display and execs viewport.goToPage for nav. pageChange is

@@ -7606,6 +7606,9 @@ impl Viewer {
         if let Some(cell) = &place.cell {
             js_set(&sheet, "cell", &readout_js(cell.clone()));
         }
+        if place.off_pages {
+            js_set(&sheet, "offPages", &true.into());
+        }
         let o = js_sys::Object::new();
         js_set(&o, "page", &(page as f64).into());
         js_set(&o, "x", &x.into());
@@ -7619,8 +7622,8 @@ impl Viewer {
     /// there is no such place. `name` is a bookmark of a text, the `slide:N` of a slide
     /// (from 1), or in a workbook what a link can name: `'My Sheet'!A1:B2`, or a defined
     /// name. That of a workbook has more: `x`, and `sheet: { index, range?, gridX, gridY,
-    /// cell? }` with the cells, their corner in the grid (content-space, pre-zoom), and what
-    /// the formula bar says of the first one.
+    /// cell?, offPages? }` with the cells, their corner in the grid (content-space, pre-zoom),
+    /// what the formula bar says of the first one, and whether no page has that one.
     #[wasm_bindgen(js_name = bookmarkPosition)]
     pub fn bookmark_position(&self, name: &str) -> JsValue {
         match &self.loaded {

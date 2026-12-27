@@ -290,8 +290,11 @@ export class DomGridAdapter {
 
     this.unsubs.push(
       this.kernel.bus.subscribe("grid:mode-changed", ({ mode }) => {
-        this.mode = mode;
         const showGrid = mode === "grid";
+        // What was selected in one view has no mark in the other. Turning to the grid that is
+        // dropped first, for it paints the grid, which has yet to be set up.
+        if (showGrid && this.mode !== mode) this.clearSelection();
+        this.mode = mode;
         // Zero the DOM scroll BEFORE hiding: browsers remember a hidden
         // element's scroll offsets and RESTORE them on re-show in a task that
         // can land AFTER setup()'s own restore and override it (observed live

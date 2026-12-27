@@ -604,6 +604,8 @@ export function attachDom(
 
   /** Bring a place of the document into view. */
   function goTo({ page, x, y, sheet }: BookmarkPosition): void {
+    // Cells that are on no page: the reader is to see them, as with a match of a search.
+    if (sheet?.offPages && gridMode === "pages") void kernel.exec("grid.setMode", true);
     if (sheet && gridMode === "grid") return gridAdapter.goToPlace(sheet);
     // The pages of another sheet are hidden until it is the active one.
     if (sheet && sheet.index !== activeSheet) void kernel.exec("sheets.select", sheet.index);

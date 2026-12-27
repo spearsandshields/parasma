@@ -83,3 +83,16 @@ it("a match that is on no page is shown in the grid", () => {
   say("search:navigate-resolved", { target });
   expect(turns()).toHaveLength(1);
 });
+
+it("so is a cell that a link leads to and no page has", () => {
+  const { dom, say, asked } = bootStage();
+  say("grid:mode-changed", { mode: "pages" });
+  say("sheets:changed", { active: 0, sheets: [{ name: "A", firstPage: 0, pageCount: 1 }] });
+  const sheet = { index: 0, range: { r0: 99, c0: 1, r1: 99, c1: 1 }, gridX: 0, gridY: 1960 };
+  const turns = () => asked.filter(([id]) => id === "grid.setMode");
+  const link = { kind: "anchor", name: "'A'!A99", page: 0, x: 0, y: 0 } as const;
+  dom.follow({ ...link, sheet });
+  expect(turns()).toEqual([]);
+  dom.follow({ ...link, sheet: { ...sheet, offPages: true } });
+  expect(turns()).toEqual([["grid.setMode", true]]);
+});

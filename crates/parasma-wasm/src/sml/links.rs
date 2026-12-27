@@ -181,6 +181,7 @@ pub(crate) struct Located {
     /// The page and the point on its paper, those of the first page of the sheet for a cell
     /// that no page has.
     pub(crate) on_page: (usize, f64, f64),
+    pub(crate) off_pages: bool,
     /// The point of the content of the grid. A column past its last one is that one.
     pub(crate) in_grid: (f64, f64),
     /// What the formula bar says of the first of its cells ([`SmlRenderer::readout`]).
@@ -247,7 +248,7 @@ impl SmlRenderer {
     pub(crate) fn locate(&self, goal: Goal, fonts: &FontCache) -> Option<Located> {
         let Goal { sheet, cells } = goal;
         let first_page = self.first_corner(sheet);
-        let Some(cells) = cells else { return Some(Located { goal, on_page: first_page, in_grid: (0.0, 0.0), cell: None }) };
+        let Some(cells) = cells else { return Some(Located { goal, on_page: first_page, off_pages: false, in_grid: (0.0, 0.0), cell: None }) };
         let (_, _, last_row, last_col) = self.content_bounds(sheet)?;
         let cells = cells.to_the_end(last_row, last_col);
         let goal = Goal { sheet, cells: Some(cells) };
@@ -256,7 +257,7 @@ impl SmlRenderer {
         let gs = self.ensure_geom(sheet, fonts)?;
         let col_in_grid = col.clamp(gs.geom.min_col, gs.geom.max_col.max(gs.geom.min_col));
         let in_grid = (gs.geom.col_left(col_in_grid), gs.geom.row_top(row.max(gs.geom.min_row)));
-        Some(Located { goal, on_page: on_page.unwrap_or(first_page), in_grid, cell: self.readout(sheet, (row, col)) })
+        Some(Located { goal, on_page: on_page.unwrap_or(first_page), off_pages: on_page.is_none(), in_grid, cell: self.readout(sheet, (row, col)) })
     }
 
     /// The same as `text` has it, on a hidden sheet too.

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { Viewer, type DocumentInfo, type ObjectRef } from "@parasma/core";
+import { Viewer, type DocumentInfo, type ObjectRef, type SheetInfo } from "@parasma/core";
 import { mountViewer } from "../../snippet/src/mount";
 import { ParasmaViewerElement } from "../../snippet/src/element";
 import type { MountOptions, ViewerHandle } from "../../snippet/src/types";
@@ -128,5 +128,31 @@ it("prints the page without the marks, and what is selected stays so", async () 
   await expect(handle.print()).rejects.toThrow("drawn");
   expect(drawn).toEqual([{ marks: false }]);
   expect((await handle.kernel.exec("selection.get")).kind).toBe("object");
+  await handle.destroy();
+});
+
+it("sheetChange tells each change of the sheet once, whatever changed it", async () => {
+  let sheets: SheetInfo[] = [];
+  vi.mocked(Viewer.create).mockResolvedValue(standIn({ ...engine, sheetInfo: async () => sheets }));
+  const sheet = (name: string) => ({ name, kind: "cells", firstPage: 0, pageCount: 1, maxRow: 1, state: "visible", tabColor: null }) as SheetInfo;
+  const handle = await mountViewer(document.body, {});
+  const told: number[] = [];
+  handle.on("sheetChange", (i) => told.push(i));
+  const open = async (names: string[]) => {
+    handle.kernel.bus.emit("loader:status-changed", "loading");
+    sheets = names.map(sheet);
+    handle.kernel.bus.emit("loadComplete", 1);
+    await settle();
+  };
+  await open(["A", "B", "C"]);
+  expect(told).toEqual([]);
+  handle.dom.stage.querySelectorAll<HTMLElement>(".ps-tab")[1]!.click();
+  expect(told).toEqual([1]);
+  // As a link or a search does it.
+  await handle.kernel.exec("sheets.select", 2);
+  await handle.kernel.exec("sheets.select", 2);
+  expect(told).toEqual([1, 2]);
+  await open(["D", "E"]);
+  expect(told).toEqual([1, 2]);
   await handle.destroy();
 });

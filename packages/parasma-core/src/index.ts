@@ -206,6 +206,9 @@ export interface SheetPlace {
   gridY: number;
   /** What the formula bar says of the first one. */
   cell?: { ref: string; raw: string; display: string };
+  /** No page has the first one, as outside the print area: only the grid shows it. The
+   *  `page`, `x` and `y` that come with it are the top of the sheet's first page. */
+  offPages?: true;
 }
 
 /**

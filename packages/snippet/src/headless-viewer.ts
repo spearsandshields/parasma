@@ -257,7 +257,16 @@ export async function createHeadlessViewer(
   coreUnsubs.push(dom.onCommentHover((at) => emit("commentHover", at)));
   /** The sheet that shows, if there is a workbook. */
   let sheet: { firstPage: number; pageCount: number } | undefined;
-  coreUnsubs.push(kernel.bus.subscribe("sheets:changed", ({ active, sheets }) => (sheet = sheets[active])));
+  let sheetIndex: number | undefined;
+  coreUnsubs.push(
+    kernel.bus.subscribe("sheets:changed", ({ active, sheets }) => {
+      const before = sheetIndex;
+      sheet = sheets[active];
+      sheetIndex = sheet && active;
+      // The sheet that a workbook opens on is told by `load`.
+      if (before !== undefined && sheetIndex !== undefined && before !== sheetIndex) emit("sheetChange", sheetIndex);
+    }),
+  );
   // Print pipeline (print.ts owns the memory model; this wires the ports).
   const printer = createPrintPipeline({
     ...domPrintPorts(scope.win, scope.doc),
@@ -479,10 +488,10 @@ export async function createHeadlessViewer(
       return () => listeners[event].delete(fn);
     },
     // @advanced composition fan-in: a chrome layer built on this handle emits its
-    // own snippet events (themeChange/sheetChange) into the same listener
+    // own snippet events (themeChange) into the same listener
     // registry so `handle.on(...)` stays the single subscription point.
-    // pageChange is CORE-emitted from kernel truth (wirePageChangeFanout above);
-    // chrome layers no longer fan it in.
+    // pageChange and sheetChange are CORE-emitted from kernel truth; chrome
+    // layers do not fan them in.
     emit,
     kernel,
     viewer,

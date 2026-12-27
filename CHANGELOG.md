@@ -280,13 +280,18 @@ reader notices first:
   and the `sheets` of the Vue and React adapters say so as well. What a load
   gives has the sheet that the workbook opens on (`activeSheet`). An app that
   draws its own tabs takes those of `sheetTabs()` from `@parasma/headless`:
-  the visible sheets, and the active one even if it is hidden.
+  the visible sheets, and the active one even if it is hidden. `sheetChange`
+  comes for each change of the sheet, also by a link, a search or
+  `selectSheet()`. It came for a click on a tab alone. `createSheetTabs()` has
+  no `onSheetChange` any more: the viewer tells the event itself.
 - **For apps, links**: `linkActivate` comes for a click on a link in
   spreadsheets and presentations too. An `anchor` that leads to cells says
   which ones and where they are (`sheet`), and one that leads to a slide is
   called `slide:2`. In `@parasma/core`, `linkAt()` has the link at a point of
   any document, where `linkRects()` lists those of a Word page, and
-  `bookmarkPosition()` finds such places as well. `selection.selectCells`
+  `bookmarkPosition()` finds such places as well. Cells that are on no page,
+  as outside the print area, have `offPages`, and a link or a comment that
+  leads to them shows them in the grid. `selection.selectCells`
   selects cells by their numbers.
 - **For apps, comments**: the new event `commentHover` tells which notes and
   comments the cell under the pointer, or under a tap, has and where that cell

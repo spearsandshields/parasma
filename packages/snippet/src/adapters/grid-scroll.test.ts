@@ -127,6 +127,17 @@ it("selects them on another sheet once that shows, after the old selection is go
   expect(at()).toEqual([30, 40]);
 });
 
+it("drops the cell that was selected in the other view, and keeps it while the view stays", async () => {
+  const { kernel, seen } = await opened();
+  seen.length = 0;
+  kernel.emitBus("grid:mode-changed", { mode: "grid" });
+  expect(seen).toEqual([]);
+  kernel.emitBus("grid:mode-changed", { mode: "pages" });
+  expect(seen).toEqual([null]);
+  kernel.emitBus("grid:mode-changed", { mode: "grid" });
+  expect(seen).toEqual([null, null]);
+});
+
 it("follows the link under a click in the scrolled grid, and selects by a drag", async () => {
   const { kernel, canvas, seen } = await opened();
   const link = { kind: "url", href: "https://example.com" };

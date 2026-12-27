@@ -24,12 +24,10 @@ import { el } from "../dom";
 
 /**
  * @advanced Tier-C seam (`@parasma/snippet/chrome`). Wired by mount.ts as:
- * `{ kernel, onSheetChange: (i) => core.emit("sheetChange", i) }`.
+ * `{ kernel }`. The viewer tells `sheetChange` itself, however the sheet was changed.
  */
 export interface SheetTabsDeps {
   kernel: Kernel;
-  /** Notify the handle so external `on('sheetChange')` fires. */
-  onSheetChange(index: number): void;
 }
 
 export interface SheetTabsHandle {
@@ -80,10 +78,7 @@ export function createSheetTabs(deps: SheetTabsDeps): SheetTabsHandle {
           [tab.name],
         );
         if (tab.tabColor) btn.style.boxShadow = `inset 0 -3px ${tab.tabColor}`;
-        btn.addEventListener("click", () => {
-          void kernel.exec("sheets.select", i);
-          deps.onSheetChange(i);
-        });
+        btn.addEventListener("click", () => void kernel.exec("sheets.select", i));
         tabsEl.append(btn);
         tabs.set(i, btn);
       }

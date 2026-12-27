@@ -106,7 +106,7 @@ const sheet = (name: string, more: object = {}) => ({
 describe("sheet tabs — single-sheet auto-hide (workspace fusion)", () => {
   it("a MULTI-sheet workbook shows the tab row", () => {
     const { kernel, emit } = fakeKernel();
-    const h = createSheetTabs({ kernel, onSheetChange: vi.fn() });
+    const h = createSheetTabs({ kernel });
     const root = h.root as unknown as FakeEl;
     emit("sheets:changed", { active: 1, sheets: [sheet("Q1"), sheet("Q2")] });
     expect(root.getAttribute("data-show")).toBe("1");
@@ -118,7 +118,7 @@ describe("sheet tabs — single-sheet auto-hide (workspace fusion)", () => {
 
   it("a SINGLE-sheet workbook hides the tab row", () => {
     const { kernel, emit } = fakeKernel();
-    const h = createSheetTabs({ kernel, onSheetChange: vi.fn() });
+    const h = createSheetTabs({ kernel });
     const root = h.root as unknown as FakeEl;
     emit("sheets:changed", { active: 0, sheets: [sheet("CSV")] });
     expect(root.getAttribute("data-show")).toBeNull();
@@ -127,7 +127,7 @@ describe("sheet tabs — single-sheet auto-hide (workspace fusion)", () => {
 
   it("multi → single (doc switch) re-hides the row", () => {
     const { kernel, emit } = fakeKernel();
-    const h = createSheetTabs({ kernel, onSheetChange: vi.fn() });
+    const h = createSheetTabs({ kernel });
     const root = h.root as unknown as FakeEl;
     emit("sheets:changed", { active: 0, sheets: [sheet("A"), sheet("B")] });
     expect(root.getAttribute("data-show")).toBe("1");
@@ -141,26 +141,24 @@ describe("sheet tabs — which sheets have one", () => {
   const LISTS = sheet("Lists", { state: "hidden" });
   const CODE = sheet("Code", { state: "veryHidden" });
 
-  /** The strip, its tabs as `*A` for the active one, and the calls of a click. */
+  /** The strip, its tabs as `*A` for the active one, and the kernel that a click calls. */
   function strip() {
     const { kernel, emit } = fakeKernel();
-    const onSheetChange = vi.fn();
-    const h = createSheetTabs({ kernel, onSheetChange });
+    const h = createSheetTabs({ kernel });
     const root = h.root as unknown as FakeEl;
     const tabs = (): FakeEl[] => root.querySelectorAll(".ps-tab");
     const title = (t: FakeEl) => t.getAttribute("title")!.split(" ")[0];
     const names = () => tabs().map((t) => (t.getAttribute("aria-selected") === "true" ? "*" : "") + title(t));
-    return { kernel, emit, onSheetChange, root, tabs, names };
+    return { kernel, emit, root, tabs, names };
   }
 
   it("leaves the hidden ones out, and selects by the place among all", () => {
-    const { kernel, emit, onSheetChange, root, tabs, names } = strip();
+    const { kernel, emit, root, tabs, names } = strip();
     emit("sheets:changed", { active: 1, sheets: [LISTS, sheet("A"), CODE, sheet("B")] });
     expect(root.getAttribute("data-show")).toBe("1");
     expect(names()).toEqual(["*A", "B"]);
     for (const cb of tabs()[1]!.listeners.get("click")!) cb({});
     expect(kernel.exec).toHaveBeenCalledWith("sheets.select", 3);
-    expect(onSheetChange).toHaveBeenCalledWith(3);
   });
 
   it("a hidden sheet has a tab while it is shown, and none after that", () => {

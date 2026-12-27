@@ -80,7 +80,7 @@ The element registers and boots client-only. Attributes: `src`, `theme`
   | unload       | `parasma-unload`        | `null`         |
   | error        | `parasma-error`         | `unknown`      |
   | pageChange   | `parasma-page-change`   | `number` (1-based) |
-  | sheetChange  | `parasma-sheet-change`  | `number`       |
+  | sheetChange  | `parasma-sheet-change`  | `number` (0-based, not for the sheet that a workbook opens on) |
   | zoomChange   | `parasma-zoom-change`   | `number`       |
   | themeChange  | `parasma-theme-change`  | `"light" \| "dark"` |
 
