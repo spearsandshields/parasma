@@ -118,14 +118,14 @@ class FakeWasm {
   // (unified wire shape: `{surface, kind, key, rect}`). `docSetSelectedObject`
   // records every `{surface, key}` (`null` = the clear).
   objectHitX: number | null = null;
-  readonly setSelectedObjectCalls: Array<{ surface: number; key: string } | null> = [];
+  readonly setSelectedObjectCalls: Array<{ surface: number; key: string; index: number } | null> = [];
   docHitTestObject(loc: { surface: number }, x: number, _y: number): unknown {
     if (this.objectHitX !== null && x === this.objectHitX) {
       return { surface: loc.surface, kind: "inlineImage", key: "rIdImg", rect: { x: 0, y: 0, w: 50, h: 16 } };
     }
     return null;
   }
-  docSetSelectedObject(obj: { surface: number; key: string } | null): void {
+  docSetSelectedObject(obj: { surface: number; key: string; index: number } | null): void {
     this.setSelectedObjectCalls.push(obj);
   }
 }
@@ -327,7 +327,7 @@ describe("plugin-selection", () => {
       expect(sel.ref).toEqual({ page: 0, kind: "inlineImage", key: "rIdImg", index: 0 });
     }
     // The outline was pushed and the text highlight cleared (setSelection(null)).
-    expect(wasm.setSelectedObjectCalls.at(-1)).toEqual({ surface: 0, key: "rIdImg" });
+    expect(wasm.setSelectedObjectCalls.at(-1)).toEqual({ surface: 0, key: "rIdImg", index: 0 });
     expect(wasm.setSelectionCalls.at(-1)).toEqual(null);
     // No text hitTest was consumed (object won before the text probe).
     expect(wasm.hitTestCalls).toEqual([]);
@@ -510,7 +510,7 @@ describe("plugin-selection", () => {
 
     const sel = (await kernel.exec("selection.get")) as SelectionState;
     expect(sel.kind).toBe("object");
-    expect(wasm.setSelectedObjectCalls.at(-1)).toEqual({ surface: 0, key: "rIdImg" });
+    expect(wasm.setSelectedObjectCalls.at(-1)).toEqual({ surface: 0, key: "rIdImg", index: 0 });
     expect(menus.at(-1)!.items[0]!.enabled).toBe(true);
   });
 

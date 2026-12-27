@@ -139,7 +139,7 @@ class FakeEngine {
     }
     return null;
   }
-  docSetSelectedObject(obj: { surface: number; key: string } | null): void {
+  docSetSelectedObject(obj: { surface: number; key: string; index: number } | null): void {
     this.#rec("docSetSelectedObject", [obj]);
   }
   gridContentBounds(sheet: number): unknown {
@@ -445,10 +445,10 @@ describe("worker-mode selection/copy wrappers (#remote)", () => {
     expect(be.calls).toEqual([
       { m: "docSetSelection", args: [textSel] },
       { m: "docSetSelection", args: [null] },
-      { m: "docSetSelectedObject", args: [{ surface: 3, key: "rIdA" }] },
+      { m: "docSetSelectedObject", args: [{ surface: 3, key: "rIdA", index: 0 }] },
       { m: "docSetSelectedObject", args: [null] },
       { m: "docSetSelection", args: [cellsSel] },
-      { m: "docSetSelectedObject", args: [{ surface: 1, key: "rIdP" }] },
+      { m: "docSetSelectedObject", args: [{ surface: 1, key: "rIdP", index: 0 }] },
     ]);
   });
 

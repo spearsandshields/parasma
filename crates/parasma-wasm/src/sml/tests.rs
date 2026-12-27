@@ -3059,6 +3059,7 @@ mod chart_tests {
     use super::super::{grid, render};
     use super::{calibri_font_cache, DEFAULT_COL_PX, ROOT_RELS, STYLES, WORKBOOK, WORKBOOK_RELS};
     use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+    use crate::engine::selected::SelectedObject;
     use crate::engine::units::pt_to_px;
 
     const CONTENT_TYPES_CHART: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -3215,7 +3216,7 @@ mod chart_tests {
         assert_eq!(pages.len(), 1);
         assert_eq!(pages[0].objects.len(), 1);
         let ch = &pages[0].objects[0];
-        assert_eq!(ch.chart(), Some("chart::sml::0::rId1"));
+        assert_eq!(ch.key(), Some("chart::sml::0::rId1"));
         let (x, y, w, h) = expected_box();
         assert!((ch.frame.0 - x).abs() < 0.01, "x {} ≠ {x}", ch.frame.0);
         assert!((ch.frame.1 - y).abs() < 0.01, "y {} ≠ {y}", ch.frame.1);
@@ -3249,7 +3250,7 @@ mod chart_tests {
         r: &super::SmlRenderer,
         fc: &crate::engine::fonts::FontCache,
         charts: &crate::chart::Charts,
-        selected: Option<&str>,
+        selected: Option<&SelectedObject>,
         scroll_x: f64,
         scroll_y: f64,
     ) -> Vec<DrawCmd> {
@@ -3395,10 +3396,11 @@ mod chart_tests {
         let charts = chart_map(&mut r);
         let base = paint_ops(&r, &fc, &charts, None, 0.0, 0.0);
         // An unknown/unrelated key paints byte-identically to no selection.
-        let other = paint_ops(&r, &fc, &charts, Some("chart::rId9"), 0.0, 0.0);
+        let object = |key: &str| SelectedObject { surface: 0, key: key.to_string(), index: 0 };
+        let other = paint_ops(&r, &fc, &charts, Some(&object("chart::rId9")), 0.0, 0.0);
         assert_eq!(format!("{base:?}"), format!("{other:?}"), "unknown key = no outline");
         // The matching key adds exactly one focus-ring stroke pass.
-        let sel = paint_ops(&r, &fc, &charts, Some("chart::sml::0::rId1"), 0.0, 0.0);
+        let sel = paint_ops(&r, &fc, &charts, Some(&object("chart::sml::0::rId1")), 0.0, 0.0);
         let rings = sel
             .iter()
             .filter(|c| matches!(c, DrawCmd::SetStrokeStyle(s) if s == "#3B82F6"))
@@ -3423,7 +3425,7 @@ mod chart_tests {
     }
 
     #[test]
-    fn grid_chart_hit_resolves_the_key_and_rect() {
+    fn grid_object_hit_resolves_the_key_and_rect() {
         let fc = calibri_font_cache();
         let r = renderer("");
         let gs = r.ensure_geom(0, &fc).expect("geom");
@@ -3432,24 +3434,24 @@ mod chart_tests {
         let (x, y, w, h) = expected_box();
 
         // Center hit, unscrolled.
-        let (key, rx, ry, rw, rh) = r
-            .grid_chart_hit(0, gut_w + x + w / 2.0, gut_h + y + h / 2.0, 0.0, 0.0, &fc)
+        let hit = r
+            .grid_object_hit(0, gut_w + x + w / 2.0, gut_h + y + h / 2.0, 0.0, 0.0, &fc)
             .expect("hit");
-        assert_eq!(key, "chart::sml::0::rId1");
-        assert!((rx - x).abs() < 0.01 && (ry - y).abs() < 0.01);
-        assert!((rw - w).abs() < 0.01 && (rh - h).abs() < 0.01);
+        assert_eq!((hit.kind, &*hit.key, hit.index), ("chart", "chart::sml::0::rId1", 0));
+        assert!((hit.rect.x - x).abs() < 0.01 && (hit.rect.y - y).abs() < 0.01);
+        assert!((hit.rect.w - w).abs() < 0.01 && (hit.rect.h - h).abs() < 0.01);
 
         // Under scroll the same CONTENT point sits at (view − scroll).
-        let hit = r.grid_chart_hit(0, gut_w + x + 5.0 - 15.0, gut_h + y + 5.0 - 10.0, 15.0, 10.0, &fc);
+        let hit = r.grid_object_hit(0, gut_w + x + 5.0 - 15.0, gut_h + y + 5.0 - 10.0, 15.0, 10.0, &fc);
         assert!(hit.is_some(), "hit under scroll");
 
         // A miss (above/left of the anchor) and a gutter point return None.
-        assert!(r.grid_chart_hit(0, gut_w + x - 2.0, gut_h + y - 2.0, 0.0, 0.0, &fc).is_none());
-        assert!(r.grid_chart_hit(0, 2.0, 2.0, 0.0, 0.0, &fc).is_none());
+        assert!(r.grid_object_hit(0, gut_w + x - 2.0, gut_h + y - 2.0, 0.0, 0.0, &fc).is_none());
+        assert!(r.grid_object_hit(0, 2.0, 2.0, 0.0, 0.0, &fc).is_none());
     }
 
     #[test]
-    fn grid_chart_hit_resolves_inside_a_frozen_band_regardless_of_scroll() {
+    fn grid_object_hit_resolves_inside_a_frozen_band_regardless_of_scroll() {
         let fc = calibri_font_cache();
         let r = renderer(r#"<pane ySplit="3" topLeftCell="A4" state="frozen"/>"#);
         let gs = r.ensure_geom(0, &fc).expect("geom");
@@ -3458,8 +3460,8 @@ mod chart_tests {
         let (x, y, ..) = expected_box();
         // A point in the pinned band over the chart's top slice: the frozen
         // axis zeroes the scroll (eff_scroll), so a deep y-scroll still hits.
-        let hit = r.grid_chart_hit(0, gut_w + x + 5.0, gut_h + y + 5.0, 0.0, 500.0, &fc);
-        assert_eq!(hit.map(|(k, ..)| k).as_deref(), Some("chart::sml::0::rId1"));
+        let hit = r.grid_object_hit(0, gut_w + x + 5.0, gut_h + y + 5.0, 0.0, 500.0, &fc);
+        assert_eq!(hit.map(|hit| hit.key).as_deref(), Some("chart::sml::0::rId1"));
     }
 
     #[test]

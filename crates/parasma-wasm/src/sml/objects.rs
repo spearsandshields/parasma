@@ -22,10 +22,13 @@ use super::shape_text::{Holder, LaidText, ShapeText};
 use crate::chart::ChartPaint;
 use crate::cull::Rect;
 use crate::engine::fonts::{parse_theme_fonts, FontCache, ThemeFonts};
-use crate::engine::images::{draw_picture, PictureStyle};
+use crate::engine::displaylist::DisplayList;
+use crate::engine::fragment::SelRect;
+use crate::engine::images::{as_shown, draw_picture, PictureStyle};
 use crate::engine::paint::Painter;
 use crate::engine::raw_shape::{child_space, emu_pair, group_fill, key_picture, member_click, member_is_hidden, pic_style, scheme_hex, shape_props, xfrm_of};
 use crate::engine::raw_xml::{child, elements, own_text, raw_attr, understood, xml_local_name};
+use crate::engine::selected::ObjectHit;
 use crate::engine::shape::{has_reflection, GroupFill, ShapePaint, ShapeProps};
 use crate::engine::text_body::BodyTheme;
 use crate::engine::transform::{EmuBox, GroupTransform, Transform, Xywh};
@@ -617,10 +620,19 @@ impl PageObject {
         self.turn.bounds(self.frame)
     }
 
-    /// The key of the chart that it is.
-    pub(crate) fn chart(&self) -> Option<&str> {
+    /// The key of the picture or the chart that it is.
+    pub(crate) fn key(&self) -> Option<&str> {
         match &self.what {
-            Placed::Chart(key) => Some(key),
+            Placed::Picture { key, .. } | Placed::Chart(key) => Some(key),
+            Placed::Shape(_) => None,
+        }
+    }
+
+    /// How it looks on the sheet, if it is a picture that its own bytes do not show
+    /// ([`as_shown`]).
+    pub(crate) fn as_shown(&self) -> Option<(DisplayList, (f64, f64))> {
+        match &self.what {
+            Placed::Picture { key, style } => as_shown(key, self.frame, self.turn, style.as_deref()),
             _ => None,
         }
     }
@@ -677,6 +689,23 @@ impl PageObject {
             Placed::Shape(shape) => self.turn.contains(self.frame, x, y) && shape.paint().fill.is_some(),
         }
     }
+}
+
+/// Those of `objects` with the picture or the chart `key`, in their order. The place among
+/// them is the `index` of a hit.
+pub(crate) fn with_key<'a>(objects: &'a [PageObject], key: &'a str) -> impl Iterator<Item = &'a PageObject> {
+    objects.iter().filter(move |object| object.key() == Some(key))
+}
+
+/// The picture or the chart that a click at (`x`, `y`) selects, `None` if there is none or
+/// if a shape covers it there.
+pub(crate) fn object_hit(objects: &[PageObject], (x, y): (f64, f64)) -> Option<ObjectHit> {
+    let topmost = objects.iter().rev().find(|object| object.takes_click(x, y))?;
+    let key = topmost.key()?;
+    let index = with_key(objects, key).take_while(|other| !std::ptr::eq(*other, topmost)).count();
+    let kind = if matches!(topmost.what, Placed::Chart(_)) { "chart" } else { "picture" };
+    let (x, y, w, h) = topmost.bounds();
+    Some(ObjectHit { kind, key: key.to_string(), index, rect: SelRect { x, y, w, h } })
 }
 
 /// The link that a click at a point follows if one of `objects` is there, `Some(None)` if

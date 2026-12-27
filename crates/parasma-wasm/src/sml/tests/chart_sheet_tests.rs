@@ -3,6 +3,8 @@
 use std::cell::Cell;
 
 use crate::engine::displaylist::DrawCmd;
+use crate::engine::fragment::SelRect;
+use crate::engine::selected::{ObjectHit, SelectedObject};
 use crate::sml::grid::sheet_spans;
 use crate::sml::select::CellRange;
 use crate::sml::SheetWarning;
@@ -228,8 +230,8 @@ fn a_selection_of_cells_does_nothing_on_a_chart_sheet() {
 fn the_chart_of_a_chart_sheet_is_selected_as_a_whole() {
     let viewer = alone("", &at([0, 0, 300, 200], CHART));
     let (book, fonts) = (sheet(&viewer), &viewer.font_cache);
-    let hit = |x, y, scroll| book.grid_chart_hit(0, x, y, scroll, scroll, fonts);
-    let (key, x, y, w, h) = hit(10.0, 10.0, 0.0).expect("the chart");
+    let hit = |x, y, scroll| book.grid_object_hit(0, x, y, scroll, scroll, fonts);
+    let ObjectHit { key, index, rect: SelRect { x, y, w, h }, .. } = hit(10.0, 10.0, 0.0).expect("the chart");
     assert_eq!((x, y, w.round(), h.round()), (0.0, 0.0, 922.0, 672.0));
     assert_eq!(hit(10.0, 10.0, -20.0), None, "beside a page in the middle of the window");
     assert_eq!(book.chart_display_px(&key, fonts), Some((w, h)), "a copy has the size that shows");
@@ -238,7 +240,7 @@ fn the_chart_of_a_chart_sheet_is_selected_as_a_whole() {
         cmds.iter().filter(|cmd| matches!(cmd, DrawCmd::SetStrokeStyle(style) if style == "#3B82F6")).count()
     };
     assert_eq!(blue(&viewer), 0);
-    *viewer.selected_object.borrow_mut() = Some(key);
+    viewer.doc_set_selected_object_core(Some(SelectedObject { surface: 0, key, index }));
     assert_eq!(blue(&viewer), 1);
 }
 

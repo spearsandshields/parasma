@@ -240,7 +240,7 @@ export interface EngineFacade {
   // ── notifies (fire-and-forget, sync-void) ──
   // `null` clears (ONE convention; the three legacy sentinels are gone).
   docSetSelection(sel: DocSelection | null): void;
-  docSetSelectedObject(obj: { surface: number; key: string } | null): void;
+  docSetSelectedObject(obj: { surface: number; key: string; index: number } | null): void;
   setSearchHighlight(query: string, opts: SearchOpts, activePage: number, activeIndex: number, activeCellRef: string | null): void;
 
   // ── font writes ──
@@ -500,7 +500,7 @@ export class InProcessEngine implements EngineFacade, LocalPaintEngine {
     const fn = this.#w().docSetSelection;
     if (typeof fn === "function") fn.apply(this.#wasm, [sel]);
   }
-  docSetSelectedObject(obj: { surface: number; key: string } | null): void {
+  docSetSelectedObject(obj: { surface: number; key: string; index: number } | null): void {
     const fn = this.#w().docSetSelectedObject;
     if (typeof fn === "function") fn.apply(this.#wasm, [obj]);
   }
@@ -731,7 +731,7 @@ export class RemoteEngine implements EngineFacade {
   docSetSelection(sel: DocSelection | null): void {
     this.#t.notify("docSetSelection", [sel]);
   }
-  docSetSelectedObject(obj: { surface: number; key: string } | null): void {
+  docSetSelectedObject(obj: { surface: number; key: string; index: number } | null): void {
     this.#t.notify("docSetSelectedObject", [obj]);
   }
   setSearchHighlight(query: string, opts: SearchOpts, activePage: number, activeIndex: number, activeCellRef: string | null): void {

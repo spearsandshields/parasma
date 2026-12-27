@@ -307,6 +307,17 @@ describe("plugin-clipboard", () => {
     expect(closed).toBe(3); // once for each copy, not for each flavor
   });
 
+  it("a picture on a sheet is copied as one on a slide is", async () => {
+    const kernel = await bootObj(fakeObjectViewer());
+    for (const [key, kind] of [["sml::0::rId1", "sml-object-image"], ["pml::0::rId1", "pml-object-image"]]) {
+      kernel.bus.emit("selection:changed", { ...objSel(1), object: { page: 0, kind: "picture", key: key!, index: 1 } });
+      const out = (await kernel.exec("clipboard.copy")) as CopyOutcome;
+      expect(out.kind).toBe(kind);
+      expect(await (out.flavors["image/png"] as Blob).text()).toBe("png");
+      expect(out.flavors["text/html"]).toContain("<img src=");
+    }
+  });
+
   it("an object selection has no sync text flavor: serialize / extractSyncInProcess return null", async () => {
     const kernel = await bootObj(fakeObjectViewer());
     kernel.bus.emit("selection:changed", objSel(1));
@@ -322,6 +333,9 @@ describe("plugin-clipboard", () => {
     await kernel.exec("clipboard.reportCopied", { seq: 1, charCount: 0 });
     expect(copied[0]?.kind).toBe("wml-object-image");
     expect(copied[0]?.mimes.sort()).toEqual(["image/png", "text/html"]);
+    // The adapter says which flavors it has written, if not all of them.
+    await kernel.exec("clipboard.reportCopied", { seq: 1, charCount: 0, mimes: ["text/html"] });
+    expect(copied[1]?.mimes).toEqual(["text/html"]);
   });
 
   // ── CHART object copy routing ────────────────────────────────────────────

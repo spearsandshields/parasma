@@ -5,7 +5,7 @@
  * always inside the user-gesture window. It NEVER emits bus
  * events itself — after the write actually LANDS (or fails) it calls the plugin's
  * `clipboard.reportCopied` / `clipboard.reportError` commands, which emit; so the
- * "Copied N chars" flash reflects the real OS outcome on ALL tiers.
+ * "Copied …" flash reflects the real OS outcome on ALL tiers.
  *
  * Triggers: a hidden contenteditable "copy sink" (so a canvas viewer still fires
  * the `copy` event — Safari) + a window `keydown` Ctrl/⌘+C backstop, deduped
@@ -28,6 +28,7 @@ import {
   serializeCellsHtml,
   type CachedCopy,
   type CopyOutcome,
+  type FlavorMime,
 } from "@parasma/headless";
 import type { DocSelection, ObjectRef, TextPos, Viewer } from "@parasma/core";
 import type { RootScope } from "../root-scope";
@@ -406,18 +407,19 @@ export class DomClipboardAdapter {
     const png = o?.flavors["image/png"];
     const html = o?.flavors["text/html"];
     const plain = o?.flavors["text/plain"]; // chart TSV; absent for images
-    const types: Record<string, Blob> = {};
+    const types: Partial<Record<FlavorMime, Blob>> = {};
     if (png instanceof Blob) types["image/png"] = png; // absent in worker mode
     if (html != null) types["text/html"] = asHtmlBlob(html);
     if (plain != null) types["text/plain"] = asTextBlob(plain);
-    if (Object.keys(types).length === 0) {
+    const mimes = Object.keys(types) as FlavorMime[];
+    if (mimes.length === 0) {
       this.reportError("image-encode-failed");
       this.clearStamp();
       return;
     }
     try {
-      await navigator.clipboard.write([new ClipboardItem(types)]);
-      this.reportCopied(o!.seq, 0);
+      await navigator.clipboard.write([new ClipboardItem(types as Record<string, Blob>)]);
+      this.reportCopied(o!.seq, o!.charCount, mimes);
     } catch {
       this.reportError("write-failed");
     }
@@ -574,8 +576,8 @@ export class DomClipboardAdapter {
   }
 
   /** Report the ACTUAL write outcome through the plugin (sole emitter). */
-  private reportCopied(seq: number, charCount: number): void {
-    void this.kernel.exec("clipboard.reportCopied", { seq, charCount });
+  private reportCopied(seq: number, charCount: number, mimes?: FlavorMime[]): void {
+    void this.kernel.exec("clipboard.reportCopied", { seq, charCount, mimes });
   }
   private reportError(reason: string): void {
     void this.kernel.exec("clipboard.reportError", { reason });

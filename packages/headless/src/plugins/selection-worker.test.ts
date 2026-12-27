@@ -72,7 +72,7 @@ class Backend {
   docSetSelection(sel: RecordedSel): void {
     this.setSelectionCalls.push(sel);
   }
-  docSetSelectedObject(_obj: { surface: number; key: string } | null): void {}
+  docSetSelectedObject(_obj: { surface: number; key: string; index: number } | null): void {}
   docExtractRange(_sel: unknown): DocFragment {
     return this.fragment;
   }

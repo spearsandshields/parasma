@@ -21,6 +21,7 @@ import { installDebugFonts } from "./debug-fonts";
 import { installCrispDiff } from "./crisp-diff";
 
 import { createToolbar } from "./chrome/toolbar";
+import { copiedText } from "./chrome/copied-text";
 import { createFormulaBar } from "./chrome/formula-bar";
 import { createSheetTabs } from "./chrome/sheet-tabs";
 import { createCommentsPanel } from "./chrome/comments-panel";
@@ -248,9 +249,7 @@ export async function mountViewer(
     if (clipboardStatusTimer) scope.win.clearTimeout(clipboardStatusTimer);
     clipboardStatusTimer = scope.win.setTimeout(() => toolbar.setStatus("ready", restingStatus()), 1200);
   };
-  chromeUnsubs.push(
-    kernel.bus.subscribe("clipboard:copied", ({ charCount }) => flashStatus(`Copied ${charCount} chars`)),
-  );
+  chromeUnsubs.push(kernel.bus.subscribe("clipboard:copied", (copied) => flashStatus(copiedText(copied))));
   chromeUnsubs.push(kernel.bus.subscribe("clipboard:error", () => flashStatus("Copy failed")));
 
   // Zoom pill (reads scale from the payload → order-independent with the core sub).

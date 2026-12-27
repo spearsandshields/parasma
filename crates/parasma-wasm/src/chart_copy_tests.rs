@@ -12,7 +12,7 @@
 //!     reads the exact series/categories the painter paints (the TSV source),
 //!  2. `hit_test_object_impl` reports the inline chart with the DISTINCT kind
 //!     `"chart"` (excluded from the image path),
-//!  3. `object_outline_rects` outlines the chart's painted box (the click-to-
+//!  3. `object_rects` outlines the chart's painted box (the click-to-
 //!     select outline + the `chartData` display-px source),
 //!  4. the highlight-hug fix: a selection sweeping the chart paragraph emits the
 //!     chart item's OBJECT BOX (216px tall bitmap box), never a 216px-tall
@@ -24,7 +24,7 @@
 
 use super::wml::page::PageElement;
 use super::wml::select::{
-    hit_test_object_impl, object_outline_rects, selection_rects_impl, TextPos,
+    hit_test_object_impl, object_rects, selection_rects_impl, TextPos,
 };
 use super::Viewer;
 use std::io::Write;
@@ -229,7 +229,7 @@ fn chart_xml_stored_and_copy_data_reads_painted_model() {
 fn chart_outline_rect_is_the_painted_box() {
     let viewer = layout_chart_doc();
     let pages = viewer.pages.borrow();
-    let rects = object_outline_rects(&pages[0], CHART_KEY);
+    let rects = object_rects(&pages[0], CHART_KEY);
     assert_eq!(rects.len(), 1, "one inline placement outlines once");
     let r = rects[0];
     assert!((r.w - CHART_W_PX).abs() < 0.5, "outline w ≈ 430px, got {}", r.w);
@@ -250,12 +250,12 @@ fn chart_hit_has_distinct_kind_and_stays_off_the_image_path() {
     let is_chart = |rel: &str| charts.contains_key(rel);
     assert!(!is_image(CHART_KEY), "the chart key must NOT classify as an image");
 
-    let r = object_outline_rects(&pages[0], CHART_KEY)[0];
+    let r = object_rects(&pages[0], CHART_KEY)[0];
     let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
     let hit = hit_test_object_impl(&pages[0], cx, cy, &is_image, &is_chart)
         .expect("chart box center hits");
     assert_eq!(hit.kind, "chart", "distinct kind for the chart object");
-    assert_eq!(hit.rel_id, CHART_KEY);
+    assert_eq!(hit.key, CHART_KEY);
     assert!((hit.rect.w - CHART_W_PX).abs() < 0.5 && (hit.rect.h - CHART_H_PX).abs() < 0.5);
 
     // Outside every box (page top-left margin corner) → no object hit.
@@ -298,7 +298,7 @@ fn selection_hugs_the_chart_object_box() {
         );
     }
     // And the object box matches the outline box exactly (same geometry source).
-    let outline = object_outline_rects(&pages[0], CHART_KEY)[0];
+    let outline = object_rects(&pages[0], CHART_KEY)[0];
     assert_eq!(chart_rect, outline, "hug rect == painted chart box");
 }
 

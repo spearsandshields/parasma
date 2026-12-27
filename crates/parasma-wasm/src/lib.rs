@@ -178,6 +178,7 @@ use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageBitmap};
 
 use crate::engine::paint::Painter;
+use crate::engine::selected::SelectedObject;
 
 use ooxml_wml::ext::{
     DrawingChartExt, DrawingExt, MathExt, RunExt,
@@ -2014,14 +2015,14 @@ pub struct Viewer {
     /// setter `&self`. Logical (para,byte) ⇒ a set never touches layout/geometry.
     selection: std::cell::Cell<Option<(crate::wml::select::TextPos, crate::wml::select::TextPos)>>,
 
-    /// The selected IMAGE OBJECT (its relId), set
-    /// fire-and-forget by `set_selected_object` and read by the
-    /// `paint_object_outline_pass`. `None` = no object selected → the outline
-    /// pass is FULLY SKIPPED, so a no-object render is BYTE-IDENTICAL. Read-only,
-    /// outline-only (no handles). `RefCell<Option<String>>` (relId is not `Copy`)
+    /// The selected OBJECT, a picture or a chart of any format, set
+    /// fire-and-forget by `docSetSelectedObject` and read by the paint of its
+    /// outline. `None` = no object selected → that is FULLY SKIPPED, so a
+    /// no-object render is BYTE-IDENTICAL. Read-only,
+    /// outline-only (no handles). `RefCell` (its key is not `Copy`)
     /// with `&self` interior mutability, exactly like `search_query`. Dropped on
     /// doc switch beside `selection`.
-    selected_object: RefCell<Option<String>>,
+    selected_object: RefCell<Option<SelectedObject>>,
 
     /// SML active-match identity: `(flat_page, A1 ref)` of the focused cell. SML
     /// uses cell IDENTITY (not the `search_active` index) because the continuous
@@ -2060,11 +2061,6 @@ pub struct Viewer {
     /// pass is skipped ⇒ byte-identical slide render.
     #[cfg(feature = "pml")]
     pml_selection: std::cell::Cell<Option<pml::select::PmlSelection>>,
-    /// The selected PML picture object `(slide, image_key)`
-    /// (outline-only, read-only). `RefCell` (the key is not `Copy`). `None` ⇒ the
-    /// object-outline pass is skipped ⇒ byte-identical render.
-    #[cfg(feature = "pml")]
-    pml_selected_object: RefCell<Option<(usize, String)>>,
 }
 
 
@@ -2149,8 +2145,6 @@ impl Viewer {
             pml_pages: RefCell::new(Vec::new()),
             #[cfg(feature = "pml")]
             pml_selection: std::cell::Cell::new(None),
-            #[cfg(feature = "pml")]
-            pml_selected_object: RefCell::new(None),
         })
     }
 
@@ -5856,7 +5850,7 @@ impl Viewer {
     /// from the stored chart XML via the SHARED painter pipeline
     /// (`chart::copy_data` — the TSV numbers are always the painted numbers; NO
     /// new XML parsing). `wPx`/`hPx` are the chart's DISPLAY px (the first
-    /// painted placement's object box via `object_outline_rects`), the basis for
+    /// painted placement's object box via `object_rects`), the basis for
     /// the 4× raster and the `<img width/height>` the html flavor emits; 0 when
     /// the chart has no painted placement. For an SML doc the placement is the
     /// chart's grid anchor box (`chart::sml::…` keys). Structured-clone-safe
@@ -5877,7 +5871,7 @@ impl Viewer {
         if matches!(self.loaded, LoadedDoc::Wml(_)) {
             let pages = self.pages.borrow();
             for pg in pages.iter() {
-                if let Some(r) = crate::wml::select::object_outline_rects(pg, &rel_key).first() {
+                if let Some(r) = crate::wml::select::object_rects(pg, &rel_key).first() {
                     w_px = r.w;
                     h_px = r.h;
                     break;
@@ -6182,12 +6176,10 @@ impl Viewer {
             // The stored cell selection, but only when it
             // belongs to the sheet being painted (grid view is one sheet).
             let cell_sel = self.cell_selection.get().filter(|c| c.sheet == sheet);
-            // Selected chart-object outline (keys are sheet-namespaced, so a
-            // selection never leaks onto another sheet's paint).
-            let sel_obj = self.selected_object.borrow();
+            let sel_obj = self.selected_on(sheet);
             return s.paint_grid_viewport(
                 sheet as usize, &ctx, scroll_x, scroll_y, view_w, view_h, zoom, &self.font_cache, &self.image_bitmaps,
-                &self.chart_xml, sel_obj.as_deref(), sh.as_ref(), cell_sel,
+                &self.chart_xml, sel_obj.as_ref(), sh.as_ref(), cell_sel,
             );
         }
         Ok(())
@@ -6351,7 +6343,7 @@ impl Viewer {
                 clip,
                 self.pml_search_highlight(&self.search_query.borrow(), idx as usize).as_ref(),
                 self.pml_selection.get().as_ref(),
-                self.pml_selected_object.borrow().as_ref(),
+                self.selected_on(idx).as_ref(),
             );
         }
         self.paint_wml_page(idx, p, clip)
@@ -6800,7 +6792,7 @@ impl Viewer {
         crate::wml::select::paint_object_outline_pass(
             p,
             page,
-            self.selected_object.borrow().as_deref(),
+            self.selected_on(idx).as_ref(),
             clip,
         );
 
@@ -7978,7 +7970,7 @@ impl Viewer {
         let shape = s.active_shape();
         let sh = self.sml_search_highlight(&sq, active.as_deref(), shape.as_deref());
         let cell_sel = self.cell_selection.get().filter(|c| c.sheet == sheet);
-        let sel_obj = self.selected_object.borrow();
+        let sel_obj = self.selected_on(sheet);
         let rec = crate::engine::displaylist::RecordingPainter::new();
         s.paint_grid_into(
             &rec,
@@ -7990,7 +7982,7 @@ impl Viewer {
             zoom,
             &self.font_cache,
             &self.chart_xml.borrow(),
-            sel_obj.as_deref(),
+            sel_obj.as_ref(),
             sh.as_ref(),
             cell_sel,
         )?;

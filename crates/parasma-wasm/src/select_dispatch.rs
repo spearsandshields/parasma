@@ -40,7 +40,7 @@
 //!   kind ("inlineImage" | "anchoredImage" | "chart" | "picture") and `key` the
 //!   shared relId/chart-key namespace (`chartData` already treats WML relIds
 //!   and SML/PML keys as one map). A surface can show one picture several times,
-//!   and `index` says which of them it is, for `docRecordPicture`.
+//!   and `index` says which of them it is.
 //!
 //! Every read is a pure READ (layout/render byte-neutral); the two setters
 //! write the SAME state cells the legacy setters wrote (`None` ⇒ the paint
@@ -61,7 +61,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::engine::displaylist::DisplayList;
 use crate::engine::fragment::DocFragment;
-use crate::engine::transform::Xywh;
+use crate::engine::selected::{ObjectHit, SelectedObject};
 use crate::wml::select::{extract_range_impl, hit_test_impl, word_bounds, Granularity, TextPos, ANY_TEXT, NOTE_PARAS};
 use crate::wml::page::LinkRect;
 use crate::{js_set, LoadedDoc, Viewer};
@@ -235,13 +235,13 @@ fn rect_js(x: f64, y: f64, w: f64, h: f64) -> js_sys::Object {
     o
 }
 
-fn object_hit_js(surface: usize, kind: &str, (key, index): (&str, usize), (x, y, w, h): Xywh) -> JsValue {
+fn object_hit_js(surface: usize, hit: &ObjectHit) -> JsValue {
     let o = js_sys::Object::new();
     js_set(&o, "surface", &JsValue::from_f64(surface as f64));
-    js_set(&o, "kind", &JsValue::from_str(kind));
-    js_set(&o, "key", &JsValue::from_str(key));
-    js_set(&o, "index", &JsValue::from_f64(index as f64));
-    js_set(&o, "rect", &rect_js(x, y, w, h));
+    js_set(&o, "kind", &JsValue::from_str(hit.kind));
+    js_set(&o, "key", &JsValue::from_str(&hit.key));
+    js_set(&o, "index", &JsValue::from_f64(hit.index as f64));
+    js_set(&o, "rect", &rect_js(hit.rect.x, hit.rect.y, hit.rect.w, hit.rect.h));
     o.into()
 }
 
@@ -255,6 +255,8 @@ impl Viewer {
         crate::emf::set_active(&self.emf_pics.borrow());
         match &self.loaded {
             LoadedDoc::Wml(_) => crate::wml::select::picture_as_shown(self.pages.borrow().get(surface)?, key, index),
+            #[cfg(feature = "sml")]
+            LoadedDoc::Sml(s) => s.picture_as_shown(surface, key, index, &self.font_cache),
             #[cfg(feature = "pml")]
             LoadedDoc::Pml(_) => crate::pml::select::picture_as_shown(self.pml_pages.borrow().get(surface)?, key, index),
             _ => None,
@@ -361,26 +363,14 @@ impl Viewer {
         }
     }
 
-    /// Route an object selection to its state cell by the LOADED doc kind (a
-    /// PML picture key needs its slide; WML/SML outlines are keyed by the
-    /// relId/chart-key alone), clearing the sibling cell. `None` clears both.
-    pub(crate) fn doc_set_selected_object_core(&self, obj: Option<(usize, String)>) {
-        *self.selected_object.borrow_mut() = None;
-        #[cfg(feature = "pml")]
-        {
-            *self.pml_selected_object.borrow_mut() = None;
-        }
-        let Some((surface, key)) = obj else { return };
-        if key.is_empty() {
-            return; // empty key = nothing to outline (legacy clear signal)
-        }
-        #[cfg(feature = "pml")]
-        if matches!(self.loaded, LoadedDoc::Pml(_)) {
-            *self.pml_selected_object.borrow_mut() = Some((surface, key));
-            return;
-        }
-        let _ = surface; // WML/SML: an outline only paints on the key's own page/sheet
-        *self.selected_object.borrow_mut() = Some(key);
+    /// Select an object, or none. An empty key is none too (legacy clear signal).
+    pub(crate) fn doc_set_selected_object_core(&self, object: Option<SelectedObject>) {
+        *self.selected_object.borrow_mut() = object.filter(|object| !object.key.is_empty());
+    }
+
+    /// The object that is selected, if it is on `surface`.
+    pub(crate) fn selected_on(&self, surface: u32) -> Option<SelectedObject> {
+        self.selected_object.borrow().as_ref().filter(|object| object.surface == surface as usize).cloned()
     }
 }
 
@@ -484,17 +474,15 @@ impl Viewer {
                 let Some(hit) = hit_test_object_impl(pg, x, y, &is_image, &is_chart) else {
                     return JsValue::NULL;
                 };
-                object_hit_js(loc.surface, hit.kind, (&hit.rel_id, hit.index), (hit.rect.x, hit.rect.y, hit.rect.w, hit.rect.h))
+                object_hit_js(loc.surface, &hit)
             }
             #[cfg(feature = "sml")]
             LoadedDoc::Sml(s) => {
                 let Some((sx, sy)) = loc.scroll else { return JsValue::NULL };
-                let Some((key, cx, cy, cw, ch)) =
-                    s.grid_chart_hit(loc.surface, x, y, sx, sy, &self.font_cache)
-                else {
+                let Some(hit) = s.grid_object_hit(loc.surface, x, y, sx, sy, &self.font_cache) else {
                     return JsValue::NULL;
                 };
-                object_hit_js(loc.surface, "chart", (&key, 0), (cx, cy, cw, ch))
+                object_hit_js(loc.surface, &hit)
             }
             #[cfg(feature = "pml")]
             LoadedDoc::Pml(_) => {
@@ -503,7 +491,7 @@ impl Viewer {
                 let Some(hit) = crate::pml::select::hit_test_object(pg, x, y) else {
                     return JsValue::NULL;
                 };
-                object_hit_js(loc.surface, "picture", (&hit.key, hit.index), (hit.rect.x, hit.rect.y, hit.rect.w, hit.rect.h))
+                object_hit_js(loc.surface, &hit)
             }
             _ => JsValue::NULL,
         }
@@ -587,13 +575,17 @@ impl Viewer {
 
     /// Set (or clear) the selected OBJECT (image / chart / picture) so the
     /// NEXT paint draws its outline (fire-and-forget, SYNC). `obj` is
-    /// `{ surface, key } | null`; `null` clears BOTH object cells (WML/SML and
-    /// PML). `None` ⇒ the outline pass is skipped ⇒ byte-identical render.
+    /// `{ surface, key, index } | null`, as `docHitTestObject` names it, the first one with the
+    /// key if it has no `index`; `null` clears. `None` ⇒ the outline pass is skipped ⇒
+    /// byte-identical render.
     #[wasm_bindgen(js_name = docSetSelectedObject)]
     pub fn doc_set_selected_object(&self, obj: JsValue) {
         let parsed = if obj.is_object() {
             match (get_f64(&obj, "surface"), get_str(&obj, "key")) {
-                (Some(s), Some(key)) if s >= 0.0 => Some((s as usize, key)),
+                (Some(s), Some(key)) if s >= 0.0 => {
+                    let index = get_f64(&obj, "index").unwrap_or(0.0) as usize;
+                    Some(SelectedObject { surface: s as usize, key, index })
+                }
                 _ => None,
             }
         } else {
@@ -742,15 +734,15 @@ mod tests {
     }
 
     #[test]
-    fn object_core_sets_and_clears_the_wml_cell() {
+    fn an_object_is_selected_on_its_own_surface() {
         let v = Viewer::new().expect("Viewer::new");
-        // No doc loaded ⇒ the WML/SML arm (PML routing needs LoadedDoc::Pml).
-        v.doc_set_selected_object_core(Some((0, "rId7".to_string())));
-        assert_eq!(v.selected_object.borrow().as_deref(), Some("rId7"));
+        let object = |key: &str| SelectedObject { surface: 1, key: key.to_string(), index: 2 };
+        v.doc_set_selected_object_core(Some(object("rId7")));
+        assert_eq!([0, 1].map(|surface| v.selected_on(surface)), [None, Some(object("rId7"))]);
         v.doc_set_selected_object_core(None);
-        assert!(v.selected_object.borrow().is_none(), "None must clear the object cell");
+        assert_eq!(v.selected_on(1), None);
         // An empty key is the legacy clear signal — never stored.
-        v.doc_set_selected_object_core(Some((0, String::new())));
-        assert!(v.selected_object.borrow().is_none(), "empty key must not store");
+        v.doc_set_selected_object_core(Some(object("")));
+        assert_eq!(v.selected_on(1), None);
     }
 }

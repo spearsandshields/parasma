@@ -27,6 +27,7 @@ use std::rc::Rc;
 use crate::engine::displaylist::DisplayList;
 use crate::engine::images::as_shown;
 use crate::engine::paint::Painter;
+use crate::engine::selected::{outline, ObjectHit, SelectedObject};
 use crate::engine::text_body::{BodyParagraph, BodyRun, ParaAlign, BREAK};
 use crate::engine::text_lines::{lay, Laid, Room};
 use crate::engine::transform::Mat;
@@ -334,17 +335,8 @@ pub(crate) fn extract_range(page: &SlidePage, sel: &PmlSelection) -> DocFragment
 
 // ─── Object (picture) hit-test + outline ────────────────────────────────────
 
-/// A picture object hit: the slide-namespaced image key + its page-absolute
-/// box, the upright box the picture covers, turned or not.
-pub(crate) struct PmlObjectHit {
-    pub(crate) key: String,
-    /// Which of the pictures of the slide with this `key` it is, the one that is drawn first
-    /// being 0.
-    pub(crate) index: usize,
-    pub(crate) rect: SelRect,
-}
-
-/// The pictures of `page` with the image `key`, as they are drawn.
+/// The pictures of `page` with the image `key`, in the order in which they are drawn. The
+/// place among them is the `index` of a hit.
 fn pictures<'a>(page: &'a SlidePage, key: &'a str) -> impl Iterator<Item = &'a SlidePicture> {
     page.objects.iter().filter_map(move |object| match object {
         SlideObject::Picture(pic) if pic.image_key == key => Some(&**pic),
@@ -353,11 +345,11 @@ fn pictures<'a>(page: &'a SlidePage, key: &'a str) -> impl Iterator<Item = &'a S
 }
 
 /// The picture that lies on top at `(x, y)` ([`on_top`]). `None` when no picture is hit.
-pub(crate) fn hit_test_object(page: &SlidePage, x: f64, y: f64) -> Option<PmlObjectHit> {
+pub(crate) fn hit_test_object(page: &SlidePage, x: f64, y: f64) -> Option<ObjectHit> {
     let OnTop::Picture(pic) = on_top(page, x, y)? else { return None };
     let (x, y, w, h) = pic.transform().bounds(pic.frame());
     let index = pictures(page, &pic.image_key).take_while(|other| !std::ptr::eq(*other, pic)).count();
-    Some(PmlObjectHit { key: pic.image_key.clone(), index, rect: SelRect { x, y, w, h } })
+    Some(ObjectHit { kind: "picture", key: pic.image_key.clone(), index, rect: SelRect { x, y, w, h } })
 }
 
 /// How the picture that a hit names by its `key` and `index` looks on the slide ([`as_shown`]).
@@ -370,8 +362,6 @@ pub(crate) fn picture_as_shown(page: &SlidePage, key: &str, index: usize) -> Opt
 
 const SELECTION_FILL_ALPHA: f64 = 0.30;
 const SELECTION_FILL_COLOR: &str = "#3B82F6";
-const OBJECT_OUTLINE_COLOR: &str = "#3B82F6";
-const OBJECT_OUTLINE_WIDTH_PX: f64 = 2.0;
 
 /// The PML text selection highlight — a translucent blue fill over the covered
 /// glyphs, mirroring the WML/search additive pass, turned with the target's
@@ -403,40 +393,12 @@ pub(crate) fn paint_selection_pass(
     p.restore();
 }
 
-/// The selected-picture OUTLINE (read-only focus ring, no handles). Fires only
-/// when a picture is selected on THIS slide; an unknown/off-slide key strokes
-/// nothing (byte-identical no-op).
-pub(crate) fn paint_object_outline_pass(
-    p: &dyn Painter,
-    page: &SlidePage,
-    slide: usize,
-    selected: Option<&(usize, String)>,
-) {
-    let Some((sel_slide, key)) = selected else { return };
-    if *sel_slide != slide {
-        return;
+/// Outline the picture of `page` that is selected. Without one, or with one that the slide
+/// does not have, nothing is painted (byte-identical no-op).
+pub(crate) fn paint_object_outline_pass(p: &dyn Painter, page: &SlidePage, selected: Option<&SelectedObject>) {
+    if let Some(pic) = selected.and_then(|selected| pictures(page, &selected.key).nth(selected.index)) {
+        outline(p, pic.frame(), pic.transform());
     }
-    // Every placement of `key` on this slide (a picture reused under several
-    // placements outlines each), stroked on its frame, turned with it.
-    let pictures = page.objects.iter().filter_map(|object| match object {
-        SlideObject::Picture(pic) if pic.image_key == *key => Some(pic),
-        _ => None,
-    });
-    let mut pictures = pictures.peekable();
-    if pictures.peek().is_none() {
-        return;
-    }
-    p.save();
-    p.set_stroke_style_str(OBJECT_OUTLINE_COLOR);
-    p.set_line_width(OBJECT_OUTLINE_WIDTH_PX);
-    for pic in pictures {
-        let (x, y, w, h) = pic.frame();
-        let _ = pic.transform().paint(p, pic.frame(), || {
-            p.stroke_rect(x, y, w, h);
-            Ok(())
-        });
-    }
-    p.restore();
 }
 
 #[cfg(test)]

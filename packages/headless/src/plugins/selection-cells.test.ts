@@ -77,7 +77,7 @@ class FakeWasm {
   }
   /** Spy: records the outline key each docSetSelectedObject wire carries (null = clear). */
   selectedObjectCalls: Array<string | null> = [];
-  docSetSelectedObject(obj: { surface: number; key: string } | null): void {
+  docSetSelectedObject(obj: { surface: number; key: string; index: number } | null): void {
     this.selectedObjectCalls.push(obj ? obj.key : null);
   }
 

@@ -24,6 +24,7 @@ use crate::engine::fragment::{
 };
 use crate::engine::displaylist::DisplayList;
 use crate::engine::images::{as_shown, PictureStyle};
+use crate::engine::selected::{outline, ObjectHit, SelectedObject};
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::paint::{Painter, RunStyle, Underline, VertAlign};
 use crate::wml::linebreak::{Fill, ImageItem, Item, LineSegment, CHAR_START_SENTINEL};
@@ -902,19 +903,6 @@ pub(crate) fn paint_anchored_selection_tint(
 
 // ─── Object hit-test + outline ──────────────────────────────────────────────
 
-/// An image object hit result: the topmost image object
-/// under a point, in object-first z-order. `rect` is page-absolute display px:
-/// the upright box the object covers, turned or not.
-/// Charts — `kind: "chart"` marks an inline CHART hit (a distinct
-/// kind so TS routes it to the chart flavors, never the image-bytes paths).
-pub(crate) struct ObjectHit {
-    pub(crate) rel_id: String,
-    pub(crate) kind: &'static str, // "anchoredImage" | "inlineImage" | "chart"
-    /// Which of the objects of the page with this `rel_id` it is ([`objects`]).
-    pub(crate) index: usize,
-    pub(crate) rect: SelRect,
-}
-
 /// A rectangle as the page draws it: its frame, and how it turns on the frame
 /// (a picture's `a:xfrm`, §20.1.7.6; text and upright pictures do not turn).
 /// Hit-tested, tinted and outlined where it draws; reported to the viewer as
@@ -951,15 +939,6 @@ impl Placed {
         let (x, y, w, h) = self.frame;
         let _ = self.turn.paint(p, self.frame, || {
             p.fill_rect(x, y, w, h);
-            Ok(())
-        });
-    }
-
-    /// Stroke it, turned as it draws, in the stroke style in force.
-    fn stroke(&self, p: &dyn Painter) {
-        let (x, y, w, h) = self.frame;
-        let _ = self.turn.paint(p, self.frame, || {
-            p.stroke_rect(x, y, w, h);
             Ok(())
         });
     }
@@ -1047,48 +1026,33 @@ pub(crate) fn hit_test_object_impl(
     let on_top = objects.iter().position(|object| object.at.contains(x, y))?;
     let PageObject { rel_id, kind, at, .. } = &objects[on_top];
     let index = objects[..on_top].iter().filter(|object| object.rel_id == *rel_id).count();
-    Some(ObjectHit { rel_id: rel_id.to_string(), kind, index, rect: at.bounds() })
+    Some(ObjectHit { kind, key: rel_id.to_string(), index, rect: at.bounds() })
+}
+
+/// The object of `page` that a hit names by its `rel_id` and `index`.
+fn object_at<'a>(page: &'a PageLayout, rel_id: &str, index: usize) -> Option<PageObject<'a>> {
+    let is_chart = rel_id.starts_with("chart::");
+    objects(page, &|rel| !is_chart && rel == rel_id, &|rel| is_chart && rel == rel_id).into_iter().nth(index)
 }
 
 /// How the picture of `page` that a hit names by its `rel_id` and `index` looks
 /// there ([`as_shown`]).
 pub(crate) fn picture_as_shown(page: &PageLayout, rel_id: &str, index: usize) -> Option<(DisplayList, (f64, f64))> {
-    let objects = objects(page, &|rel| rel == rel_id, &|_| false);
-    let picture = objects.get(index)?;
+    let picture = object_at(page, rel_id, index)?;
     as_shown(rel_id, picture.at.frame, picture.at.turn, picture.style)
 }
 
-/// The selected-object OUTLINE (read-only, no handles). The
-/// same blue as the selection fill; a 2px stroke reads as a focus ring.
-const OBJECT_OUTLINE_COLOR: &str = "#3B82F6";
-const OBJECT_OUTLINE_WIDTH_PX: f64 = 2.0;
-
-/// The upright box each placement of `rel_id` on this page covers (see
-/// [`object_boxes`]). `pub(crate)` so `lib.rs` can derive a chart's display
-/// box for the `chartData` export.
-pub(crate) fn object_outline_rects(page: &PageLayout, rel_id: &str) -> Vec<SelRect> {
-    object_boxes(page, rel_id).iter().map(Placed::bounds).collect()
-}
-
-/// Every painted box for `rel_id` on this page (an anchored image can appear
-/// once; an inline image once per placement — outline strokes ALL matching
-/// placements, whichever [`ObjectHit::index`] is selected). Matches by KEY
-/// only, so a selected inline CHART (`chart::<relId>`) outlines exactly like an
-/// image.
-fn object_boxes(page: &PageLayout, rel_id: &str) -> Vec<Placed> {
-    let mut rects = Vec::new();
-    for ai in &page.anchored_images {
-        if ai.rel_id == rel_id {
-            rects.push(anchored_box(ai));
-        }
-    }
+/// The upright box that each placement of `rel_id` on this page covers, the
+/// anchored ones first. `lib.rs` has the size of a chart from it for the
+/// `chartData` export.
+pub(crate) fn object_rects(page: &PageLayout, rel_id: &str) -> Vec<SelRect> {
+    let anchored = page.anchored_images.iter().filter(|ai| ai.rel_id == rel_id);
+    let mut rects: Vec<_> = anchored.map(|ai| anchored_box(ai).bounds()).collect();
     for_each_line(page, |line| {
         for seg in &line.segments {
             for (left, it) in items_with_left(seg) {
                 if object_picture(it).is_some_and(|i| i.rel_id == rel_id) {
-                    if let Some(r) = inline_image_box(line, left, it) {
-                        rects.push(r);
-                    }
+                    rects.extend(inline_image_box(line, left, it).map(|at| at.bounds()));
                 }
             }
         }
@@ -1096,31 +1060,22 @@ fn object_boxes(page: &PageLayout, rel_id: &str) -> Vec<Placed> {
     rects
 }
 
-/// The object-outline paint pass (additive, like
-/// `paint_selection_pass`). `selected == None` (or an unknown/off-page relId)
-/// ⇒ ZERO draw commands (not even a `save`), so a no-object-selected render is
-/// BYTE-IDENTICAL. Painted through `&dyn Painter` so the worker RecordingPainter
-/// records it identically and slice-culling is inherited via `cull::keep`.
+/// Outline the object of `page` that is selected (additive, like
+/// `paint_selection_pass`). `selected == None`, or an object that the page does
+/// not have, ⇒ ZERO draw commands (not even a `save`), so a no-object-selected
+/// render is BYTE-IDENTICAL. Painted through `&dyn Painter` so the worker
+/// RecordingPainter records it identically and slice-culling is inherited via
+/// `cull::keep`.
 pub(crate) fn paint_object_outline_pass(
     p: &dyn Painter,
     page: &PageLayout,
-    selected: Option<&str>,
+    selected: Option<&SelectedObject>,
     clip: Option<&cull::Rect>,
 ) {
-    let Some(rel_id) = selected else {
-        return;
-    };
-    let rects = object_boxes(page, rel_id);
-    if rects.is_empty() {
-        return; // unknown/off-page relId ⇒ byte-identical no-op.
+    let object = selected.and_then(|selected| object_at(page, &selected.key, selected.index));
+    if let Some(at) = object.map(|object| object.at).filter(|at| at.kept(clip)) {
+        outline(p, at.frame, at.turn);
     }
-    p.save();
-    p.set_stroke_style_str(OBJECT_OUTLINE_COLOR);
-    p.set_line_width(OBJECT_OUTLINE_WIDTH_PX);
-    for r in rects.iter().filter(|r| r.kept(clip)) {
-        r.stroke(p);
-    }
-    p.restore();
 }
 
 // ─── Word / paragraph boundaries ────────────────────────────────────────────
@@ -2503,7 +2458,7 @@ mod tests {
     fn object_hit_over_anchored_image() {
         let page = anchored_page("rId1", 50.0, 50.0, 100.0, 80.0, false);
         let hit = hit_test_object_impl(&page, 60.0, 60.0, &all_images, &no_charts).expect("hit");
-        assert_eq!(hit.rel_id, "rId1");
+        assert_eq!(hit.key, "rId1");
         assert_eq!(hit.kind, "anchoredImage");
         assert!((hit.rect.x - 50.0).abs() < 1e-9 && (hit.rect.w - 100.0).abs() < 1e-9);
         // A point outside the image box misses.
@@ -2519,7 +2474,7 @@ mod tests {
         page.push(PageElement::Line(line_with(vec![abcd], 0)));
         let hit = hit_test_object_impl(&page, 20.0, 20.0, &all_images, &no_charts).expect("hit");
         assert_eq!(hit.kind, "anchoredImage");
-        assert_eq!(hit.rel_id, "rId1");
+        assert_eq!(hit.key, "rId1");
     }
 
     #[test]
@@ -2530,7 +2485,7 @@ mod tests {
         let page = page_with(line_with(vec![img], 0));
         let hit = hit_test_object_impl(&page, 25.0, 10.0, &all_images, &no_charts).expect("hit");
         assert_eq!(hit.kind, "inlineImage");
-        assert_eq!(hit.rel_id, "rIdImg");
+        assert_eq!(hit.key, "rIdImg");
         assert!((hit.rect.x - 0.0).abs() < 1e-9);
         assert!((hit.rect.y - 4.0).abs() < 1e-9);
         assert!((hit.rect.w - 50.0).abs() < 1e-9);
@@ -2562,7 +2517,7 @@ mod tests {
         let hit =
             hit_test_object_impl(&page, 200.0, 10.0, &is_image, &is_chart).expect("chart hit");
         assert_eq!(hit.kind, "chart");
-        assert_eq!(hit.rel_id, "chart::rId3");
+        assert_eq!(hit.key, "chart::rId3");
         assert!((hit.rect.w - 430.0).abs() < 1e-9 && (hit.rect.h - 216.0).abs() < 1e-9);
         // With the chart classifier OFF, the same point misses (images-only behavior).
         assert!(hit_test_object_impl(&page, 200.0, 10.0, &is_image, &no_charts).is_none());
@@ -2630,22 +2585,26 @@ mod tests {
         assert!((rects[0].x - 0.0).abs() < 1e-6 && (rects[0].w - 60.0).abs() < 1e-6);
     }
 
-    // The object-outline pass matches by KEY, so a selected chart
-    // key outlines its painted box exactly like an image.
+    /// The first object of the first page with this `key`.
+    fn selected(key: &str) -> SelectedObject {
+        SelectedObject { surface: 0, key: key.to_string(), index: 0 }
+    }
+
+    // A selected chart is outlined on its painted box exactly like an image.
     #[test]
     fn outline_strokes_selected_chart_key() {
         let chart = mk_image_item("chart::rId3", 430.0, 216.0);
         let page = page_with(line_with(vec![chart], 0));
         let rec = RecordingPainter::new();
-        paint_object_outline_pass(&rec, &page, Some("chart::rId3"), None);
+        paint_object_outline_pass(&rec, &page, Some(&selected("chart::rId3")), None);
         let cmds = rec.take();
         // Painted box (render.rs geometry, dist 0): x=0, y=baseline(20)−216=−196.
         assert_eq!(
             cmds,
             vec![
                 DrawCmd::Save,
-                DrawCmd::SetStrokeStyle(OBJECT_OUTLINE_COLOR.into()),
-                DrawCmd::SetLineWidth(OBJECT_OUTLINE_WIDTH_PX),
+                DrawCmd::SetStrokeStyle("#3B82F6".into()),
+                DrawCmd::SetLineWidth(2.0),
                 DrawCmd::StrokeRect { x: 0.0, y: -196.0, w: 430.0, h: 216.0 },
                 DrawCmd::Restore,
             ]
@@ -2664,14 +2623,14 @@ mod tests {
     fn outline_records_stroke_when_selected() {
         let page = anchored_page("rId1", 50.0, 50.0, 100.0, 80.0, false);
         let rec = RecordingPainter::new();
-        paint_object_outline_pass(&rec, &page, Some("rId1"), None);
+        paint_object_outline_pass(&rec, &page, Some(&selected("rId1")), None);
         let cmds = rec.take();
         assert_eq!(
             cmds,
             vec![
                 DrawCmd::Save,
-                DrawCmd::SetStrokeStyle(OBJECT_OUTLINE_COLOR.into()),
-                DrawCmd::SetLineWidth(OBJECT_OUTLINE_WIDTH_PX),
+                DrawCmd::SetStrokeStyle("#3B82F6".into()),
+                DrawCmd::SetLineWidth(2.0),
                 DrawCmd::StrokeRect { x: 50.0, y: 50.0, w: 100.0, h: 80.0 },
                 DrawCmd::Restore,
             ]
@@ -2682,7 +2641,7 @@ mod tests {
     fn outline_unknown_relid_paints_nothing() {
         let page = anchored_page("rId1", 50.0, 50.0, 100.0, 80.0, false);
         let rec = RecordingPainter::new();
-        paint_object_outline_pass(&rec, &page, Some("nope"), None);
+        paint_object_outline_pass(&rec, &page, Some(&selected("nope")), None);
         assert!(rec.cmds().is_empty(), "unknown relId must emit zero commands");
     }
 

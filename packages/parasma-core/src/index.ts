@@ -324,25 +324,23 @@ function assertSelection(sel: DocSelection): void {
 export type Granularity = "char" | "word" | "paragraph";
 
 /**
- * An image OBJECT reference. `kind` is the paint stream;
- * `key` = relId.
+ * A reference to an OBJECT, a picture or a chart that can be selected.
  * Identical shape across engine hit result → plugin state → objectInfo arg → bus
  * event → clipboard.
  */
 export interface ObjectRef {
+  /** The page, the sheet or the slide, from 0. */
   page: number;
-  // `picture` is a PML slide picture (`page` = slide index,
-  // `key` = the slide-namespaced image key). The clipboard image flavors treat
-  // it exactly like a WML image object (the retained bytes/bitmaps are keyed by
-  // `key` for all three).
-  // `chart` is a WML inline chart (`key` = the
-  // `chart::<rId>` chart-XML key). Charts stay OUT of the image-bytes paths
+  // `inlineImage` and `anchoredImage` are the pictures of a WML page, `picture`
+  // is one of a sheet's grid or of a slide. The clipboard image flavors treat
+  // them alike (the retained bytes/bitmaps are keyed by `key` for all three).
+  // `chart` is a WML inline chart or one of a sheet's grid. Charts stay OUT of the image-bytes paths
   // (objectInfo/imageOriginal/imageBitmapFor return null for chart keys); the
   // chart flavors use {@link Viewer.chartData} / {@link Viewer.renderChartToCanvas}.
   kind: "inlineImage" | "anchoredImage" | "picture" | "chart";
-  key: string; // relId (WML) / slide-namespaced image key (PML picture) / chart:: key
-  /** Which of the pictures of the page with this `key` it is, as a document can show one several
-   *  times, each with other colours. */
+  key: string; // relId (WML) / sheet- or slide-namespaced image key / chart:: key
+  /** Which of the objects of the page with this `key` it is, as a file can show one picture
+   *  several times, each with other colours. */
   index: number;
 }
 
@@ -3016,7 +3014,7 @@ export class Viewer {
   /**
    * The unified object hit-test at `(x, y)` on the {@link DocLoc}-
    * addressed surface (object-first z-order): a WML inline/anchored image
-   * or chart, an SML grid chart, or a PML picture. Maps the engine
+   * or chart, a picture or chart of an SML grid, or a PML picture. Maps the engine
    * {@link DocObjectHit} to `{object: ObjectRef, rect}` (`page` = surface)
    * uniformly here so worker mode is never silently unremapped.
    * `null` on a miss / a stale build. WORKER-READY async seam. `@public`
@@ -3038,14 +3036,13 @@ export class Viewer {
   /**
    * Set (or clear) the selected OBJECT so the NEXT render paints its
    * OUTLINE (fire-and-forget, sync, mirroring {@link setSelection}). ONE verb
-   * for every format: the engine routes a PML picture to its slide-scoped cell
-   * and a WML image / WML-or-SML chart to the shared key-scoped cell. `null`
-   * clears BOTH cells. Worker mode sends an id-0 notify. No-op for a stale
-   * build. `@public`
+   * for every format. Only the one that `ref` names is outlined, not others that
+   * show the same picture. `null` clears. Worker mode sends an id-0 notify.
+   * No-op for a stale build. `@public`
    */
   setSelectedObject(ref: ObjectRef | null): void {
     this.#assertAlive();
-    this.#engine.docSetSelectedObject(ref ? { surface: ref.page, key: ref.key } : null);
+    this.#engine.docSetSelectedObject(ref ? { surface: ref.page, key: ref.key, index: ref.index } : null);
   }
 
   /**

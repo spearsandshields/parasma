@@ -1127,7 +1127,7 @@ fn slide_rects(
     let fc = FontCache::new();
     let pages = RefCell::new(renderer.build_pages_for_test(&fc));
     let rec = RecordingPainter::new();
-    let object = (0, "pml::0::rId2".to_owned());
+    let object = crate::engine::selected::SelectedObject { surface: 0, key: "pml::0::rId2".to_owned(), index: 0 };
     renderer
         .render_page_clipped(0, &pages, &fc, &Default::default(), &rec, clip, None, None, selected.then_some(&object))
         .expect("the slide paints");

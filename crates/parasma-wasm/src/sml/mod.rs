@@ -84,10 +84,12 @@ use ooxml_sml::types::SheetState;
 use wasm_bindgen::JsValue;
 
 use crate::chart::{ChartPaint, Charts};
+use crate::engine::displaylist::DisplayList;
 use crate::engine::fonts::FontCache;
 use crate::engine::images::{ImageBytes, PartBytes};
 use crate::engine::markup_compat::resolve_part;
 use crate::engine::opc;
+use crate::engine::selected::{ObjectHit, SelectedObject};
 use crate::engine::text_body::BodyTheme;
 use crate::repair::strict::downgrade_strict_package;
 
@@ -652,7 +654,7 @@ impl SmlRenderer {
         font_cache: &FontCache,
         bitmaps: &RefCell<std::collections::HashMap<String, web_sys::ImageBitmap>>,
         charts: &RefCell<Charts>,
-        selected_object: Option<&str>,
+        selected_object: Option<&SelectedObject>,
         search: Option<&render::SearchHighlight>,
         cell_sel: Option<select::CellSelection>,
     ) -> Result<(), JsValue> {
@@ -704,7 +706,7 @@ impl SmlRenderer {
         zoom: f64,
         font_cache: &FontCache,
         charts: &Charts,
-        selected_object: Option<&str>,
+        selected_object: Option<&SelectedObject>,
         search: Option<&render::SearchHighlight>,
         cell_sel: Option<select::CellSelection>,
     ) -> Result<(), JsValue> {
@@ -922,18 +924,16 @@ impl SmlRenderer {
         ))
     }
 
-    /// Chart-OBJECT hit-test in the continuous grid (xlsx embedded
-    /// charts; the SML arm of `docHitTestObject` beside the `docHitTest` cell
-    /// arm — the object/text split). Viewport
-    /// CONTENT-space coords + content scroll offsets → the chart under the point as
-    /// `(chart key, content-space rect x/y/w/h)`, unless something covers it there
+    /// Object hit-test in the continuous grid (the SML arm of `docHitTestObject`
+    /// beside the `docHitTest` cell arm — the object/text split). Viewport
+    /// CONTENT-space coords + content scroll offsets → the picture or the chart
+    /// under the point, with its box in the content, unless something covers it there
     /// ([`PageObject::takes_click`](objects::PageObject::takes_click)): objects paint in
     /// document order, so the LAST hit wins. Frozen panes resolve through
-    /// the SAME `eff_scroll` quadrant mapping the cell hit-test uses, so a
-    /// chart pinned in a frozen band hits at its pinned position. `None` on a
-    /// miss / a gutter point / a chart-less sheet (the common case — one empty
-    /// slice iteration).
-    pub(crate) fn grid_chart_hit(
+    /// the SAME `eff_scroll` quadrant mapping the cell hit-test uses, so an
+    /// object pinned in a frozen band hits at its pinned position. `None` on a
+    /// miss / a gutter point.
+    pub(crate) fn grid_object_hit(
         &self,
         sheet_idx: usize,
         view_x: f64,
@@ -941,16 +941,18 @@ impl SmlRenderer {
         scroll_x: f64,
         scroll_y: f64,
         font_cache: &FontCache,
-    ) -> Option<(String, f64, f64, f64, f64)> {
+    ) -> Option<ObjectHit> {
         let gs = self.ensure_geom(sheet_idx, font_cache)?;
-        let geom = &gs.geom;
-        if geom.objects.iter().all(|object| object.chart().is_none()) {
-            return None;
-        }
-        let (x, y) = self.grid_point(sheet_idx, geom, (view_x, view_y), (scroll_x, scroll_y), font_cache)?;
-        let topmost = geom.objects.iter().rev().find(|object| object.takes_click(x, y))?;
-        let (x, y, w, h) = topmost.frame;
-        Some((topmost.chart()?.to_string(), x, y, w, h))
+        let at = self.grid_point(sheet_idx, &gs.geom, (view_x, view_y), (scroll_x, scroll_y), font_cache)?;
+        objects::object_hit(&gs.geom.objects, at)
+    }
+
+    /// How the picture of a sheet that a hit names by its `key` and `index` looks there
+    /// ([`as_shown`](crate::engine::images::as_shown)).
+    pub(crate) fn picture_as_shown(&self, sheet_idx: usize, key: &str, index: usize, font_cache: &FontCache) -> Option<(DisplayList, (f64, f64))> {
+        let gs = self.ensure_geom(sheet_idx, font_cache)?;
+        let picture = objects::with_key(&gs.geom.objects, key).nth(index)?;
+        picture.as_shown()
     }
 
     /// The link that a click on the grid follows, by the point in its view and how far the
@@ -990,13 +992,13 @@ impl SmlRenderer {
 
     /// The DISPLAY px of chart `key` (its content-space anchor box) — the
     /// basis for the copy raster (`chartData`'s `wPx`/`hPx`, the exact WML
-    /// `object_outline_rects` role). Scans each sheet's closed-form geometry;
+    /// `object_rects` role). Scans each sheet's closed-form geometry;
     /// sheets are few and geoms cache, so this is cheap. `None` when no sheet
     /// places the key.
     pub(crate) fn chart_display_px(&self, key: &str, font_cache: &FontCache) -> Option<(f64, f64)> {
         for i in 0..self.indexes.len() {
             let Some(gs) = self.ensure_geom(i, font_cache) else { continue };
-            if let Some(chart) = gs.geom.objects.iter().find(|object| object.chart() == Some(key)) {
+            if let Some(chart) = gs.geom.objects.iter().find(|object| object.key() == Some(key)) {
                 return Some((chart.frame.2, chart.frame.3));
             }
         }

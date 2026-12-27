@@ -53,8 +53,9 @@ are held stable regardless.
 - Presentations: a hidden slide says so in its label and is paler. It stays in its place among
   the others, and in print it is as the others are. `load()` of `@parasma/core` gives the
   hidden ones as `hiddenSlides`.
-- Documents and presentations: `pictureAsShown()` of `@parasma/core` draws a picture that its
-  own bytes do not show: an EMF or WMF picture, or one that the document gives other colours.
+- Documents, spreadsheets and presentations: `pictureAsShown()` of `@parasma/core` draws a
+  picture that its own bytes do not show: an EMF or WMF picture, or one that the file gives
+  other colours.
   A flavor for the clipboard has it as `shown()`. The `index` of an `ObjectRef` says which one
   it is where a page shows the same picture several times; it was always 0. A stand-in for the
   viewer that a test gives to `clipboardPlugin` needs `pictureAsShown()` now.
@@ -533,9 +534,9 @@ are held stable regardless.
 - Spreadsheets: shapes, lines and groups are drawn, on the screen and in print, with
   the fills, lines and shadows of their file or theme. A sheet showed only its
   pictures and charts. All of them lie on each other in the order of the file: charts
-  covered every picture. A click selects a chart only where no filled shape or picture
-  lies over it. One sheet has at most 100,000 of these objects, and one view of it
-  shows the topmost 10,000.
+  covered every picture. A click selects the picture or the chart that lies on top, and
+  the cell where that is a filled shape. One sheet has at most 100,000 of these objects,
+  and one view of it shows the topmost 10,000.
 - Spreadsheets: the text in shapes and text boxes shows, on the screen and in print, in
   the fonts, sizes and colours of its file or theme, with its line breaks, bullets,
   fields and the lines under and through it. It turns with its shape or stands upright,
@@ -553,10 +554,19 @@ are held stable regardless.
   have a link opens it in a new tab, or goes to the cells or the defined name in the
   workbook that it leads to: their sheet shows, and they are selected and in view. The
   pointer is a hand over a link, in the grid and on the pages. The click selects the cell
-  as well, and a drag only selects. As in documents, only web, mail and telephone links
-  open; one to a file, to a hidden sheet or to a name that is not there is no link. The
-  formula `HYPERLINK` makes a link too, if it is all of the formula of its cell and its
-  address can be worked out here. Not yet: the tip of a link.
+  or the picture as well, and a drag only selects. As in documents, only web, mail and
+  telephone links open; one to a file, to a hidden sheet or to a name that is not there is
+  no link. The formula `HYPERLINK` makes a link too, if it is all of the formula of its cell
+  and its address can be worked out here. Not yet: the tip of a link.
+- Spreadsheets: a picture in the grid can be selected and copied, as charts and the pictures
+  of documents and slides can, also one in a group. A click on it selected the cell below. A
+  flavor for the clipboard gets the kind `sml-object-image` for it. Not yet: a picture or a
+  chart in the view of pages.
+- Documents, spreadsheets and presentations: the line around a selected picture is around
+  that one alone. Where a file shows the same picture several times, it was around all of
+  them, in a document on every page.
+- The toolbar says "Copied the picture" or "Copied the chart" after such a copy. It said
+  "Copied 0 chars". In worker mode a copy of a chart has only its numbers, and it says so.
 - Presentations: each slide has the colours and the fonts of its own theme. Where a deck
   has more than one, as one that was put together from others, all slides had those of a
   single theme, and which one it was could change each time the deck was opened. A slide

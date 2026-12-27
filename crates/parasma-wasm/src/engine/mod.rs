@@ -68,6 +68,8 @@ pub(crate) mod raw_shape;
 /// Markup the parser keeps raw, read by local name, with its entities and
 /// character references decoded.
 pub(crate) mod raw_xml;
+/// The pictures and charts that a reader can select, in all three formats.
+pub(crate) mod selected;
 /// A DrawingML shape's geometry, fill, outline, line ends and shadow, read
 /// from its typed shape properties and style, and the paint that draws them
 /// in its frame: Word's shapes, text boxes and pictures, PowerPoint's

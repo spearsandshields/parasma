@@ -117,8 +117,8 @@ declare module "../bus" {
        * clamped target (opaque `(targetKind, targetA, targetB)` triple) +
        * the logical endpoints. plugin-clipboard reads this to extract the shape/cell
        * DocFragment (reusing the WML text/plain + text/html flavors). Absent for
-       * non-PML selections. A PML PICTURE object rides the existing `object` arm
-       * with `ObjectRef.kind === "picture"`.
+       * non-PML selections. A PICTURE of a slide or a sheet rides the existing
+       * `object` arm with `ObjectRef.kind === "picture"`.
        */
       pml?: {
         slide: number;
@@ -197,9 +197,9 @@ type CellHit = Extract<DocHit, { kind: "cell" }>;
 export type SelectionState =
   | { kind: "none" }
   | { kind: "text"; anchor: TextPos; focus: TextPos; dragging: boolean }
-  // A selected image object (outline-only, read-only, no
-  // drag span). Object-first z-order: a pointerdown over an image selects THIS
-  // instead of the text under it.
+  // A selected picture or chart (outline-only, read-only, no
+  // drag span). Object-first z-order: a pointerdown over it selects THIS
+  // instead of the text or the cell under it.
   | { kind: "object"; ref: ObjectRef }
   // An SML CELLS range (grid view only). A single rectangular
   // range from `anchor` to `focus`, with `active` the distinct active cell (the
@@ -214,8 +214,8 @@ export type SelectionState =
     }
   // A PML text span, CLAMPED to one shape/table-cell on one
   // slide. `target` is the opaque wire triple the engine round-trips.
-  // A PML PICTURE object rides the shared `object` kind (ObjectRef.kind ===
-  // "picture"). All kinds stay mutually exclusive.
+  // A PICTURE of a slide or a sheet rides the shared `object` kind
+  // (ObjectRef.kind === "picture"). All kinds stay mutually exclusive.
   | {
       kind: "pmlText";
       slide: number;
@@ -557,8 +557,7 @@ export function selectionPlugin(
   };
 
   /** Clear EVERY engine selection surface: `setSelection(null)` clears all
-   *  three selection kinds and `setSelectedObject(null)` both object cells —
-   *  two calls. */
+   *  three selection kinds and `setSelectedObject(null)` the object — two calls. */
   const clearAllEngine = (): void => {
     viewer.setSelection(null);
     viewer.setSelectedObject(null);
@@ -1032,7 +1031,7 @@ export function selectionPlugin(
     destroy(_ctx: KernelContext) {
       gestureSeq += 1;
       for (const u of unsubs.splice(0)) u();
-      clearAllEngine(); // every selection surface, both object cells
+      clearAllEngine();
       store.dispatch("reset", undefined);
     },
   };

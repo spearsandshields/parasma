@@ -1,6 +1,5 @@
 /**
- * Image flavors. Two producers for the
- * `wml-object-image` selection kind:
+ * Image flavors. Two producers for a selected picture ({@link isPicture}):
  *   - `image/png`  — the decoded INTRINSIC-resolution bitmap re-encoded to PNG
  *     (never a canvas-zoom screenshot), via the injected `PngEncoder`.
  *   - `text/html`  — an `<img src="data:…">` of the UNTOUCHED original bytes.
@@ -16,12 +15,13 @@
  * UNescaped (the same documented invariant as html.ts's validated style values).
  */
 import type { DocFragment, FragBlock } from "@parasma/core";
-import type {
-  CopyContext,
-  FlavorProvider,
-  ImageResolver,
-  PngEncoder,
-  SelectionKind,
+import {
+  isPicture,
+  type CopyContext,
+  type FlavorProvider,
+  type ImageResolver,
+  type PngEncoder,
+  type SelectionKind,
 } from "./types";
 import { sanitizeImageMime } from "./sanitize";
 import { imgDims } from "./html";
@@ -110,7 +110,7 @@ export async function buildImageResolver(
 /** image/png for a selected image object — as shown, or else the intrinsic bitmap re-encoded. */
 export const imagePngProvider: FlavorProvider = {
   mime: "image/png",
-  appliesTo: (k: SelectionKind) => k === "wml-object-image" || k === "pml-object-image",
+  appliesTo: isPicture,
   provide: async (_k: SelectionKind, ctx: CopyContext): Promise<Blob | null> => {
     const shown = await ctx.shown();
     if (shown) return shown.png;
@@ -130,7 +130,7 @@ export const imagePngProvider: FlavorProvider = {
  *  page, or else its original bytes (INTRINSIC dims). */
 export const imageHtmlProvider: FlavorProvider = {
   mime: "text/html",
-  appliesTo: (k: SelectionKind) => k === "wml-object-image" || k === "pml-object-image",
+  appliesTo: isPicture,
   provide: async (_k: SelectionKind, ctx: CopyContext): Promise<string | null> => {
     const shown = await ctx.shown();
     if (shown) {

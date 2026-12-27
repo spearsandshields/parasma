@@ -56,12 +56,12 @@ class FakeWasm {
   // ── object hit-test + outline setter ──────────────────────────────────────
   objectHitRaw: { surface: number; kind: string; key: string; rect: Rect } | null = null;
   readonly hitTestObjectCalls: unknown[][] = [];
-  readonly setSelectedObjectCalls: Array<{ surface: number; key: string } | null> = [];
+  readonly setSelectedObjectCalls: Array<{ surface: number; key: string; index: number } | null> = [];
   docHitTestObject(loc: DocLoc, x: number, y: number): unknown {
     this.hitTestObjectCalls.push([loc, x, y]);
     return this.objectHitRaw;
   }
-  docSetSelectedObject(obj: { surface: number; key: string } | null): void {
+  docSetSelectedObject(obj: { surface: number; key: string; index: number } | null): void {
     this.setSelectedObjectCalls.push(obj);
   }
 }
@@ -273,14 +273,14 @@ describe("Viewer selection wrapper (in-process)", () => {
     expect(await viewer.hitTestObject({ surface: 0 }, 0, 0)).toBeNull();
   });
 
-  it("setSelectedObject forwards {surface,key}; (null) forwards null", () => {
+  it("setSelectedObject forwards {surface,key,index}; (null) forwards null", () => {
     const wasm = new FakeWasm();
     const viewer = makeViewer(wasm);
-    const ref: ObjectRef = { page: 3, kind: "anchoredImage", key: "rIdA", index: 0 };
+    const ref: ObjectRef = { page: 3, kind: "anchoredImage", key: "rIdA", index: 2 };
 
     viewer.setSelectedObject(ref);
     viewer.setSelectedObject(null);
-    expect(wasm.setSelectedObjectCalls).toEqual([{ surface: 3, key: "rIdA" }, null]);
+    expect(wasm.setSelectedObjectCalls).toEqual([{ surface: 3, key: "rIdA", index: 2 }, null]);
   });
 
   it("setSelectedObject is a no-op (no throw) on a stale build", () => {

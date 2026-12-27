@@ -112,7 +112,7 @@ class FakeWasm {
   docSetSelection(sel: RecordedSel): void {
     this.setSelCalls.push(sel);
   }
-  docSetSelectedObject(obj: { surface: number; key: string } | null): void {
+  docSetSelectedObject(obj: { surface: number; key: string; index: number } | null): void {
     this.setObjCalls.push(obj);
   }
   docExtractRange(_sel: unknown): unknown {
@@ -231,7 +231,7 @@ describe("plugin-selection — PML text arm (anchor clamp)", () => {
       expect(s.ref).toEqual({ page: 0, kind: "picture", key: "img1", index: 0 });
     }
     // The unified object seam carried the slide + key.
-    expect(wasm.setObjCalls.at(-1)).toEqual({ surface: 0, key: "img1" });
+    expect(wasm.setObjCalls.at(-1)).toEqual({ surface: 0, key: "img1", index: 0 });
     expect(changed.at(-1)?.kind).toBe("object");
   });
 

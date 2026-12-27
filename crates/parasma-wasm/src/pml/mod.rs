@@ -57,6 +57,7 @@ use crate::engine::fonts::FontCache;
 use crate::engine::geom::{outside, trace_path};
 use crate::engine::images::{draw_picture, ImageBytes, PartBytes, PictureStyle};
 use crate::engine::paint::Painter;
+use crate::engine::selected::SelectedObject;
 use crate::engine::shape::{set_shape_fill_style, stroke_dashed, stroke_edge, ShapeFill, ShapePaint, AT_SHAPE};
 use crate::engine::text_body::BodyTheme;
 use crate::engine::text_lines::{count_places, lay, paint_text, BodyHighlight};
@@ -240,7 +241,7 @@ impl PmlRenderer {
         clip: Option<&crate::cull::Rect>,
         search: Option<&BodyHighlight>,
         selection: Option<&select::PmlSelection>,
-        selected_object: Option<&(usize, String)>,
+        selected_object: Option<&SelectedObject>,
     ) -> Result<(), JsValue> {
         let pages = pml_pages.borrow();
         let page = pages
@@ -294,7 +295,7 @@ impl PmlRenderer {
         // Each fires only when a selection/object is set for THIS slide, so a
         // no-selection render emits zero extra draws and stays byte-identical.
         select::paint_selection_pass(p, page, idx, selection, font_cache);
-        select::paint_object_outline_pass(p, page, idx, selected_object);
+        select::paint_object_outline_pass(p, page, selected_object);
         Ok(())
     }
 

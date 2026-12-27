@@ -4,13 +4,13 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::engine::displaylist::{landed, objects_with_effects, transform_at_each_cmd, DrawCmd, Matrix, RecordingPainter};
+use crate::engine::displaylist::{corners_of_each_rect, landed, objects_with_effects, recolor_of_each_image, transform_at_each_cmd, DrawCmd, Matrix, RecordingPainter};
 use crate::engine::fonts::FontCache;
+use crate::engine::selected::{ObjectHit, SelectedObject};
 use crate::engine::units::EMU_PER_PX;
 use crate::sml::grid::{gutter_dims, SheetPage};
 use crate::sml::objects::{Member, Placed, PlacedShape, What, MAX_IN_VIEW, MAX_OBJECTS};
 use crate::sml::{render, SmlRenderer};
-#[cfg(feature = "emf")]
 use crate::{LoadedDoc, Viewer};
 
 use super::look_tests::NS;
@@ -516,24 +516,67 @@ fn an_object_that_cannot_be_read_leaves_the_others() {
     assert_eq!(on_grid(&cells("H20"), &anchors.concat()), lie);
 }
 
-/// The key of the chart that a click on the middle of the cells B2 to D9 selects.
-fn clicked(anchors: &str) -> Option<String> {
-    let r = drawn(&cells("H20"), anchors);
+/// What a click selects at a point of the grid, by its columns and rows from the corner.
+fn clicked(r: &SmlRenderer, (cols, rows): (f64, f64)) -> Option<ObjectHit> {
     let fc = calibri_font_cache();
     let (gut_w, gut_h) = r.ensure_geom(0, &fc).expect("geometry").geom.gutters();
-    r.grid_chart_hit(0, gut_w + 2.5 * COL as f64, gut_h + 5.0 * ROW as f64, 0.0, 0.0, &fc).map(|hit| hit.0)
+    r.grid_object_hit(0, gut_w + cols * COL as f64, gut_h + rows * ROW as f64, 0.0, 0.0, &fc)
 }
 
 #[test]
-fn a_click_selects_the_chart_that_is_seen_there() {
+fn a_click_selects_the_picture_or_the_chart_that_is_seen_there() {
     let at = |what: &str| between((1, 1), (4, 9), what);
-    let chart = Some("chart::sml::0::rId2".to_string());
+    let clicked = |anchors: &str| clicked(&drawn(&cells("H20"), anchors), (2.5, 5.0)).map(|hit| (hit.kind, hit.key));
+    let chart = Some(("chart", "chart::sml::0::rId2".to_string()));
+    let picture = Some(("picture", "sml::0::rId1".to_string()));
     let framed = shape(&format!(r#"{RECT}<a:noFill/><a:ln w="9525">{}</a:ln>"#, solid(RED)), "");
     assert_eq!(clicked(&[at(&rect(RED)), at(CHART)].concat()), chart);
     assert_eq!(clicked(&[at(CHART), at(&rect(RED))].concat()), None);
-    assert_eq!(clicked(&[at(CHART), at(PICTURE)].concat()), None);
+    assert_eq!(clicked(&[at(CHART), at(PICTURE)].concat()), picture);
+    assert_eq!(clicked(&[at(PICTURE), at(CHART)].concat()), chart);
+    assert_eq!(clicked(&[at(PICTURE), at(&rect(RED))].concat()), None);
     assert_eq!(clicked(&[at(CHART), at(&framed)].concat()), chart, "a frame around it");
     assert_eq!(clicked(&at(&rect(RED))), None);
+}
+
+/// A sheet can show one picture several times. The click tells which is selected, one that
+/// is turned and one in a group among them, and only that is outlined.
+#[test]
+fn the_picture_that_was_clicked_is_outlined_and_no_other() {
+    let own = |rot: i64| PICTURE.replace("<xdr:spPr/>", &format!(r#"<xdr:spPr><a:xfrm rot="{rot}">{}</a:xfrm></xdr:spPr>"#, emu_box(0, 0, 122, 40)));
+    let grouped = group((0, 0, 122, 40), 0, (0, 0, 122, 40), "", &own(0));
+    let at = |col: u32, row: u32, what: &str| between((col, row), (col + 2, row + 2), what);
+    let anchors = [at(1, 1, PICTURE), at(4, 1, &own(1_800_000)), at(1, 6, &grouped)].concat();
+    let mut viewer = Viewer::new().expect("a viewer");
+    viewer.load_xlsx(workbook(&cells("H20"), &anchors)).expect("a workbook");
+    let drawn = |viewer: &Viewer| viewer.record_grid(0, 0.0, 0.0, 900.0, 600.0, 1.0).expect("grid");
+    let plain = drawn(&viewer);
+    let is_picture = |cmd: &DrawCmd| matches!(cmd, DrawCmd::DrawImage { .. });
+    let pictures: Vec<_> = corners_of_each_rect(&plain).into_iter().filter(|(cmd, _)| is_picture(cmd)).map(|(_, corners)| corners).collect();
+    assert_eq!(pictures.len(), 3);
+    for (nth, middle) in [(2.0, 2.0), (5.0, 2.0), (2.0, 7.0)].into_iter().enumerate() {
+        let LoadedDoc::Sml(sheets) = &viewer.loaded else { panic!("a workbook") };
+        let hit = clicked(sheets, middle).expect("a picture");
+        assert_eq!((&*hit.key, hit.index), ("sml::0::rId1", nth));
+        viewer.doc_set_selected_object_core(Some(SelectedObject { surface: 0, key: hit.key, index: hit.index }));
+        let selected = drawn(&viewer);
+        let lines = corners_of_each_rect(&selected).into_iter().filter(|(cmd, _)| matches!(cmd, DrawCmd::StrokeRect { .. }));
+        assert_eq!(lines.map(|(_, corners)| corners).collect::<Vec<_>>(), [pictures[nth]]);
+        viewer.doc_set_selected_object_core(None);
+        assert_eq!(drawn(&viewer), plain);
+    }
+}
+
+/// A copy of a picture has what the sheet shows of it, where its file does not.
+#[test]
+fn a_copy_of_a_picture_is_what_the_sheet_shows() {
+    let grey = PICTURE.replace(r#"r:embed="rId1"/>"#, r#"r:embed="rId1"><a:grayscl/></a:blip>"#);
+    let mut viewer = Viewer::new().expect("a viewer");
+    viewer.load_xlsx(workbook(&cells("H20"), &[between((1, 1), (3, 3), PICTURE), between((4, 1), (6, 3), &grey)].concat())).expect("a workbook");
+    let copy = |index| viewer.picture_as_shown(0, "sml::0::rId1", index);
+    assert_eq!(copy(0), None, "its file shows it");
+    let (cmds, size) = copy(1).expect("a drawing");
+    assert_eq!((recolor_of_each_image(&cmds), size), (vec![r#"{"gray":true}"#], (2.0 * COL as f64, 2.0 * ROW as f64)));
 }
 
 /// What a shape draws past its frame shows even if the frame does not.

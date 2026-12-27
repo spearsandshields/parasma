@@ -18,10 +18,12 @@ import type { Plugin } from "../registry";
 import type { KernelContext } from "../kernel-context";
 import {
   DEFAULT_BUDGETS,
+  isPicture,
   type CopyBudgets,
   type CopyContext,
   type FlavorMime,
   type FlavorProvider,
+  type PictureKind,
   type PngEncoder,
   type SelectionKind,
 } from "./flavors/types";
@@ -48,7 +50,7 @@ declare module "../commands" {
     "clipboard.serialize": () => Promise<CachedCopy | null>;
     "clipboard.extractSyncInProcess": () => CachedCopy | null;
     "clipboard.registerFlavor": (p: FlavorProvider) => void;
-    "clipboard.reportCopied": (arg: { seq: number; charCount: number }) => void;
+    "clipboard.reportCopied": (arg: { seq: number; charCount: number; mimes?: FlavorMime[] }) => void;
     "clipboard.reportError": (arg: { reason: string }) => void;
   }
 }
@@ -67,7 +69,8 @@ declare module "../bus" {
      * plugin is the SOLE emitter (the DOM adapter performs the write but emits
      * nothing itself). `kind` is the selection kind ("wml-text"), `mimes` the
      * flavors actually written (a failing provider omits its mime),
-     * `charCount` the text/plain length (for a "Copied N chars" toast). Policy
+     * `charCount` the text/plain length (for a "Copied N chars" toast), 0 for a
+     * picture, which has no text. Policy
      * "none" — a copy fires once; a late subscriber must not replay a stale copy.
      */
     "clipboard:copied": {
@@ -100,15 +103,14 @@ declare module "../bus" {
  *  cells range. */
 type CopySel =
   | { kind: "wml-text"; start: TextPos; end: TextPos }
-  | { kind: "wml-object-image"; ref: ObjectRef }
+  // A picture of any format (bytes/bitmaps are keyed by the image key for all).
+  | { kind: PictureKind; ref: ObjectRef }
   | { kind: "wml-object-chart"; ref: ObjectRef }
   | { kind: "sml-object-chart"; ref: ObjectRef }
   | { kind: "sml-range"; sheet: number; range: CellRange }
-  // A PML text span (one shape/cell) + a PML picture object.
-  // The picture reuses the WML image flavors (bytes/bitmaps are keyed by the
-  // image key for both); the text reuses the WML text/plain + text/html flavors.
-  | { kind: "pml-text"; slide: number; target: PmlTargetRef; start: TextPos; end: TextPos }
-  | { kind: "pml-object-image"; ref: ObjectRef };
+  // A PML text span (one shape/cell), which reuses the WML text/plain +
+  // text/html flavors.
+  | { kind: "pml-text"; slide: number; target: PmlTargetRef; start: TextPos; end: TextPos };
 
 /** An empty cells fragment (a non-SML selection / an unresolvable extract). */
 const EMPTY_CELL_FRAG: CellFragment = {
@@ -190,6 +192,7 @@ export function clipboardPlugin(viewer: ClipboardViewer, opts?: { encodePng?: Pn
    *  image seams. `fragment()` is empty for an object selection; `object()` is
    *  null for a text selection. */
   const makeContext = (s: CopySel): CopyContext => {
+    const picture = "ref" in s && isPicture(s.kind) ? s.ref : null;
     let frag: Promise<import("@parasma/core").DocFragment> | undefined;
     let cellFrag: Promise<CellFragment> | undefined;
     let obj: Promise<import("./flavors/types").ObjectImageInfo | null> | undefined;
@@ -225,25 +228,21 @@ export function clipboardPlugin(viewer: ClipboardViewer, opts?: { encodePng?: Pn
             : Promise.resolve(EMPTY_CELL_FRAG)),
       budgets,
       object: () =>
-        (obj ??=
-          s.kind === "wml-object-image" || s.kind === "pml-object-image"
-            ? viewer.objectInfo(s.ref)
-            : Promise.resolve(null)),
+        (obj ??= picture ? viewer.objectInfo(picture) : Promise.resolve(null)),
       imageOriginal: (relId: string) => viewer.imageOriginal(relId),
       imageBitmap: (relId: string) => viewer.imageBitmapFor(relId),
       shown: () =>
-        (shown ??=
-          s.kind === "wml-object-image" || s.kind === "pml-object-image"
-            ? viewer.pictureAsShown(s.ref, CHART_RASTER_SCALE).then(async (picture) => {
-                if (!picture) return null;
-                const { bitmap, wPx, hPx } = picture;
-                try {
-                  return { png: await encodePng(bitmap), wPx, hPx };
-                } finally {
-                  bitmap.close();
-                }
-              })
-            : Promise.resolve(null)),
+        (shown ??= picture
+          ? viewer.pictureAsShown(picture, CHART_RASTER_SCALE).then(async (drawn) => {
+              if (!drawn) return null;
+              const { bitmap, wPx, hPx } = drawn;
+              try {
+                return { png: await encodePng(bitmap), wPx, hPx };
+              } finally {
+                bitmap.close();
+              }
+            })
+          : Promise.resolve(null)),
       encodePng: (bmp: ImageBitmap) => encodePng(bmp),
       // The chart seams (WML inline + SML grid charts:
       // the SAME seams, keyed by the format-namespaced chart key). `chart()`
@@ -385,15 +384,16 @@ export function clipboardPlugin(viewer: ClipboardViewer, opts?: { encodePng?: Pn
             armPrime();
           } else if (e.kind === "object" && e.object) {
             // NEVER prime/cache image base64; the data-URL is built only at
-            // actual copy time on the primary path. A PML picture (kind:"picture")
-            // routes to the pml-object-image kind (same image flavors); a chart
+            // actual copy time on the primary path. A picture routes to the image
+            // flavors; a chart
             // (kind:"chart") routes to the chart flavors (png raster
-            // + html data-URL + data-TSV — all copy-time), split WML/SML on the
-            // key namespace (`chart::sml::…` = an xlsx grid chart) so the copied
+            // + html data-URL + data-TSV — all copy-time). Both split by format on the
+            // key namespace (`sml::…` = a picture of an xlsx grid, `chart::sml::…` = a
+            // chart of one) so the copied
             // kind is honest — the flavors themselves are IDENTICAL.
             sel =
               e.object.kind === "picture"
-                ? { kind: "pml-object-image", ref: e.object }
+                ? { kind: e.object.key.startsWith("sml::") ? "sml-object-image" : "pml-object-image", ref: e.object }
                 : e.object.kind === "chart"
                   ? e.object.key.startsWith("chart::sml::")
                     ? { kind: "sml-object-chart", ref: e.object }
@@ -469,11 +469,11 @@ export function clipboardPlugin(viewer: ClipboardViewer, opts?: { encodePng?: Pn
       // bus emitter, but the DOM adapter is the only piece that knows
       // whether the OS write LANDED (on ALL tiers, incl. tier-3 setData). It
       // calls these fire-and-forget commands AFTER the write resolves / rejects,
-      // so the "Copied N chars" flash reflects reality. `kind`/`mimes` are the
-      // current provider set (informational — the flash consumer reads charCount).
-        ctx.commands.register("clipboard.reportCopied", (arg: { seq: number; charCount: number }): void => {
+      // so the "Copied N chars" flash reflects reality. Without the `mimes` that were
+      // written, those of the current provider set stand for them.
+        ctx.commands.register("clipboard.reportCopied", (arg: { seq: number; charCount: number; mimes?: FlavorMime[] }): void => {
           const kind: SelectionKind = sel?.kind ?? "wml-text";
-          const mimes = providers.filter((p) => p.appliesTo(kind)).map((p) => p.mime);
+          const mimes = arg.mimes ?? providers.filter((p) => p.appliesTo(kind)).map((p) => p.mime);
           // Carry the SML copy cap so a truncated copy can
           // flash "Copied first N of M rows" instead of a silent clip.
           const cap =

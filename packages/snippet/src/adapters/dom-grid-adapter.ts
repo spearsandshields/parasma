@@ -341,8 +341,8 @@ export class DomGridAdapter {
       }),
       // The cell selection paints in-engine (paintGridViewport
       // reads the viewer's cell-selection state), so repaint the window on every
-      // selection edge. "object" repaints too: a selected embedded CHART's focus
-      // ring is an in-engine additive pass (xlsx embedded charts). Mode signal:
+      // selection edge. "object" repaints too: the outline of a selected picture or
+      // chart is an in-engine additive pass. Mode signal:
       // suppress cell-drag select in hand mode.
       this.kernel.bus.subscribe("selection:changed", (e) => {
         if (

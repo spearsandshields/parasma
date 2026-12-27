@@ -28,6 +28,7 @@ use crate::cull::Rect;
 use crate::engine::border::{stroke_styled, Edge, EdgeSide};
 use crate::engine::fonts::{self, FaceCache, FontCache};
 use crate::engine::paint::Painter;
+use crate::engine::selected::{outline, SelectedObject};
 use crate::engine::transform::{Mat, Xywh};
 use crate::engine::units::pt_to_px;
 
@@ -44,7 +45,7 @@ use super::icons;
 use super::look::Looks;
 use super::merges::MergeRegion;
 use super::model::{CellValue, HAlign, SheetFont};
-use super::objects::{in_view, PageObject, Shape, Shown};
+use super::objects::{in_view, with_key, PageObject, Shape, Shown};
 use super::page_setup::OnPaper;
 use super::sign::{PlacedSign, Sign};
 use super::slant;
@@ -1357,7 +1358,7 @@ pub(crate) fn paint_grid_viewport(
     font_cache: &FontCache,
     _bitmaps: &HashMap<String, ImageBitmap>,
     charts: &ChartPaint,
-    selected_object: Option<&str>,
+    selected_object: Option<&SelectedObject>,
     search: Option<&SearchHighlight>,
     cell_sel: Option<&super::select::CellSelPaint>,
     pane: Option<&PaneCtx>,
@@ -1560,7 +1561,7 @@ fn paint_grid_region(
     gut_h: f64,
     font_cache: &FontCache,
     charts: &ChartPaint,
-    selected_object: Option<&str>,
+    selected_object: Option<&SelectedObject>,
     search: Option<&SearchHighlight>,
     cell_sel: Option<&super::select::CellSelPaint>,
 ) -> Result<(), JsValue> {
@@ -1608,7 +1609,7 @@ fn paint_grid_region(
     let objects = in_view(&page.objects, &view, font_cache, search);
     paint_objects(p, &objects, (ox, oy), charts);
     // Per-quadrant clipped like everything above.
-    outline_selected(p, &objects, (ox, oy), selected_object);
+    outline_selected(p, &page.objects, (ox, oy), selected_object);
 
     // ── Cell selection — additive, inside the content clip.
     // Fires ONLY when a selection is set, so a no-selection render is byte-
@@ -1636,7 +1637,7 @@ pub(crate) fn paint_chart_sheet(
     (left, top, view_w, view_h): Xywh,
     font_cache: &FontCache,
     charts: &ChartPaint,
-    selected_object: Option<&str>,
+    selected_object: Option<&SelectedObject>,
     search: Option<&SearchHighlight>,
 ) {
     p.set_fill_style_str(CHART_SHEET_GROUND);
@@ -1656,30 +1657,19 @@ pub(crate) fn paint_chart_sheet(
     paint_objects(p, &shown, origin, charts);
     p.restore();
     // The chart is as large as the page, and so the line around it is half outside.
-    outline_selected(p, &shown, origin, selected_object);
+    outline_selected(p, objects, origin, selected_object);
 }
 
 const CHART_SHEET_GROUND: &str = "#d0d0d0";
 
-/// Outline the chart that is selected, if it is one of `shown` (read-only object style).
-/// Nothing else is painted for it, so without one the render is byte-identical.
-fn outline_selected(p: &dyn Painter, shown: &[Shown], origin: (f64, f64), selected_object: Option<&str>) {
-    let Some(key) = selected_object else { return };
-    for chart in shown.iter().filter(|shown| shown.object.chart() == Some(key)) {
-        let (x, y, w, h) = chart.object.frame;
-        p.save();
-        p.set_stroke_style_str(OBJECT_OUTLINE_COLOR);
-        p.set_line_width(OBJECT_OUTLINE_WIDTH_PX);
-        p.stroke_rect(origin.0 + x, origin.1 + y, w, h);
-        p.restore();
+/// Outline the one of `objects` that is selected, on a sheet whose content begins at
+/// `origin`. Without one nothing is painted, so the render is byte-identical.
+fn outline_selected(p: &dyn Painter, objects: &[PageObject], origin: (f64, f64), selected: Option<&SelectedObject>) {
+    let object = selected.and_then(|selected| with_key(objects, &selected.key).nth(selected.index));
+    if let Some(PageObject { frame: (x, y, w, h), turn, .. }) = object {
+        outline(p, (origin.0 + x, origin.1 + y, *w, *h), *turn);
     }
 }
-
-/// The selected-object outline (read-only, no handles).
-/// Locally duplicated from `wml::select` (module-private consts there) so a
-/// selected SML chart outlines in the SAME blue focus ring as a WML image/chart.
-const OBJECT_OUTLINE_COLOR: &str = "#3B82F6";
-const OBJECT_OUTLINE_WIDTH_PX: f64 = 2.0;
 
 /// Excel-green selection accent (cell selection). The range fill is translucent
 /// so cell text shows through; the active cell is left UN-tinted (Excel white

@@ -5,6 +5,7 @@ use super::deck_tests::{drawn, shape, slide, with_background, Parts, MAP};
 use super::{calibri_font_cache, CHART_PART};
 use crate::engine::displaylist::{corners_of_each_rect, landed, transform_at_each_cmd, DrawCmd};
 use crate::engine::fonts::FontCache;
+use crate::engine::selected::SelectedObject;
 use crate::engine::transform::tests::{assert_points, quarter_turned};
 use crate::engine::transform::Xywh;
 use crate::pml::links::link_at;
@@ -278,6 +279,24 @@ fn a_metafile_is_a_picture_a_fill_and_a_background() {
         assert_eq!(placeholders, [false, false, true]);
         let asked: Vec<_> = take_requests().into_iter().map(|(_, w, h)| (w, h)).collect();
         assert_eq!(asked, if name == "a.emf" { sizes.to_vec() } else { Vec::new() });
+    }
+}
+
+/// A slide can show one picture several times. The one that was clicked is outlined, and no
+/// other.
+#[test]
+fn the_picture_that_was_clicked_is_outlined_and_no_other() {
+    let pictures = pic((0, 0, 60, 40), "") + &pic((100, 0, 60, 40), "");
+    let viewer = viewer(&deck_with(("a.png", "a picture"), &slide(&pictures, "")));
+    let lines = || -> Vec<Xywh> {
+        let cmds = viewer.record_page(0, None).expect("the slide");
+        cmds.iter().filter_map(|cmd| if let DrawCmd::StrokeRect { x, y, w, h } = *cmd { Some((x, y, w, h)) } else { None }).collect()
+    };
+    assert_eq!(lines(), []);
+    for at in [0.0, 100.0] {
+        let hit = hit_test_object(&viewer.pml_pages.borrow()[0], at + 30.0, 20.0).expect("a picture");
+        viewer.doc_set_selected_object_core(Some(SelectedObject { surface: 0, key: hit.key, index: hit.index }));
+        assert_eq!(lines(), [(at, 0.0, 60.0, 40.0)]);
     }
 }
 

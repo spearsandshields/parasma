@@ -40,6 +40,7 @@
 //! that fixture's goldens); the resulting `git diff` is the review artifact. See
 //! `assert_golden` for why that asymmetry exists.
 
+use super::engine::selected::SelectedObject;
 use super::test_clock::processor_seconds;
 use super::wml::page::{GlyphStream, PageElement, PageLayout, PagedLine, PagedTableCell, PagedTableRow, PositionedTextBox};
 use super::wml::select::{Granularity, TextPos, NOTE_PARAS};
@@ -4982,7 +4983,7 @@ fn object_hit_test_survives_clear_image_bytes() {
         "precondition: image bytes present at load"
     );
     let before = hit_at().expect("hit before clearImageBytes");
-    assert_eq!(before.rel_id, rel);
+    assert_eq!(before.key, rel);
 
     // The memory optimization: free the raw bytes.
     viewer.clear_image_bytes();
@@ -4992,7 +4993,7 @@ fn object_hit_test_survives_clear_image_bytes() {
     );
     // …but the retained rel SET survives, so the object still hits (THE FIX).
     let after = hit_at().expect("hit AFTER clearImageBytes — bug 2 regression");
-    assert_eq!(after.rel_id, rel);
+    assert_eq!(after.key, rel);
     assert_eq!(after.kind, before.kind);
 }
 
@@ -24903,15 +24904,43 @@ fn a_picture_draws_in_the_colours_of_its_blip() {
 /// the commands, and the size next to that of the box it covers on the page. The pictures are
 /// found as a click on them finds them.
 fn copies_of_pictures(docx: Vec<u8>) -> Vec<Option<(Vec<crate::engine::displaylist::DrawCmd>, (f64, f64), (f64, f64))>> {
-    use crate::wml::select::{hit_test_object_impl, object_outline_rects};
+    use crate::wml::select::{hit_test_object_impl, object_rects};
     let v = layout(docx);
-    let boxes = object_outline_rects(&v.pages.borrow()[0], "rId40");
+    let boxes = object_rects(&v.pages.borrow()[0], "rId40");
     boxes.into_iter().map(|on_page| {
         let (x, y) = (on_page.x + on_page.w / 2.0, on_page.y + on_page.h / 2.0);
         let hit = hit_test_object_impl(&v.pages.borrow()[0], x, y, &|rel| rel == "rId40", &|_| false).expect("a click on it");
-        let (cmds, size) = v.picture_as_shown(0, &hit.rel_id, hit.index)?;
+        let (cmds, size) = v.picture_as_shown(0, &hit.key, hit.index)?;
         Some((cmds, size, (on_page.w, on_page.h)))
     }).collect()
+}
+
+/// A page can show one picture several times. The one that was clicked is outlined, and no
+/// other, inline or floating.
+#[test]
+fn the_picture_that_was_clicked_is_outlined_and_no_other() {
+    use crate::engine::displaylist::{corners_of_each_rect, DrawCmd};
+    use crate::wml::select::hit_test_object_impl;
+    for anchored in [false, true] {
+        let picture = picture_body(anchored, "");
+        let between = short_lines("L", 8);
+        let v = layout(picture_docx(&[&picture, &between, &with_xfrm(&picture, QUARTER_TURN), &between, &picture].map(String::as_str).concat()));
+        let corners = |keep: fn(&DrawCmd) -> bool| {
+            let cmds = v.record_page(0, None).expect("page 0");
+            corners_of_each_rect(&cmds).into_iter().filter(|(cmd, _)| keep(cmd)).map(|(_, corners)| corners).collect::<Vec<_>>()
+        };
+        let lines = || corners(|cmd| matches!(cmd, DrawCmd::StrokeRect { .. }));
+        let pictures = corners(|cmd| matches!(cmd, DrawCmd::DrawImage { .. }));
+        assert_eq!((pictures.len(), lines().len()), (3, 0), "anchored {anchored}");
+        for picture in pictures {
+            let (x, y) = ((picture[0].0 + picture[2].0) / 2.0, (picture[0].1 + picture[2].1) / 2.0);
+            let hit = hit_test_object_impl(&v.pages.borrow()[0], x, y, &|rel| rel == "rId40", &|_| false).expect("a click on it");
+            v.doc_set_selected_object_core(Some(SelectedObject { surface: 0, key: hit.key, index: hit.index }));
+            assert_eq!(lines(), [picture], "anchored {anchored}");
+        }
+        v.doc_set_selected_object_core(Some(SelectedObject { surface: 1, key: "rId40".into(), index: 0 }));
+        assert!(lines().is_empty(), "one on another page");
+    }
 }
 
 /// A copy of a picture that the document recolours is made of what the page draws of it, cut and
@@ -25180,7 +25209,7 @@ fn a_selected_turned_picture_is_tinted_and_outlined_turned() {
         let v = layout(picture_docx(&with_xfrm(&plain, QUARTER_TURN)));
         let (start, end) = (TextPos::new(0, 0), TextPos::new(0, 4));
         v.selection.set(Some((start, end)));
-        *v.selected_object.borrow_mut() = Some("rId40".into());
+        v.doc_set_selected_object_core(Some(SelectedObject { surface: 0, key: "rId40".into(), index: 0 }));
         let rec = RecordingPainter::new();
         v.paint_wml_page(0, &rec, None).expect("paint page 0");
         let cmds = rec.take();
@@ -29150,7 +29179,7 @@ fn a_header_lists_picture_bullet_reads_the_numbering_parts_relationship() {
 /// still a picture there.
 #[test]
 fn a_picture_bullet_is_no_picture_of_the_document() {
-    use crate::wml::select::{extract_range_impl, hit_test_object_impl, object_outline_rects, selection_rects_impl, TextPos};
+    use crate::wml::select::{extract_range_impl, hit_test_object_impl, object_rects, selection_rects_impl, TextPos};
     let body = p(
         r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#,
         &format!("{}{}", picture_drawing(false, ""), r("", "Item")),
@@ -29169,8 +29198,8 @@ fn a_picture_bullet_is_no_picture_of_the_document() {
         hit_test_object_impl(&pages[0], x + w / 2.0, y + h / 2.0, &|r: &str| images.contains(r), &|_: &str| false)
     };
     assert!(hit(*bullet).is_none(), "a click on the bullet selects nothing");
-    assert_eq!(hit(*picture).map(|h| (h.rel_id, h.kind)), Some(("rId40".to_owned(), "inlineImage")), "the picture is hit");
-    assert!(object_outline_rects(&pages[0], BULLET_PIC).is_empty(), "nothing outlines the bullet");
+    assert_eq!(hit(*picture).map(|h| (h.key, h.kind)), Some(("rId40".to_owned(), "inlineImage")), "the picture is hit");
+    assert!(object_rects(&pages[0], BULLET_PIC).is_empty(), "nothing outlines the bullet");
 
     let (start, end) = (TextPos::new(0, 0), TextPos::new(0, 4));
     let rects = selection_rects_impl(&pages[0], start, end);

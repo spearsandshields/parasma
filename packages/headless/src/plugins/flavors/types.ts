@@ -16,18 +16,23 @@ export type FlavorMime = "text/plain" | "text/html" | "image/png";
 
 /** The kind of selection being copied. WML text + image objects; the SML cells
  *  range (TSV + HTML `<table>`); PML shape/cell text (shares the WML text
- *  flavors) + PML pictures (share the image flavors); the WML inline-chart
- *  object (PNG + html data-URL + data-TSV); and the SML
+ *  flavors) + SML and PML pictures (share the image flavors, {@link isPicture});
+ *  the WML inline-chart object (PNG + html data-URL + data-TSV); and the SML
  *  grid chart object, which REUSES the WML chart flavors verbatim (the providers
  *  only read `ctx.chartKey` + the format-agnostic ctx seams). */
 export type SelectionKind =
   | "wml-text"
-  | "wml-object-image"
   | "wml-object-chart"
   | "sml-range"
   | "sml-object-chart"
   | "pml-text"
-  | "pml-object-image";
+  | PictureKind;
+
+/** The kinds of a selected picture, which all copy in the same way. */
+export type PictureKind = "wml-object-image" | "sml-object-image" | "pml-object-image";
+
+export const isPicture = (kind: SelectionKind): kind is PictureKind =>
+  kind === "wml-object-image" || kind === "sml-object-image" || kind === "pml-object-image";
 
 /** The retained ORIGINAL bytes of an embedded image. */
 export interface ImageOriginal {
