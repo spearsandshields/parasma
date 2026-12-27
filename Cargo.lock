@@ -203,8 +203,8 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "ooxml-codegen"
-version = "0.1.1-alpha.2.parasma.6"
-source = "git+https://github.com/spearsandshields/parasma-ooxml?tag=v0.1.1-alpha.2.parasma.6#28cee2639a1bd295e270dc7a7858f20d2db8befd"
+version = "0.1.1-alpha.2.parasma.7"
+source = "git+https://github.com/spearsandshields/parasma-ooxml?tag=v0.1.1-alpha.2.parasma.7#9e10f7d904082e9febc556cb286fb25929500e25"
 dependencies = [
  "serde",
  "serde_yaml",
@@ -213,8 +213,8 @@ dependencies = [
 
 [[package]]
 name = "ooxml-dml"
-version = "0.1.1-alpha.2.parasma.6"
-source = "git+https://github.com/spearsandshields/parasma-ooxml?tag=v0.1.1-alpha.2.parasma.6#28cee2639a1bd295e270dc7a7858f20d2db8befd"
+version = "0.1.1-alpha.2.parasma.7"
+source = "git+https://github.com/spearsandshields/parasma-ooxml?tag=v0.1.1-alpha.2.parasma.7#9e10f7d904082e9febc556cb286fb25929500e25"
 dependencies = [
  "base64",
  "ooxml-codegen",
@@ -226,8 +226,8 @@ dependencies = [
 
 [[package]]
 name = "ooxml-omml"
-version = "0.1.1-alpha.2.parasma.6"
-source = "git+https://github.com/spearsandshields/parasma-ooxml?tag=v0.1.1-alpha.2.parasma.6#28cee2639a1bd295e270dc7a7858f20d2db8befd"
+version = "0.1.1-alpha.2.parasma.7"
+source = "git+https://github.com/spearsandshields/parasma-ooxml?tag=v0.1.1-alpha.2.parasma.7#9e10f7d904082e9febc556cb286fb25929500e25"
 dependencies = [
  "ooxml-xml",
  "quick-xml",
@@ -236,9 +236,10 @@ dependencies = [
 
 [[package]]
 name = "ooxml-opc"
-version = "0.1.1-alpha.2.parasma.6"
-source = "git+https://github.com/spearsandshields/parasma-ooxml?tag=v0.1.1-alpha.2.parasma.6#28cee2639a1bd295e270dc7a7858f20d2db8befd"
+version = "0.1.1-alpha.2.parasma.7"
+source = "git+https://github.com/spearsandshields/parasma-ooxml?tag=v0.1.1-alpha.2.parasma.7#9e10f7d904082e9febc556cb286fb25929500e25"
 dependencies = [
+ "ooxml-xml",
  "quick-xml",
  "thiserror",
  "zip",
@@ -246,8 +247,8 @@ dependencies = [
 
 [[package]]
 name = "ooxml-pml"
-version = "0.1.1-alpha.2.parasma.6"
-source = "git+https://github.com/spearsandshields/parasma-ooxml?tag=v0.1.1-alpha.2.parasma.6#28cee2639a1bd295e270dc7a7858f20d2db8befd"
+version = "0.1.1-alpha.2.parasma.7"
+source = "git+https://github.com/spearsandshields/parasma-ooxml?tag=v0.1.1-alpha.2.parasma.7#9e10f7d904082e9febc556cb286fb25929500e25"
 dependencies = [
  "base64",
  "ooxml-codegen",
@@ -261,8 +262,8 @@ dependencies = [
 
 [[package]]
 name = "ooxml-sml"
-version = "0.1.1-alpha.2.parasma.6"
-source = "git+https://github.com/spearsandshields/parasma-ooxml?tag=v0.1.1-alpha.2.parasma.6#28cee2639a1bd295e270dc7a7858f20d2db8befd"
+version = "0.1.1-alpha.2.parasma.7"
+source = "git+https://github.com/spearsandshields/parasma-ooxml?tag=v0.1.1-alpha.2.parasma.7#9e10f7d904082e9febc556cb286fb25929500e25"
 dependencies = [
  "base64",
  "ooxml-codegen",
@@ -275,8 +276,8 @@ dependencies = [
 
 [[package]]
 name = "ooxml-wml"
-version = "0.1.1-alpha.2.parasma.6"
-source = "git+https://github.com/spearsandshields/parasma-ooxml?tag=v0.1.1-alpha.2.parasma.6#28cee2639a1bd295e270dc7a7858f20d2db8befd"
+version = "0.1.1-alpha.2.parasma.7"
+source = "git+https://github.com/spearsandshields/parasma-ooxml?tag=v0.1.1-alpha.2.parasma.7#9e10f7d904082e9febc556cb286fb25929500e25"
 dependencies = [
  "base64",
  "ooxml-codegen",
@@ -290,8 +291,8 @@ dependencies = [
 
 [[package]]
 name = "ooxml-xml"
-version = "0.1.1-alpha.2.parasma.6"
-source = "git+https://github.com/spearsandshields/parasma-ooxml?tag=v0.1.1-alpha.2.parasma.6#28cee2639a1bd295e270dc7a7858f20d2db8befd"
+version = "0.1.1-alpha.2.parasma.7"
+source = "git+https://github.com/spearsandshields/parasma-ooxml?tag=v0.1.1-alpha.2.parasma.7#9e10f7d904082e9febc556cb286fb25929500e25"
 dependencies = [
  "quick-xml",
  "serde",

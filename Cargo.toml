@@ -35,16 +35,16 @@ opt-level = 2
 # is tagged `v<version>`. To bump: tag the fork, then change the `tag` here on
 # every line. Switch back to crates.io once the patches are accepted upstream.
 [patch.crates-io]
-ooxml-opc = { git = "https://github.com/spearsandshields/parasma-ooxml", tag = "v0.1.1-alpha.2.parasma.6" }
-ooxml-xml = { git = "https://github.com/spearsandshields/parasma-ooxml", tag = "v0.1.1-alpha.2.parasma.6" }
-ooxml-wml = { git = "https://github.com/spearsandshields/parasma-ooxml", tag = "v0.1.1-alpha.2.parasma.6" }
-ooxml-sml = { git = "https://github.com/spearsandshields/parasma-ooxml", tag = "v0.1.1-alpha.2.parasma.6" }
-ooxml-dml = { git = "https://github.com/spearsandshields/parasma-ooxml", tag = "v0.1.1-alpha.2.parasma.6" }
+ooxml-opc = { git = "https://github.com/spearsandshields/parasma-ooxml", tag = "v0.1.1-alpha.2.parasma.7" }
+ooxml-xml = { git = "https://github.com/spearsandshields/parasma-ooxml", tag = "v0.1.1-alpha.2.parasma.7" }
+ooxml-wml = { git = "https://github.com/spearsandshields/parasma-ooxml", tag = "v0.1.1-alpha.2.parasma.7" }
+ooxml-sml = { git = "https://github.com/spearsandshields/parasma-ooxml", tag = "v0.1.1-alpha.2.parasma.7" }
+ooxml-dml = { git = "https://github.com/spearsandshields/parasma-ooxml", tag = "v0.1.1-alpha.2.parasma.7" }
 # PowerPoint (PresentationML). Patched because the parasma-wasm crate has an
 # optional `pml` feature that links ooxml-pml. Same tag as the sibling crates. Slide CONTENT is DrawingML (§20/§21), so this leans
 # on the already-patched ooxml-dml (dml-text armed by the `pml` feature).
-ooxml-pml = { git = "https://github.com/spearsandshields/parasma-ooxml", tag = "v0.1.1-alpha.2.parasma.6" }
-ooxml-omml = { git = "https://github.com/spearsandshields/parasma-ooxml", tag = "v0.1.1-alpha.2.parasma.6" }
+ooxml-pml = { git = "https://github.com/spearsandshields/parasma-ooxml", tag = "v0.1.1-alpha.2.parasma.7" }
+ooxml-omml = { git = "https://github.com/spearsandshields/parasma-ooxml", tag = "v0.1.1-alpha.2.parasma.7" }
 # Note: ooxml-omml is pulled in by sml/wml transitively only via optional
 # features we don't enable. Its patch is unnecessary right now; add back if
 # features expand later.

@@ -43,7 +43,12 @@ impl File {
     /// What its first page or sheet draws: the texts, and the colours that something is
     /// filled with.
     fn drawn(&self) -> Vec<String> {
-        let parts: Vec<(&str, &str)> = self.0.iter().map(|(name, xml)| (&**name, &**xml)).collect();
+        self.drawn_in(|xml| xml.as_bytes().to_vec())
+    }
+
+    /// The same where `encoded` gives the bytes of each part.
+    fn drawn_in(&self, encoded: impl Fn(&str) -> Vec<u8>) -> Vec<String> {
+        let parts: Vec<(&str, Vec<u8>)> = self.0.iter().map(|(name, xml)| (&**name, encoded(xml))).collect();
         let bytes = build_docx(&parts);
         let mut viewer = Viewer::new().expect("a viewer");
         load_test_fonts(&mut viewer);
@@ -193,6 +198,38 @@ fn the_parts_of_the_package_itself_can_have_a_prefix() {
         assert!(changed.0[1].1.starts_with("<ns0:Relationships xmlns:ns0="));
         assert_eq!(changed.text(), "whole");
     }
+}
+
+// ─── The encoding ───────────────────────────────────────────────────────────
+
+fn utf_16(xml: &str) -> Vec<u8> {
+    format!("\u{FEFF}{xml}").encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+/// Part 2 allows a part in UTF-16. XML 1.0 §4.3.3 has the declaration name any other
+/// encoding than UTF-8, and some programs write that of their system.
+#[test]
+fn a_part_can_be_in_another_encoding() {
+    for file in one_of_each() {
+        let file = file.with(|name, xml| (name.to_string(), xml.replace("whole", "S\u{e9}rie N\u{ba}")));
+        let shown = file.drawn();
+        assert!(shown.iter().any(|mark| mark.contains('\u{e9}')), "{shown:?}");
+        assert_eq!(file.drawn_in(utf_16), shown);
+        let latin = |xml: &str| format!(r#"<?xml version="1.0" encoding="ISO-8859-1"?>{xml}"#).chars().map(|c| u8::try_from(c).expect("in ISO-8859-1")).collect();
+        assert_eq!(file.drawn_in(latin), shown);
+    }
+}
+
+/// The check of the package sees the elements of such a part too: otherwise tables that nest
+/// too deep for the stack would go by it.
+#[test]
+fn a_part_in_another_encoding_is_checked_too() {
+    let nested = |levels: usize| "<w:tbl><w:tr><w:tc>".repeat(levels) + &paragraph("innermost") + &"</w:tc></w:tr></w:tbl>".repeat(levels);
+    let text = document(&(paragraph("before") + &nested(100))).drawn_in(utf_16).concat();
+    assert!(text.contains("before") && !text.contains("innermost"), "{text}");
+    let parts = [("a.xml", utf_16(&"<a>".repeat(300)))];
+    let checked = crate::package_limits::check(&build_docx(&parts), crate::package_limits::Holds::Text);
+    assert_eq!(checked, Err(crate::package_limits::PackageLimit::Depth { part: "a.xml".into() }));
 }
 
 // ─── References ─────────────────────────────────────────────────────────────

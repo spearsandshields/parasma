@@ -24,6 +24,9 @@
 //! is a slash. Whoever compares the names of entries compares those keys, or it would
 //! see another part than the reader does.
 //!
+//! XML in UTF-16, or in the ISO-8859-1 or windows-1252 that its declaration names, comes out
+//! of here in UTF-8 ([`xml_in_utf8`]). Whoever takes a part past this layer has to do that too.
+//!
 //! The rules of `repair/` read a package through this layer and write another one
 //! ([`super::repack`]): never keep an open package across them.
 
@@ -35,7 +38,7 @@ use ooxml_opc::{Package, Relationships};
 
 /// The fork's shared relationship-type URIs (`OFFICE_DOCUMENT`, `THEME`,
 /// `CHART`, …) — re-exported so the format modules stop re-spelling them.
-pub(crate) use ooxml_opc::{part_key, rel_type};
+pub(crate) use ooxml_opc::{part_key, rel_type, xml_in_utf8};
 
 #[cfg(test)]
 thread_local! {
@@ -82,7 +85,7 @@ impl<'a> OpcPackage<'a> {
     pub(crate) fn read_part_within(&mut self, path: &str, most: u64) -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         self.pkg.open_part(path).ok()?.take(most + 1).read_to_end(&mut bytes).ok()?;
-        (bytes.len() as u64 <= most).then_some(bytes)
+        (bytes.len() as u64 <= most).then(|| xml_in_utf8(bytes))
     }
 
     /// The names of all parts, as the archive has them.

@@ -36,6 +36,8 @@ use std::io::{self, Cursor, Write};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
+use crate::engine::opc::xml_in_utf8;
+
 /// Largest accepted inflated-to-compressed ratio for an entry past
 /// [`RATIO_FLOOR`]. Real XML parts compress roughly 5–30×, so 100 leaves margin.
 const MAX_RATIO: u64 = 100;
@@ -154,6 +156,8 @@ fn check_with(bytes: &[u8], holds: Holds, max_total: u64, max_xml: u64, max_weig
             // size: the parser gets none of it either.
             continue;
         }
+        // What the reader reads of it, or one in UTF-16 would hide its elements.
+        meter.part = xml_in_utf8(std::mem::take(&mut meter.part));
         let elements = Elements::of(&meter.part, holds, max_weight - weight);
         deepest = deepest.max(elements.deepest);
         if deepest > MAX_DEPTH {
