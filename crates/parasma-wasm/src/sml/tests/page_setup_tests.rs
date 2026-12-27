@@ -12,13 +12,14 @@ use crate::{LoadedDoc, Viewer};
 
 use super::calibri_font_cache;
 use super::look_tests::NS;
+use super::object_tests::THEME;
 use super::tab_tests::package;
 use super::window_tests::poll_ready;
 use super::STYLES;
 
 /// The part of a sheet that has a text of its own in each of so many rows and columns, which says
 /// them. A click on any of them goes to B2.
-fn sheet(rows: u32, cols: u32, rest: &str) -> String {
+pub(super) fn sheet(rows: u32, cols: u32, rest: &str) -> String {
     let cell = |row: u32, col: u32| format!(r#"<c r="{}{row}" t="str"><v>{row}|{col}</v></c>"#, col_letters(col));
     let rows: String = (1..=rows).map(|row| format!(r#"<row r="{row}">{}</row>"#, (1..=cols).map(|col| cell(row, col)).collect::<String>())).collect();
     let links = r#"<hyperlinks><hyperlink ref="A1:XFD1048576" location="S1!B2"/></hyperlinks>"#;
@@ -32,29 +33,29 @@ fn sheet_with(before: &str, rows: u32, cols: u32, rest: &str) -> String {
 
 const FIT: &str = r#"<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>"#;
 
-fn margins([left, right, top, bottom]: [&str; 4]) -> String {
+pub(super) fn margins([left, right, top, bottom]: [&str; 4]) -> String {
     format!(r#"<pageMargins left="{left}" right="{right}" top="{top}" bottom="{bottom}" header="0.3" footer="0.3"/>"#)
 }
 
 /// A workbook of these sheets, laid out as an app shows it.
-fn opened(sheets: &[String]) -> Viewer {
+pub(super) fn opened(sheets: &[String]) -> Viewer {
     let listed: String = (1..=sheets.len()).map(|n| format!(r#"<sheet name="S{n}" sheetId="{n}" r:id="rId{n}"/>"#)).collect();
     let book = format!(r#"<workbook xmlns="{NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>{listed}</sheets></workbook>"#);
     let mut viewer = Viewer::new().expect("viewer");
     viewer.font_cache = calibri_font_cache();
-    viewer.load_xlsx(package(&book, STYLES, sheets, &[])).expect("a workbook");
+    viewer.load_xlsx(package(&book, STYLES, sheets, &[("xl/theme/theme1.xml", THEME)])).expect("a workbook");
     poll_ready(sml(&viewer).run_layout(&viewer.sml_pages, &Cell::new(0), &viewer.font_cache, |_| Ok(()))).expect("layout");
     viewer
 }
 
-fn sml(viewer: &Viewer) -> &SmlRenderer {
+pub(super) fn sml(viewer: &Viewer) -> &SmlRenderer {
     let LoadedDoc::Sml(renderer) = &viewer.loaded else { panic!("a workbook") };
     renderer
 }
 
 /// What is drawn on a page, or in a window on it, each with where on the paper its zero is and at
 /// what scale.
-fn drawn(viewer: &Viewer, page: u32, window: Option<&Rect>) -> Vec<(DrawCmd, (f64, f64, f64))> {
+pub(super) fn drawn(viewer: &Viewer, page: u32, window: Option<&Rect>) -> Vec<(DrawCmd, (f64, f64, f64))> {
     let (mut now, mut kept) = ((window.map_or(0.0, |window| window.x0), window.map_or(0.0, |window| window.y0), 1.0), Vec::new());
     let mut place = |cmd: &DrawCmd| {
         match cmd {
@@ -218,7 +219,7 @@ fn a_match_is_marked_where_its_cell_is() {
 }
 
 /// The columns and the rows of each page of the first sheet, from the first to the last.
-fn cut(viewer: &Viewer) -> Vec<[(u32, u32); 2]> {
+pub(super) fn cut(viewer: &Viewer) -> Vec<[(u32, u32); 2]> {
     let count = viewer.sml_pages.borrow().len();
     (0..count).for_each(|page| sml(viewer).ensure_page(page, &viewer.sml_pages));
     let ends = |page: &SheetPage| [(page.first_col, page.first_col + page.col_rails.len() as u32 - 2), (page.row_numbers[0], page.row_numbers[page.row_numbers.len() - 1])];

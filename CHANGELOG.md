@@ -348,9 +348,11 @@ are held stable regardless.
 - Spreadsheets: the Pages view keeps the cells within the margins of each page. A page was
   filled as if it had none, so that its last rows and columns ran off the paper and were on
   no page at all. A large sheet has more pages now.
-- Spreadsheets: pictures in the headers and footers of a sheet show in the Pages view, and
-  so do watermarks, which are made of them. They lie below the cells. The first page and the
-  even ones can have others. The texts of headers and footers do not show yet.
+- Spreadsheets: the headers and footers of a sheet show in the Pages view, with the fonts,
+  sizes and colours of their file, the number of the page and of all pages, the name of the
+  sheet, and the date and the time at which the workbook was opened. The first page and the
+  even ones can have others, and pages can begin with another number than 1. Pictures in
+  them, such as watermarks, lie below the cells.
 - Spreadsheets: coloured cells next to each other show no thin lines between
   them or along their edges, at any zoom and wherever the sheet is scrolled to.
   Gridlines, borders and the frames of merged cells are sharp there too, and
@@ -500,7 +502,7 @@ are held stable regardless.
   As in Excel, its chart is as large as the printed page inside its margins, in the grid
   view in the middle of the window, and it can be selected and copied. The sheets after
   it have higher numbers than before. The zoom is the reader's, also where the file asks
-  for a chart as large as the window. Its header and footer do not show.
+  for a chart as large as the window.
 - Print: a page that has another shape than the first one, such as a standing page after
   a chart sheet, is made smaller to fit the paper. It ran on over a second page.
 - Spreadsheets: a sheet that the author has hidden has no tab, and a search of the

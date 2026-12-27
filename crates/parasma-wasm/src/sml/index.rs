@@ -48,6 +48,7 @@ use std::rc::Rc;
 use ooxml_sml::ext::{parse_worksheet, ResolvedSheet};
 
 use super::chart_sheet;
+use super::heads::Heads;
 use super::format::CellFormats;
 use super::heights::{given, Raiser, Raisers, RowHeights};
 use super::links::CellLinks;
@@ -196,7 +197,7 @@ impl SheetIndex {
         // Reuse the model's metadata extractors verbatim over a husk-backed
         // ResolvedSheet (no shared strings needed — the husk has no cells).
         let tab_color = worksheet.sheet_properties.as_ref().and_then(|p| p.tab_color.clone());
-        let prints = Rc::new(Prints::of(PageSetup::of(&worksheet, is_chart_sheet)));
+        let prints = Rc::new(Prints::of(PageSetup::of(&worksheet, is_chart_sheet), Heads::read(&worksheet, &formats.run_fonts)));
         let rs = ResolvedSheet::new(name.to_string(), worksheet, Vec::new());
         let col_runs = collect_col_runs(&rs);
         let (default_row_height_pt, default_col_width) = sheet_defaults(&rs);

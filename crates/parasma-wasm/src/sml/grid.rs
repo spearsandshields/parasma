@@ -27,7 +27,7 @@ use super::heights::RowHeights;
 use super::look::Looks;
 use super::merges::{MergeRegion, Merges, Outline, Walk};
 use super::model::{col_run, CellModel, CellText, CellValue, ColRun, ColWidth, RowData, SheetModel, ViewFlags};
-use super::heads::Head;
+use super::heads::PageHeads;
 use super::objects::{self, PageObject, Placed, SheetObject};
 use super::page_setup::{OnPaper, PageSetup, Scaling, PERCENT};
 use super::prints::{before, Prints, Stretch};
@@ -163,8 +163,7 @@ pub(crate) struct SheetPage {
     pub(crate) titles: Vec<((f64, f64), SheetPage)>,
     /// The place of its own cells, beside and below those.
     pub(crate) own_at: (f64, f64),
-    /// The pictures in its header and its footer.
-    pub(crate) heads: Rc<[Head]>,
+    pub(crate) heads: PageHeads,
     /// Its paper, and where on it all this is.
     pub(crate) on_paper: OnPaper,
 }
@@ -551,7 +550,7 @@ impl SheetPlan {
             objects: Rc::default(),
             titles: Vec::new(),
             own_at: (0.0, 0.0),
-            heads: Rc::default(),
+            heads: PageHeads::default(),
             on_paper: OnPaper::new(&self.prints.setup),
         }
     }
@@ -743,7 +742,7 @@ pub(crate) fn fill_plan_page<'a>(
         part
     };
     let mut page = part(band, (pp.r0, pp.r1), pp.y0, pp.content_h);
-    page.heads = plan.prints.heads_of(page_no);
+    page.heads = plan.prints.heads.on_page(page_no, plan.pages.len(), &plan.name, book.now());
     let above = plan.title_rows(page_no).map(|rows| (rows, plan.heights.between(1, rows.0), plan.heights.between(rows.0, rows.1 + 1)));
     let above = above.filter(|(.., height)| *height > 0.0);
     let beside = band.titles.as_deref().filter(|titles| titles.content_w > 0.0);

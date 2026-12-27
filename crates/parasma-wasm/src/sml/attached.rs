@@ -19,7 +19,7 @@ use ooxml_xml::{RawXmlElement, RawXmlNode};
 use super::controls::{bar, caption_sides, Control, Slider, FACE, LINE_AT, SIZE_PT};
 use super::drawings::image_key;
 use super::format::CellFont;
-use super::heads::{is_head, Heads, MOST_HEADS};
+use super::heads::{is_head, MOST_HEADS};
 use super::model::{MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
 use super::notes::{tags, Tag};
 use super::objects::{place_between, AnchorPoint, Common, Place, Shape, SheetObject, What};
@@ -80,7 +80,7 @@ impl SmlRenderer {
                 repeated += if again { xml.len() } else { 0 };
                 Some((path, xml))
             };
-            if let Some((path, xml)) = part(pkg, &tail.heads.drawing) {
+            if let Some((path, xml)) = part(pkg, &tail.of_heads) {
                 let (types, shapes) = shapes(&xml, MOST_HEADS, &|open| open.tag.attr("id").is_some_and(is_head));
                 let rels = pkg.rels(&path);
                 let mut key = |id: &str| {
@@ -89,7 +89,9 @@ impl SmlRenderer {
                     pictures.add(pkg, (&path, &rel.target), &key, &mut self.images);
                     Some(key)
                 };
-                heads.push((own, tail.heads.pictures(&shapes, &VmlShapeTypes::new(&types), &mut key)));
+                let mut with_pictures = (*index.prints.heads).clone();
+                with_pictures.take_pictures(&shapes, &VmlShapeTypes::new(&types), &mut key);
+                heads.push((own, Rc::new(with_pictures)));
             }
 
             let Some((path, xml)) = part(pkg, &tail.drawing) else { continue };
@@ -209,7 +211,8 @@ struct Tail {
     /// Such a place is in EMU and goes before the one in the shape, which is in pixels: the two
     /// differ where the screen that wrote them had others.
     places: HashMap<u32, Place>,
-    heads: Heads,
+    /// The relationship to the drawing with the pictures of the headers and footers.
+    of_heads: String,
 }
 
 impl Tail {
@@ -225,7 +228,8 @@ impl Tail {
                 tail.places.extend(shape.zip(anchor.as_ref().and_then(|anchor| place_between(anchor, None))));
             }
             b"pageSetup" => tail.prints_notes = tag.attr("cellComments") == Some("asDisplayed"),
-            _ => tail.heads.take(xml, &tag),
+            b"legacyDrawingHF" => tail.of_heads = tag.attr("id").unwrap_or_default().to_string(),
+            _ => {}
         });
         tail
     }

@@ -521,7 +521,7 @@ impl SheetModel {
             tables: Default::default(),
             rules: Default::default(),
             sparks: Default::default(),
-            prints: Rc::new(Prints::of(PageSetup::of(sheet.worksheet(), false))),
+            prints: Rc::new(Prints::of(PageSetup::of(sheet.worksheet(), false), Default::default())),
             objects: Rc::default(),
         }
     }

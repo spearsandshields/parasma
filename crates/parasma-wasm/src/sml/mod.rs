@@ -358,7 +358,8 @@ impl SmlRenderer {
         let mut prints = Prints::read(&book.after_sheets);
         for index in &mut indexes {
             if let Some(named) = prints.remove(&index.place) {
-                index.prints = Prints { setup: index.prints.setup.clone(), ..named }.into();
+                let Prints { areas, rows, cols, .. } = named;
+                index.prints = Prints { areas, rows, cols, ..(*index.prints).clone() }.into();
             }
         }
         let names = names::Names::new(&indexes, &book, &tables);

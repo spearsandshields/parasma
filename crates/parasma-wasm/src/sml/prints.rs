@@ -1,6 +1,6 @@
 //! What of a sheet its workbook wants on paper, by two names that Excel gives (§18.2.5): the
 //! areas that are printed (`_xlnm.Print_Area`), and the rows and columns that are on every page
-//! once more (`_xlnm.Print_Titles`). With it go the pictures around them ([`super::heads`]).
+//! once more (`_xlnm.Print_Titles`). With it goes what is around them ([`super::heads`]).
 //!
 //! The standard has no more than these two names. What stands here is what they are for in Excel,
 //! and nothing of it was compared with Excel. Declared:
@@ -15,7 +15,7 @@ use std::rc::Rc;
 use crate::engine::raw_xml::decode_char_refs;
 
 use super::formula::{quoted, LONGEST};
-use super::heads::Head;
+use super::heads::Heads;
 use super::index::{attr_val, text_at};
 use super::links::{area, defined_names};
 use super::merges::MergeRegion;
@@ -39,15 +39,15 @@ pub(crate) struct Prints {
     /// The rows and the columns that each page after them has once more.
     pub(super) rows: Option<Stretch>,
     pub(super) cols: Option<Stretch>,
-    /// The pictures in the headers and footers of the first page, of the odd ones and of the
-    /// even ones. Set by `SmlRenderer::read_attached`: they are in a part of their own.
-    pub(super) heads: [Rc<[Head]>; 3],
+    /// The headers and footers. `SmlRenderer::read_attached` adds their pictures, which are in a
+    /// part of their own.
+    pub(super) heads: Rc<Heads>,
 }
 
 impl Prints {
     /// Those of a sheet that no name is for.
-    pub(super) fn of(setup: PageSetup) -> Self {
-        Prints { setup: Rc::new(setup), ..Prints::default() }
+    pub(super) fn of(setup: PageSetup, heads: Heads) -> Self {
+        Prints { setup: Rc::new(setup), heads: Rc::new(heads), ..Prints::default() }
     }
 
     /// What the names say of the sheets, by their places in the workbook. `names` is the markup after the list
@@ -80,11 +80,6 @@ impl Prints {
             }
         }
         found
-    }
-
-    /// The pictures of the page at the place `page_no`, from 0 on.
-    pub(super) fn heads_of(&self, page_no: usize) -> Rc<[Head]> {
-        self.heads[if page_no == 0 { 0 } else { 1 + page_no % 2 }].clone()
     }
 
     /// The areas that are printed of a sheet that has something last in the row and the column

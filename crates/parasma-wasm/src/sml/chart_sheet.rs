@@ -5,10 +5,7 @@
 //! ([`super::page_setup`]) and is laid out anew in it. The size that its anchor names does not
 //! count. The window shows that part of the page alone, in its real size.
 //!
-//! Declared:
-//! - `sheetView@zoomToFit` (§18.3.1.86) is not followed, as the zoom is the reader's.
-//! - Of the header and the footer only the pictures are on the page ([`super::heads`]), as on
-//!   that of a worksheet.
+//! Declared: `sheetView@zoomToFit` (§18.3.1.86) is not followed, as the zoom is the reader's.
 
 use super::index::{next_tag, tag_name};
 

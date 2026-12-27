@@ -5,11 +5,11 @@ use std::collections::HashSet;
 use std::iter::once;
 use std::rc::Rc;
 
-use ooxml_sml::types::{Font, FontScheme, RichString, RichTextRunProperties};
+use ooxml_sml::types::{Color, Font, FontScheme, RichString, RichTextRunProperties};
 
 use crate::engine::raw_xml::decode_char_refs;
 
-use super::format::{CellFont, MAX_RECORDS};
+use super::format::{CellFont, AUTOMATIC, MAX_RECORDS};
 use super::index::attr_val;
 use super::model::{ColorCtx, SheetFont, MAX_NAME};
 use super::text::{read_runs, CellString};
@@ -79,6 +79,25 @@ impl RunFonts {
         self.known.borrow().iter().map(|font| font.face.family.clone()).collect()
     }
 
+    /// The font of the Normal style, in the automatic colour.
+    pub(super) fn plain(&self) -> CellFont {
+        CellFont::read(&Font::default(), &self.normal, &self.colors)
+    }
+
+    /// The colour `#RRGGBB` that `color` is in this workbook.
+    pub(super) fn color(&self, color: &Color) -> String {
+        self.colors.or(Some(color), AUTOMATIC)
+    }
+
+    /// `font` as one of those that were read.
+    pub(super) fn keep(&self, font: CellFont) -> Option<Rc<CellFont>> {
+        let mut known = self.known.borrow_mut();
+        if !known.contains(&font) && known.len() < MAX_RECORDS {
+            known.insert(Rc::new(font.clone()));
+        }
+        known.get(&font).cloned()
+    }
+
     /// The family of a run that names `family` and a `scheme`.
     ///
     /// Measured in Excel for Mac: the theme's font counts then, and not the name beside it.
@@ -111,11 +130,7 @@ impl RunFonts {
         if let Some(scheme) = &properties.scheme {
             font.face.family = self.family(&font.face.family, scheme.value).to_string();
         }
-        let mut known = self.known.borrow_mut();
-        if !known.contains(&font) && known.len() < MAX_RECORDS {
-            known.insert(Rc::new(font.clone()));
-        }
-        known.get(&font).cloned()
+        self.keep(font)
     }
 
     /// A shared or an inline string (§18.4.8, §18.3.1.53) with its runs.

@@ -188,10 +188,7 @@ pub(crate) fn paint_sheet_page_clipped(
     }
 
     // ── The pictures of the header and the footer, below all else ─────────────
-    let (left, _, width, _) = setup.room;
-    for head in &*page.heads {
-        head.paint(p, (left, left + width), page_h);
-    }
+    page.heads.paint_pictures(p, &page.on_paper);
 
     // From here on the coordinates are those of the content, if it is scaled.
     let is_scaled = *scale != 1.0;
@@ -231,7 +228,7 @@ pub(crate) fn paint_sheet_page_clipped(
     if is_scaled {
         p.restore();
     }
-    Ok(())
+    page.heads.paint_texts(p, &page.on_paper, charts.theme, font_cache)
 }
 
 /// Paint the own cells of a page, or a part of its titles, with the first cell at `origin`, and
