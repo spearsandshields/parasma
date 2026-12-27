@@ -12,7 +12,8 @@ use crate::engine::transform::Mat;
 /// MODIFYWORLDTRANSFORM modes (MS-EMF §2.1.24 ModifyWorldTransformMode).
 const MWT_IDENTITY: u32 = 1;
 const MWT_LEFTMULTIPLY: u32 = 2;
-const MWT_RIGHTMULTIPLY: u32 = 4;
+const MWT_RIGHTMULTIPLY: u32 = 3;
+const MWT_SET: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum HAlign {
@@ -39,8 +40,7 @@ pub(crate) enum GdiObject {
 pub(crate) struct Dc {
     pub cur_pt: PointL,
     pub map: MapState,
-    /// World transform as a column-vector `Mat` (SETWORLDTRANSFORM replaces it;
-    /// MODIFYWORLDTRANSFORM composes into it — see `super::render`).
+    /// World transform as a column-vector `Mat`, which [`DcStack::follow`] sets and changes.
     pub world: Mat,
     pub pen: LogPen,
     pub brush: LogBrush,
@@ -153,6 +153,7 @@ impl DcStack {
                     // column-vector world·xform; RIGHTMULTIPLY inverts.
                     MWT_LEFTMULTIPLY => dc.world.compose(&xf),
                     MWT_RIGHTMULTIPLY => xf.compose(&dc.world),
+                    MWT_SET => xf,
                     _ => dc.world,
                 };
             }

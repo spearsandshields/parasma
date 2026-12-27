@@ -516,6 +516,23 @@ fn composition_order_world_then_map_then_place() {
     );
 }
 
+/// MS-EMF §2.1.24: nothing, before the world in force, after it, and in its place. Programs set the
+/// same world by two records, of which the second is of the last kind.
+#[test]
+fn a_world_is_changed_the_way_its_record_says() {
+    let start = |mode: u32| {
+        let world = |scale: f32, x: f32| [scale, 0.0, 0.0, scale, x, 0.0].map(b_f32).concat();
+        let ops = drawn(|w| {
+            w.record(records::EMR_SETWORLDTRANSFORM, &world(2.0, 10.0));
+            w.record(records::EMR_MODIFYWORLDTRANSFORM, &[world(1.0, 5.0), b_u32(mode).to_vec()].concat());
+            w.record(records::EMR_MOVETOEX, &[1, 0].map(b_i32).concat());
+            w.record(records::EMR_LINETO, &[9, 0].map(b_i32).concat());
+        }, &FontCache::new());
+        ops.iter().find_map(|op| if let Op::MoveTo(x, _) = op { Some(x / 2.0) } else { None }).expect("where the line begins")
+    };
+    assert_eq!([1, 2, 3, 4].map(start), [1.0, 22.0, 17.0, 6.0]);
+}
+
 // ── (4) DIB decode: 2×2 24bpp bottom-up ─────────────────────────────────────
 #[test]
 fn decodes_bottom_up_24bpp_dib() {
