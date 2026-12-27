@@ -353,6 +353,19 @@ pub(crate) fn logical_text_of(items: &[Item]) -> String {
         .collect()
 }
 
+/// Write into each of a paragraph's `items` that is no text of it where in the
+/// text it stands: behind all that comes before it.
+pub(crate) fn place_items(items: &mut [Item]) {
+    let mut cursor = 0;
+    for item in items {
+        if item.char_start == CHAR_START_SENTINEL {
+            item.place_in_text = cursor;
+        } else {
+            cursor = item.char_start + item.char_len;
+        }
+    }
+}
+
 /// The paragraph's logical-order runs WITH
 /// style, built from the SAME pre-pack `items` that seed `logical_text` (shared
 /// byte basis). Non-sentinel items become TEXT runs (`char_len > 0`, text sliced
@@ -625,7 +638,8 @@ pub(crate) fn merge_spans(mut spans: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
 /// (its items already laid out left-to-right per segment). Cluster-snapped at
 /// consumption (inherent in `x_to_byte_local`). Outside all item boxes →
 /// the geometrically-nearest item edge, never a logical-neighbour walk.
-/// A sentinel item resolves to para-start (byte 0).
+/// An item that is no text resolves to its place in it, a list number to the
+/// paragraph's start.
 fn resolve_x_on_line(line: &PagedLine, x: f64) -> TextPos {
     let para = line.para;
     // Track the nearest item edge in case x falls in a gap / off the ends.
@@ -640,7 +654,7 @@ fn resolve_x_on_line(line: &PagedLine, x: f64) -> TextPos {
             let right = left + it.width;
             let byte_at = |local_x: f64| -> u32 {
                 if it.char_start == CHAR_START_SENTINEL {
-                    0 // A hit on a synthesized item snaps to para-start.
+                    Some(it.place_in_text).filter(|&place| place != CHAR_START_SENTINEL).unwrap_or(0)
                 } else {
                     it.char_start + x_to_byte_local(it, local_x) as u32
                 }
@@ -778,9 +792,14 @@ fn selection_tints(page: &PageLayout, start: TextPos, end: TextPos) -> Vec<Place
             for (left, it) in items_with_left(seg) {
                 let width = it.width;
                 if it.char_start == CHAR_START_SENTINEL {
-                    // A synthesized item is painted when the covered range
-                    // includes byte 0 of the paragraph.
-                    if lo == 0 && hi > 0 {
+                    // It is tinted where a copy has it (`build_frag_para`): its
+                    // place is in the range or at one of its ends. A list number
+                    // is where the range has the paragraph's start.
+                    let covered = match it.place_in_text {
+                        CHAR_START_SENTINEL => lo == 0 && hi > 0,
+                        place => start != end && (lo..=hi).contains(&place),
+                    };
+                    if covered && width > 0.0 {
                         // Highlight-hug fix — an INLINE
                         // OBJECT item (image or chart) highlights with its OBJECT
                         // BOX (`inline_image_box`, the painted bitmap box, turned

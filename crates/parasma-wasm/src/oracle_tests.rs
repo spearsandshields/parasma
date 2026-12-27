@@ -22210,6 +22210,35 @@ fn a_note_is_copied_with_its_mark() {
     }
 }
 
+/// A note's mark, a picture and an equation in a line have their place in its text: a
+/// selection over them tints them with it, wherever it starts, one beside them does
+/// not, and a click on one finds that place.
+#[test]
+fn a_mark_and_a_picture_in_the_text_are_selected_with_it() {
+    let equation = r#"<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>y</m:t></m:r></m:oMath>"#;
+    for (what, thing) in [("a mark", note_ref("footnote", 1, false)), ("a picture", picture_drawing(false, "")), ("an equation", equation.to_owned())] {
+        let body = p("", &[&r("", "first second"), &*thing, &r("", "third"), &thing, &r("", "fourth fifth")].concat());
+        let v = layout(noted_docx(15, "", &[&p("", &r("", "note"))], &body));
+        let page = v.pages.borrow()[0].clone();
+        let tints = |(start, end)| {
+            let mut spans: Vec<(f64, f64)> = crate::wml::select::selection_rects_impl(&page, start, end).iter().map(|t| (t.x, t.x + t.w)).collect();
+            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert!(spans.windows(2).all(|two| two[1].0 - two[0].1 < 0.6), "{what}: a gap in {spans:?}");
+            (spans[0].0, spans.last().unwrap().1)
+        };
+        let is = |got: (f64, f64), want: (f64, f64), which: &str| assert!((got.0 - want.0).abs() < 0.6 && (got.1 - want.1).abs() < 0.6, "{what}, {which}: {got:?} for {want:?}");
+        let [first, second, third, fourth, fifth] = ["first", "second", "third", "fourth", "fifth"].map(|word| place_of(&v, word));
+        is(tints(dragged(&v, "second", "fourth")), (second.1, fourth.2), "over both");
+        is(tints(dragged(&v, "first", "first")), (first.1, first.2), "before them");
+        is(tints(dragged(&v, "fifth", "fifth")), (fifth.1, fifth.2), "behind them");
+        is(tints(dragged(&v, "third", "third")), (second.2, fourth.1), "between them, with both");
+
+        let click = |x| v.hit_text(0, (x, third.3), None, Granularity::Char).expect("text").0;
+        assert_eq!(click((second.2 + third.1) / 2.0).byte as usize, "first second".len(), "{what}");
+        assert_eq!(click((third.2 + fourth.1) / 2.0).byte as usize, "first secondthird".len(), "{what}");
+    }
+}
+
 /// Each word of a note is found by a drag over it, tinted where it stands and copied
 /// once: in merged cells and in tables in a table that go on over pages, in
 /// right-to-left text, and in hundreds of notes that each page numbers afresh.

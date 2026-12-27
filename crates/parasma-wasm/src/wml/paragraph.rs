@@ -660,9 +660,10 @@ pub(crate) fn layout_paragraph(
 
     // Capture ParaMeta HERE: after collect_items, BEFORE the
     // numbering-marker insert, so `logical_text` shares the exact byte basis of
-    // every item's `char_start`/`char_len`. Read-only fold gated entirely on
-    // `Some`; never mutates `items` (byte-identity).
+    // every item's `char_start`/`char_len`. Gated entirely on `Some`; it only
+    // writes into `items` where in that text the others stand.
     let para_id = if let Some(cap) = capture {
+        crate::wml::select::place_items(&mut items);
         let logical_text = crate::wml::select::logical_text_of(&items);
         // Capture the logical-order runs WITH style HERE,
         // where `items` is live post-`collect_items`, pre-marker-insert, sharing

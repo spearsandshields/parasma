@@ -554,7 +554,12 @@ reader notices first:
   numbers of a list or a table style is loaded. Such text was drawn in a
   fallback font. Text in Arial Black is bold where that font is not at hand.
 - **Documents, selection and marks**: a click or a drag in a table, or in text
-  in columns, selects the text under the pointer. It selected text of the
+  in columns, selects the text under the pointer. A picture, an equation or a
+  note's number in a line is highlighted when the selection has it, and a drag
+  can end on it. They were highlighted when the paragraph's first letter was
+  selected, wherever they stood, and a drag that ended on one selected from
+  there back to the start of the paragraph. In a
+  table or in columns, a click selected text of the
   first cell or column level with it. Marks on the line of a picture or an
   equation are where the line is, and a search match in a filled text box,
   shape or group is marked. The mark was painted under the fill.

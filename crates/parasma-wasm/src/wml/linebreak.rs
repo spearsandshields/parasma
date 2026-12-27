@@ -2374,9 +2374,8 @@ pub(crate) struct Item {
     /// through `pack_lines` AND `bidi_reorder_line`, whose split gives each
     /// piece its own part of the span — a painted item in VISUAL order still
     /// carries its LOGICAL start. `CHAR_START_SENTINEL` for items NOT born in `collect_items`
-    /// (numbering markers, images, footnote refs, page breaks): hit-test on a
-    /// sentinel snaps to para-start (byte 0), `selectionRects` paints it when the
-    /// covered range includes byte 0. Additive like `comment_ids` — never touches
+    /// (numbering markers, images, footnote refs, page breaks): `place_in_text`
+    /// says where those are. Additive like `comment_ids` — never touches
     /// geometry, invisible to the oracle `geometry_dump`.
     pub(crate) char_start: u32,
     /// Byte length of this item's LOGICAL span, stamped as
@@ -2386,6 +2385,11 @@ pub(crate) struct Item {
     /// collected), so the logical span must NOT be re-derived from the possibly-
     /// mutated `text.len()`. `0` for sentinel items.
     pub(crate) char_len: u32,
+    /// Where in the logical text an item is that is no text of it, such as a
+    /// picture or a note's mark: a click on it finds that place, and a selection
+    /// that has the place has it (`select::place_items`). The sentinel for a
+    /// text's, which has a span, and for a list number, which is the paragraph's.
+    pub(crate) place_in_text: u32,
     /// This item's bidi embedding-level parity (`level % 2 == 1`),
     /// stamped in `bidi_reorder_line`, which also stores a shaped item's
     /// glyphs in that direction, but not a left-to-right list number's. The
@@ -2450,6 +2454,7 @@ impl Default for Item {
             char_len: 0,
             rtl: false,
             line_order: 0,
+            place_in_text: CHAR_START_SENTINEL,
             explicit: Explicits::default(),
             rtl_run: false,
             list_number: None,
@@ -2490,6 +2495,8 @@ impl Item {
             comment_ids, char_start, char_len, rtl, explicit, rtl_run, list_number, join,
             // The order the text reads in, which the spans give already.
             line_order: _,
+            // Told by the spans too.
+            place_in_text: _,
         } = self;
         // This item's contribution to the GLYPH stream, emitted here (not
         // in a second walk) so `shaped` and `math` are read by the SAME
