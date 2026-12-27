@@ -90,30 +90,16 @@ function makeFakeHandle() {
 let fake = makeFakeHandle();
 let bootGate: Promise<void> = Promise.resolve();
 vi.mock("@parasma/snippet/headless", async () => ({
-  // The real session (framework-neutral, imports only the mocked core).
+  // The real session (framework-neutral).
   createViewerSession: (await import("../../snippet/src/viewer-session")).createViewerSession,
   createHeadlessViewer: vi.fn(async () => {
     await bootGate;
     return fake.h;
   }),
 }));
-vi.mock("@parasma/core", () => ({
-  // Real-shaped sniff: ZIP magic = supported; anything else = null.
-  sniffKind: (b: Uint8Array) => (b[0] === 0x50 && b[1] === 0x4b ? "word" : null),
-  sniffCompoundFile: () => null,
-  UnsupportedFormatError: class UnsupportedFormatError extends Error {
-    constructor(name?: string) {
-      super(`${name ?? "bytes"} is not a previewable format`);
-      this.name = "UnsupportedFormatError";
-    }
-  },
-}));
-
 import { useParasma } from "./use-parasma";
-import { UnsupportedFormatError } from "@parasma/core";
 
 const zipBytes = () => new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]);
-const junkBytes = () => new Uint8Array([1, 2, 3, 4]);
 const fakeEl = () => ({ ownerDocument: {} }) as unknown as HTMLElement;
 
 async function flushMicro(n = 4) {
@@ -150,14 +136,18 @@ describe("useParasma", () => {
     expect(p.handle.value).toBe(null);
   });
 
-  it("status machine: sniff-reject is a typed error BEFORE the engine; success walks idle→loading→ready", async () => {
+  it("status machine: what the viewer refuses is an error; success walks idle→loading→ready", async () => {
     const scope = effectScope();
     const p = scope.run(() => useParasma(ref(fakeEl())))!;
     await flushMicro();
 
-    await expect(p.load(junkBytes(), "x.bin")).rejects.toBeInstanceOf(UnsupportedFormatError);
+    const refusal = new Error("x.bin is not a previewable format");
+    const refused = expect(p.load(zipBytes(), "x.bin")).rejects.toBe(refusal);
+    await flushMicro();
+    fake.failLoad(refusal);
+    await refused;
     expect(p.status.value).toBe("error");
-    expect(fake.h.load).not.toHaveBeenCalled();
+    expect(p.error.value).toBe(refusal);
 
     const done = p.load(zipBytes(), "a.docx");
     await flushMicro();

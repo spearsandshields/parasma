@@ -242,8 +242,10 @@ describe("plugin-loader", () => {
     const errors: unknown[] = [];
     kernel.bus.subscribe("loader:error", (e) => errors.push(e));
 
-    await expect(kernel.exec("loader.open", new Uint8Array([1]))).rejects.toBe("Could not find EOCD");
-    await expect(kernel.exec("loader.open", new Uint8Array([2]))).rejects.toBe("Could not find EOCD");
+    // Cut off after the name of its main part.
+    const broken = new TextEncoder().encode("PK\x03\x04word/document.xml");
+    await expect(kernel.exec("loader.open", broken)).rejects.toBe("Could not find EOCD");
+    await expect(kernel.exec("loader.open", broken)).rejects.toBe("Could not find EOCD");
     for (let i = 0; i < 6; i++) await Promise.resolve();
 
     expect(errors).toEqual(["Could not find EOCD", "Could not find EOCD"]);

@@ -267,9 +267,10 @@ reader notices first:
 - **Presentations, links** on shapes, pictures and words work, those to a web
   or mail address and those to another slide. Links that run a program or a
   macro do nothing.
-- **Files with a password** say so, and so do those under rights management or
-  in an old binary format (`.doc`, `.xls`, `.ppt`). The viewer called them a
-  broken ZIP or said nothing. It still asks for no password.
+- **Files with a password** say so, and so do those under rights management, in
+  an old binary format (`.doc`, `.xls`, `.ppt`) or in no format that the viewer
+  knows. The viewer called them a broken ZIP, and the Vue and React adapters
+  left the page empty. It still asks for no password.
 - **The comments panel** can be used with the keyboard: Tab goes to a comment
   and Enter to its place. The comment that was chosen last has a frame, and a
   panel with thousands of comments opens at once.

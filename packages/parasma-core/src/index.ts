@@ -1729,8 +1729,10 @@ export class Viewer {
     // received the rejection) so one failed load doesn't poison later switches.
     // Branch on the detected format. docx, xlsx and pptx are all ZIP packages;
     // the names of the parts, read from the ZIP's directory, tell them apart
-    // without unzipping (./formats). An unknown ZIP goes to the docx parser
-    // for the real error.
+    // without unzipping (./formats). What no format claims goes to the docx
+    // parser: a document can keep its parts in unusual folders, or have a few
+    // bytes before its ZIP. If the parser finds none in it, the file is in no
+    // known format, which says more than what the parser stumbled over.
     // CSV routes through the browser-side converter into the same xlsx path
     // (Excel-style import: the engine needs zero CSV knowledge).
     // Claim this load's generation SYNCHRONOUSLY, before queueing on the chain.
@@ -1755,6 +1757,7 @@ export class Viewer {
       loadBytes = csvToXlsx(new TextDecoder().decode(loadBytes));
       isXlsx = true;
     }
+    const unknown = packageKind === null && !isXlsx;
     // worker:"auto" — a SYNCHRONOUS `#autoRoute` gate INSIDE
     // the chain callback. When false (the default, absent/false/true/fn/{url}
     // worker), the else arm is the EXACT current dispatch expression — no route,
@@ -1778,7 +1781,10 @@ export class Viewer {
             : dispatch(),
     );
     this.#loadChain = run.catch(() => {});
-    return run;
+    if (!unknown) return run;
+    return run.catch(() => {
+      throw new UnsupportedFormatError(name);
+    });
   }
 
   /**

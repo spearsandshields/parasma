@@ -52,15 +52,10 @@ function makeFakeHandle() {
 }
 let fake = makeFakeHandle();
 vi.mock("@parasma/snippet/headless", async () => ({
-  // The real session (framework-neutral, imports only the mocked core).
+  // The real session (framework-neutral).
   createViewerSession: (await import("../../snippet/src/viewer-session")).createViewerSession,
   createHeadlessViewer: vi.fn(async () => fake.h),
 }));
-vi.mock("@parasma/core", () => ({
-  sniffKind: () => "word",
-  UnsupportedFormatError: class extends Error {},
-}));
-
 import { MiniViewer } from "../examples/mini-viewer";
 import miniSource from "../examples/mini-viewer.ts?raw";
 

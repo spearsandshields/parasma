@@ -220,14 +220,11 @@ export const supportedFormats: readonly SupportedFormat[] = [
 
 /**
  * Classify bytes the way `load()` routes them. `null` = no recognizable
- * signature (not an Office package, not CSV-like) — the caller can
- * reject early with {@link UnsupportedFormatError} instead of feeding the
- * engine bytes it will reject with a parse error.
+ * signature (not an Office package, not CSV-like).
  *
- * Note the deliberate asymmetry with `load()`: load() falls through unknown
- * ZIPs to the docx parser (which surfaces the real error); sniffKind reports
- * `word` only for a package that looks like a document, so a ZIP that is none
- * of the three reads as `null` here.
+ * Note the deliberate asymmetry with `load()`: that one tries such bytes as a
+ * document, for a package can keep its parts in unusual folders, and rejects
+ * with {@link UnsupportedFormatError} if they are none.
  */
 export function sniffKind(bytes: Uint8Array): DocumentKind | null {
   return sniffPackageKind(bytes) ?? (sniffIsCsv(bytes) ? "excel" : null);
@@ -247,7 +244,7 @@ export class UnsupportedFormatError extends Error {
         "password-protected": `${file} is protected with a password, so it cannot be shown`,
         "rights-managed": `${file} is protected by rights management, so it cannot be shown`,
         "legacy-binary": `${file} is in the old binary format of Office (.doc, .xls, .ppt), which cannot be shown`,
-        unrecognized: fileName ? `${fileName} is not a previewable format` : "not a previewable format",
+        unrecognized: `${file} is not a previewable format`,
       }[reason],
     );
     this.name = "UnsupportedFormatError";

@@ -34,22 +34,23 @@ ceiling: [`examples/mini-viewer.ts`](https://github.com/spearsandshields/parasma
 
 `p.status`: `idle → loading → ready | error`; back to `loading` on the next
 `load()`. A superseded in-flight load never fires its tail (no stale
-`ready`/`error`). `unload()` → `idle`. Unrecognizable bytes reject with the
-typed `UnsupportedFormatError` before reaching the engine; `sniffKind` and
-`supportedFormats` are exported for pickers and dispatch shells.
+`ready`/`error`). `unload()` → `idle`. `sniffKind` and `supportedFormats` are
+exported for pickers and dispatch shells, which can turn a file away before the
+viewer has it.
 
 Error taxonomy (three classes, three surfaces):
-1. **Unsupported bytes** — `load()` rejects with `UnsupportedFormatError`
-   before the engine runs; branch "unsupported" vs "broken" UI on
-   `instanceof`. Its `reason` says why: `"password-protected"`,
-   `"rights-managed"` (only the people it was given to can open it),
-   `"legacy-binary"` (`.doc`, `.xls`, `.ppt`) or `"unrecognized"`. The stage
-   tells the reader the first three itself. It stays empty for the last one.
+1. **Unsupported bytes** — `load()` rejects with `UnsupportedFormatError`;
+   branch "unsupported" vs "broken" UI on `instanceof`. Its `reason` says why:
+   `"password-protected"`, `"rights-managed"` (only the people it was given to
+   can open it), `"legacy-binary"` (`.doc`, `.xls`, `.ppt`) or
+   `"unrecognized"`, for a file in no format that the viewer knows. The stage
+   tells the reader as well.
 2. **Load failure** (corrupt/unparseable document) — `load()` rejects,
-   `status === "error"`, `p.error` holds the engine's rejection.
-3. **Runtime engine errors after a successful load** (worker death, panic) —
-   the handle's `error` event (`@error` on the component); the rendered view
-   stays as-is and `p.status` does not change.
+   `status === "error"`, `p.error` holds the engine's rejection. The
+   component has this class and the first one as `@error`.
+3. **An engine that stops after a successful load** — the `enginePanic` event
+   of the handle's `viewer`. The stage tells the reader, and `p.status` does
+   not change.
 
 ## Recipes
 

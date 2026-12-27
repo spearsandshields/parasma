@@ -76,22 +76,10 @@ vi.mock("@parasma/snippet/headless", async () => ({
     return f.h;
   }),
 }));
-vi.mock("@parasma/core", () => ({
-  sniffKind: (b: Uint8Array) => (b[0] === 0x50 && b[1] === 0x4b ? "word" : null),
-  sniffCompoundFile: () => null,
-  UnsupportedFormatError: class UnsupportedFormatError extends Error {
-    constructor(name?: string) {
-      super(`${name ?? "bytes"} is not a previewable format`);
-      this.name = "UnsupportedFormatError";
-    }
-  },
-}));
-
 import { useParasma, type UseParasmaResult } from "./use-parasma";
 import { ParasmaViewer } from "./parasma-viewer";
 
 const zipBytes = () => new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]);
-const junkBytes = () => new Uint8Array([1, 2, 3, 4]);
 
 let container: HTMLElement;
 let root: Root;
@@ -193,15 +181,21 @@ describe("useParasma", () => {
     expect(p.error).toBeNull();
   });
 
-  it("unsupported bytes reject before the engine and set status error", async () => {
+  it("a file that the viewer refuses rejects and sets status error", async () => {
     let p!: UseParasmaResult;
     await render(createElement(Probe, { onResult: (r) => (p = r) }));
     await settle();
+    const refusal = new Error("x.bin is not a previewable format");
+    let refused!: Promise<void>;
     await act(async () => {
-      await expect(p.load(junkBytes(), "x.bin")).rejects.toMatchObject({ name: "UnsupportedFormatError" });
+      refused = expect(p.load(zipBytes(), "x.bin")).rejects.toBe(refusal);
+    });
+    await act(async () => {
+      fakes[0].failLoad(refusal);
+      await refused;
     });
     expect(p.status).toBe("error");
-    expect(fakes[0].h.load).not.toHaveBeenCalled();
+    expect(p.error).toBe(refusal);
   });
 
   it("keeps the result's identity until the snapshot or handle changes", async () => {

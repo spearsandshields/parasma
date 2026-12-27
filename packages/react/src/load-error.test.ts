@@ -86,7 +86,7 @@ it("the element tells it once too, for the src that it has and for one that it g
   expect(errors).toHaveLength(2);
 });
 
-it("the component tells it once for a source, and once again for the next one", async () => {
+it("the component tells a source once, its reader too, and the next one once again", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const root = createRoot(document.body);
   const errors: unknown[] = [];
@@ -96,7 +96,8 @@ it("the component tells it once for a source, and once again for the next one", 
       await settle();
     });
   await show(new Uint8Array());
-  expect(errors).toHaveLength(1);
+  expect(errors).toEqual(["no document"]);
+  expect(document.querySelector("[data-error] .ps-error-msg")?.textContent).toBe("no document");
   await show(new Uint8Array());
   expect(errors).toHaveLength(2);
   await act(async () => root.unmount());

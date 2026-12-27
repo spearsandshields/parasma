@@ -35,18 +35,13 @@ function makeFakeHandle() {
 let fake = makeFakeHandle();
 const bootRoots: Element[] = [];
 vi.mock("@parasma/snippet/headless", async () => ({
-  // The real session (framework-neutral, imports only the mocked core).
+  // The real session (framework-neutral).
   createViewerSession: (await import("../../snippet/src/viewer-session")).createViewerSession,
   createHeadlessViewer: vi.fn(async (config: { root: Element }) => {
     bootRoots.push(config.root);
     return fake.h;
   }),
 }));
-vi.mock("@parasma/core", () => ({
-  sniffKind: (b: Uint8Array) => (b[0] === 0x50 ? "word" : null),
-  UnsupportedFormatError: class extends Error {},
-}));
-
 import { ParasmaViewer } from "./parasma-viewer";
 import type { UseParasmaReturn } from "./use-parasma";
 
@@ -109,6 +104,24 @@ describe("<ParasmaViewer>", () => {
     app.unmount();
     await flush();
     expect(fake.h.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells each file that cannot be shown once", async () => {
+    const host = document.createElement("div");
+    const source = ref(zip());
+    const errors: unknown[] = [];
+    const app = createApp({
+      setup: () => () => h(ParasmaViewer, { source: source.value, onError: (e: unknown) => errors.push(e) }),
+    });
+    const refusal = new Error("not a previewable format");
+    fake.h.load.mockRejectedValue(refusal);
+    app.mount(host);
+    await flush();
+    expect(errors).toEqual([refusal]);
+    source.value = zip();
+    await flush();
+    expect(errors).toEqual([refusal, refusal]);
+    app.unmount();
   });
 
   it("v-model:page echoes engine changes up and pushes prop changes down", async () => {

@@ -12,8 +12,9 @@ import { Viewer, sniffKind, supportedFormats } from "@parasma/core";
 
 `load()` tells an Office file that it cannot show from a broken one: it rejects
 with an `UnsupportedFormatError`, whose `reason` is `"password-protected"`,
-`"rights-managed"` (only the people it was given to can open it) or
-`"legacy-binary"` (`.doc`, `.xls`, `.ppt`).
+`"rights-managed"` (only the people it was given to can open it),
+`"legacy-binary"` (`.doc`, `.xls`, `.ppt`) or `"unrecognized"`, for a file in no
+format that it knows.
 
 The package ships a WebAssembly binary (`dist/wasm/`) fetched at runtime via
 `import.meta.url`, so the consuming app's bundler must serve it as a static

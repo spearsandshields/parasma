@@ -376,11 +376,13 @@ describe("plugin-fonts", () => {
     const viewer = makeViewer(wasm);
     const kernel = await bootKernelWith(viewer);
 
-    await expect(kernel.exec("loader.open", new Uint8Array([1]))).rejects.toBe("Could not find EOCD");
+    // Cut off after the name of its main part.
+    const broken = new TextEncoder().encode("PK\x03\x04word/document.xml");
+    await expect(kernel.exec("loader.open", broken)).rejects.toBe("Could not find EOCD");
     for (let i = 0; i < 6; i++) await Promise.resolve();
     expect(await kernel.exec("fonts.status")).toBe("error");
 
-    await expect(kernel.exec("loader.open", new Uint8Array([2]))).rejects.toBe("Could not find EOCD");
+    await expect(kernel.exec("loader.open", broken)).rejects.toBe("Could not find EOCD");
     for (let i = 0; i < 6; i++) await Promise.resolve();
     const st = (await kernel.exec("fonts.status")) as string;
     expect(st).not.toBe("loading"); // the stuck-spinner state

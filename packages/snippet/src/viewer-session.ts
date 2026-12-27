@@ -18,7 +18,7 @@
  * unchanged fields keep their identity. Engine objects are held, never
  * copied or proxied.
  */
-import { sniffCompoundFile, sniffKind, UnsupportedFormatError, type Comment, type DocumentKind } from "@parasma/core";
+import type { Comment, DocumentKind } from "@parasma/core";
 import type { SearchScope, SheetInfo, ToolMode } from "@parasma/headless";
 import type { PrintOptions } from "./print";
 import type { CommentPlace, FormulaCell, HeadlessViewerHandle } from "./types";
@@ -326,21 +326,11 @@ export function createViewerSession(options: ViewerSessionOptions = {}): ViewerS
   }
 
   async function load(bytes: ArrayBuffer | Uint8Array, name?: string): Promise<void> {
-    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    // Early typed rejection: bytes with NO recognizable signature never reach
-    // the engine — "unsupported" and "broken" become different states. A file
-    // with a password or an old binary one goes on to the viewer, which refuses
-    // it with the same class of error and tells the reader why.
-    if (sniffKind(u8) === null && (sniffCompoundFile(u8) ?? "unrecognized") === "unrecognized") {
-      const e = new UnsupportedFormatError(name);
-      set({ error: e, status: "error" });
-      throw e;
-    }
     const h = await ready;
     const seq = ++loadSeq;
     set({ status: "loading", error: null, truncatedAt: null });
     try {
-      await h.load(u8, name);
+      await h.load(bytes, name);
       if (seq !== loadSeq) return; // superseded or disconnected: no stale tail
       set({ status: "ready" });
       if (options.initialViewState) applyViewState(options.initialViewState);
