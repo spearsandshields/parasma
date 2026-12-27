@@ -12,6 +12,8 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::engine::raw_xml::decode_char_refs;
+
 use super::formula::{quoted, LONGEST};
 use super::heads::Head;
 use super::index::{attr_val, text_at};
@@ -45,7 +47,8 @@ impl Prints {
     pub(super) fn read(names: &[u8]) -> HashMap<usize, Prints> {
         let mut found: HashMap<usize, Prints> = HashMap::new();
         for (tag, at) in defined_names(names) {
-            let Some(name) = attr_val(tag, "name").and_then(|name| name.strip_prefix("_xlnm.")) else { continue };
+            let name = decode_char_refs(attr_val(tag, "name").unwrap_or(""));
+            let Some(name) = name.strip_prefix("_xlnm.") else { continue };
             let is_area = name.eq_ignore_ascii_case("Print_Area");
             if !is_area && !name.eq_ignore_ascii_case("Print_Titles") {
                 continue;

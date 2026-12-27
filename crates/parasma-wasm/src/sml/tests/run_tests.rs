@@ -168,7 +168,7 @@ fn the_page_asks_for_the_fonts_of_runs() {
     let named = |name: &str, scheme: &str| format!(r#"<r><rPr><rFont val="{name}"/>{scheme}</rPr><t>x</t></r>"#);
     let [major, minor, none] = ["major", "minor", "none"].map(|scheme| format!(r#"<scheme val="{scheme}"/>"#));
     let table = [named("Georgia", "") + &named("Verdana", &major)];
-    let cells = [named("Tahoma", ""), named("Courier New", &minor), named("Meiryo", &minor), named("Impact", &none)];
+    let cells = [named("Tahoma", ""), named("Courier New", &minor), named("Meiryo", &minor), named("Impact", &none), named("B&amp;W &#x53;ans", "")];
     let r = |cells: &[String]| {
         let cells: String = cells.iter().zip('A'..).map(|(runs, col)| cell(&format!("{col}1"), 0, runs)).collect();
         book(&table, &format!(r#"<sheetData><row r="1">{cells}</row></sheetData>"#))
@@ -178,7 +178,7 @@ fn the_page_asks_for_the_fonts_of_runs() {
     let mut asked = r(&cells).font_families();
     asked.sort();
     asked.retain(|name| name != "Courier New");
-    assert_eq!(asked, ["Arial", "Calibri", "Cambria", "Corbel", "Georgia", "Impact", "Meiryo", "Tahoma"]);
+    assert_eq!(asked, ["Arial", "B&W Sans", "Calibri", "Cambria", "Corbel", "Georgia", "Impact", "Meiryo", "Tahoma"]);
 }
 
 /// Seen in Excel for Mac: a word with a colour of its own keeps it under a rule.

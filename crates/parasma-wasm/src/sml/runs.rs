@@ -178,10 +178,11 @@ impl<'a> RunFamilies<'a> {
     pub(super) fn tag(&mut self, name: &[u8], tag: &[u8]) {
         let value = || attr_val(std::str::from_utf8(tag).ok()?, "val");
         let family = match name {
-            b"rFont" => value().unwrap_or("").trim(),
-            b"scheme" => value().and_then(|scheme| self.fonts.names(scheme.parse().ok()?)).map_or("", |names| &names[0]),
+            b"rFont" => ooxml_xml::unescape(value().unwrap_or("")),
+            b"scheme" => value().and_then(|scheme| self.fonts.names(scheme.parse().ok()?)).map_or("", |names| &names[0]).into(),
             _ => return,
         };
+        let family = family.trim();
         let is_name = !family.is_empty() && family.len() <= MAX_NAME;
         if is_name && self.found.len() < MOST_FAMILIES && !self.found.iter().any(|found| found == family) {
             self.found.push(family.to_string());

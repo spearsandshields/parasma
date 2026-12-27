@@ -91,7 +91,7 @@ fn only_the_area_that_the_workbook_names_is_on_paper() {
     let whole = on_paper(&printed(&[]));
     assert_eq!(whole.len(), 6);
     assert_eq!([&whole[0], &whole[5]], [&page("ABCDEFGHIJKL", 1, 2, 52), &page("MNOPQRST", 105, 106, 120)]);
-    let r = printed(&[("Print_Area", "S1!$C$5:$E$9")]);
+    let r = printed(&[("Print&#95;Area", "S1!$C$5:$E$9")]);
     assert_eq!(on_paper(&r), [page("CDE", 5, 6, 9)]);
     let texts = drawn(&pages(&r).borrow()[0]);
     assert!(texts.iter().any(|(text, ..)| text == "105.03") && !texts.iter().any(|(text, ..)| text == "105.02" || text == "110.03"), "{texts:?}");

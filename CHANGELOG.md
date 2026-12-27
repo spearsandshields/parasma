@@ -1379,7 +1379,8 @@ are held stable regardless.
   It was missing where the element around it has an attribute, as most texts of a document
   have, and from the comments, the chart titles and the conditional formats of a workbook,
   and an object placed with such numbers lay in the wrong place or was left out.
-- A font of a theme or a chart whose name has an `&` in it is loaded and used.
+- A font whose name has an `&` in it is loaded and used in themes, in charts and in cells with
+  more than one font.
 - Documents: one whose part with the styles or the properties is missing or damaged opens
   without them. It was refused.
 - Documents: a font used only in a text box, a shape or a group, in a

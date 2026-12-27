@@ -745,8 +745,9 @@ pub(super) fn attr_bool(tag: &str, name: &str, unless: bool) -> bool {
 
 /// The value of attribute `name` in a start tag, walking attributes properly
 /// (whole-name match, prefix-tolerant, single- or double-quoted values).
-/// Returns the RAW value text (entities undecoded: the targeted attrs are
-/// numeric).
+/// Returns the value as it is written. Whoever takes a name or a text from it reads the
+/// references in it (`decode_char_refs`). Declared: a number, an address or one of the
+/// standard's own words is known only without any.
 pub(super) fn attr_val<'t>(tag: &'t str, name: &str) -> Option<&'t str> {
     let b = tag.as_bytes();
     // Skip "<name" (or "</name").
