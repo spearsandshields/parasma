@@ -18,6 +18,7 @@ export {
   supportedFormats,
   UnsupportedFormatError,
   type SupportedFormat,
+  type UnsupportedReason,
 } from "@parasma/core";
 
 export type {

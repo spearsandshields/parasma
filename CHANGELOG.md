@@ -58,6 +58,13 @@ are held stable regardless.
   A flavor for the clipboard has it as `shown()`. The `index` of an `ObjectRef` says which one
   it is where a page shows the same picture several times; it was always 0. A stand-in for the
   viewer that a test gives to `clipboardPlugin` needs `pictureAsShown()` now.
+- Documents, spreadsheets and presentations: a file that is protected with a password says so,
+  and so does one under rights management or in an old binary format (`.doc`, `.xls`, `.ppt`).
+  The viewer called it a broken ZIP or said nothing. It still asks for no password. An app can
+  tell such a file from a damaged one: `load()` rejects with an `UnsupportedFormatError`, whose
+  new `reason` is `"password-protected"`, `"rights-managed"` or `"legacy-binary"`, and
+  `"unrecognized"` for a file in no format that it knows. In `@parasma/core`,
+  `sniffCompoundFile()` has the reason without a load.
 - `picturesSettled()` of `@parasma/core` waits for the pictures that are being decoded or drawn,
   and says how many have come so far. An app that paints a page only once, to print or to save
   it, asks before and after, and paints the page again if the number is another one.

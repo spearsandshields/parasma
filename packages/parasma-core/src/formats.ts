@@ -6,7 +6,8 @@
  * that go stale the day a format lands. `sniffKind` is the same bytes-level
  * classification `Viewer.load()` routes on, exported; `UnsupportedFormatError`
  * is the typed rejection a wrapper can throw/branch on, so "not previewable"
- * and "previewable but broken" stop being the same catch-all.
+ * and "previewable but broken" stop being the same catch-all. Its `reason`
+ * says why: a file with a password is whole, and so is an old binary one.
  */
 import { strFromU8 } from "fflate";
 import { sniffIsCsv } from "./csv";
@@ -100,6 +101,92 @@ export function sniffPackageKind(bytes: Uint8Array): DocumentKind | null {
   return used && !another ? used.kind : null;
 }
 
+// ── compound files ───────────────────────────────────────────────────────────
+
+/** Why a file cannot be shown although nothing is wrong with it. */
+export type UnsupportedReason =
+  /** An Office file that opens with a password only. */
+  | "password-protected"
+  /** An Office file that opens only for the people it was given to. */
+  | "rights-managed"
+  /** A binary Word, Excel or PowerPoint file: .doc, .xls or .ppt. */
+  | "legacy-binary"
+  /** In no format that the library knows. */
+  | "unrecognized";
+
+/** The main stream of each binary format. The one of .xls had the second name before Excel 97. */
+const LEGACY_STREAMS = ["worddocument", "workbook", "book", "powerpoint document"];
+
+/**
+ * Why a compound file cannot be shown, `null` for bytes that are none.
+ *
+ * An encrypted OOXML package is no ZIP. It is a stream in a compound file, the
+ * container that the binary formats use as well (MS-CFB), and is called
+ * `EncryptedPackage` (MS-OFFCRYPTO 2.3.4.4). `EncryptionInfo` beside it is what
+ * a password opens it with. A file under rights management (2.2.10) has none.
+ *
+ * Nothing is decrypted, and a binary file is not looked at any further, so one
+ * with a password is `legacy-binary` as the others are.
+ */
+export function sniffCompoundFile(bytes: Uint8Array): UnsupportedReason | null {
+  const streams = rootStreams(bytes);
+  if (!streams) return null;
+  // Before the binary formats: Word 2007 puts a `WordDocument` beside the
+  // package that it encrypts.
+  if (streams.has("encryptedpackage")) return streams.has("encryptioninfo") ? "password-protected" : "rights-managed";
+  return LEGACY_STREAMS.some((name) => streams.has(name)) ? "legacy-binary" : "unrecognized";
+}
+
+/**
+ * The names of the streams in the root of a compound file, in lower case, for
+ * it compares them so (MS-CFB 2.6.4). `null` for other bytes. Only the root
+ * tells what the file is: a document that is embedded in another one has its
+ * streams in a storage further down.
+ */
+function rootStreams(bytes: Uint8Array): Set<string> | null {
+  if (![0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1].every((b, i) => bytes[i] === b)) return null;
+  const streams = new Set<string>();
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const u32 = (at: number): number => (at + 4 <= bytes.length ? view.getUint32(at, true) : 0xffffffff);
+  // The header (2.2). A sector has 512 bytes, or 4096 in version 4.
+  const shift = u32(30) & 0xffff;
+  if (shift !== 9 && shift !== 12) return streams;
+  const size = 1 << shift;
+  const start = (sector: number): number => (sector + 1) * size;
+  // The table of sectors names for each one the next of its chain (2.3). Which
+  // sectors the table is in say 109 numbers in the header, and then a chain of
+  // sectors of such numbers, each with the place of the next at its end (2.5).
+  const perSector = size / 4;
+  const next = (sector: number): number => {
+    let nth = Math.floor(sector / perSector);
+    let numbers = 76;
+    if (nth >= 109) {
+      nth -= 109;
+      numbers = start(u32(68));
+      for (; nth >= perSector - 1; nth -= perSector - 1) numbers = start(u32(numbers + size - 4));
+    }
+    return u32(start(u32(numbers + 4 * nth)) + 4 * (sector % perSector));
+  };
+  // The directory (2.6): entries of 128 bytes. The root is the first one, and
+  // what is in it is a tree of entries. A damaged file can have a loop in both.
+  const directory = new Set<number>();
+  for (let s = u32(48); start(s) < bytes.length && !directory.has(s); s = next(s)) directory.add(s);
+  const sectors = [...directory];
+  const entry = (id: number): number => start(sectors[Math.floor((id * 128) / size)]!) + ((id * 128) % size);
+  const seen = new Set<number>();
+  const todo = sectors.length > 0 ? [u32(entry(0) + 76)] : [];
+  for (let id = todo.pop(); id !== undefined; id = todo.pop()) {
+    if (id >= (sectors.length * size) / 128 || seen.has(id)) continue;
+    seen.add(id);
+    const at = entry(id);
+    // The name is UTF-16, and the length of it in bytes counts a zero at its end.
+    const name = bytes.subarray(at, at + Math.min(64, u32(at + 64) & 0xffff) - 2);
+    if (bytes[at + 66] === 2) streams.add(new TextDecoder("utf-16le").decode(name).toLowerCase());
+    todo.push(u32(at + 68), u32(at + 72));
+  }
+  return streams;
+}
+
 /** One openable format's metadata. */
 export interface SupportedFormat {
   kind: DocumentKind;
@@ -147,10 +234,22 @@ export function sniffKind(bytes: Uint8Array): DocumentKind | null {
 }
 
 /** Typed "exists but not previewable" — routed to an `unsupported` UI state,
- *  distinct from a load/parse `error`. */
+ *  distinct from a load/parse `error`. The message is for a reader; an app
+ *  branches on `reason`. */
 export class UnsupportedFormatError extends Error {
-  constructor(public readonly fileName?: string) {
-    super(fileName ? `${fileName} is not a previewable format` : "not a previewable format");
+  constructor(
+    public readonly fileName?: string,
+    public readonly reason: UnsupportedReason = "unrecognized",
+  ) {
+    const file = fileName || "This file";
+    super(
+      {
+        "password-protected": `${file} is protected with a password, so it cannot be shown`,
+        "rights-managed": `${file} is protected by rights management, so it cannot be shown`,
+        "legacy-binary": `${file} is in the old binary format of Office (.doc, .xls, .ppt), which cannot be shown`,
+        unrecognized: fileName ? `${fileName} is not a previewable format` : "not a previewable format",
+      }[reason],
+    );
     this.name = "UnsupportedFormatError";
   }
 }

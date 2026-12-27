@@ -41,7 +41,10 @@ typed `UnsupportedFormatError` before reaching the engine; `sniffKind` and
 Error taxonomy (three classes, three surfaces):
 1. **Unsupported bytes** — `load()` rejects with `UnsupportedFormatError`
    before the engine runs; branch "unsupported" vs "broken" UI on
-   `instanceof`.
+   `instanceof`. Its `reason` says why: `"password-protected"`,
+   `"rights-managed"` (only the people it was given to can open it),
+   `"legacy-binary"` (`.doc`, `.xls`, `.ppt`) or `"unrecognized"`. The stage
+   tells the reader the first three itself. It stays empty for the last one.
 2. **Load failure** (corrupt/unparseable document) — `load()` rejects,
    `status === "error"`, `p.error` holds the engine's rejection.
 3. **Runtime engine errors after a successful load** (worker death, panic) —

@@ -10,6 +10,11 @@ applications use directly.
 import { Viewer, sniffKind, supportedFormats } from "@parasma/core";
 ```
 
+`load()` tells an Office file that it cannot show from a broken one: it rejects
+with an `UnsupportedFormatError`, whose `reason` is `"password-protected"`,
+`"rights-managed"` (only the people it was given to can open it) or
+`"legacy-binary"` (`.doc`, `.xls`, `.ppt`).
+
 The package ships a WebAssembly binary (`dist/wasm/`) fetched at runtime via
 `import.meta.url`, so the consuming app's bundler must serve it as a static
 asset; production builds with Vite, webpack, Rollup and esbuild do. The

@@ -100,6 +100,7 @@ vi.mock("@parasma/snippet/headless", async () => ({
 vi.mock("@parasma/core", () => ({
   // Real-shaped sniff: ZIP magic = supported; anything else = null.
   sniffKind: (b: Uint8Array) => (b[0] === 0x50 && b[1] === 0x4b ? "word" : null),
+  sniffCompoundFile: () => null,
   UnsupportedFormatError: class UnsupportedFormatError extends Error {
     constructor(name?: string) {
       super(`${name ?? "bytes"} is not a previewable format`);

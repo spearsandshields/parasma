@@ -6,7 +6,8 @@
  */
 import { describe, it, expect } from "vitest";
 import { strToU8, zipSync } from "fflate";
-import { sniffKind } from "./formats";
+import { compoundFile } from "./compound-file-fixture";
+import { sniffCompoundFile, sniffKind } from "./formats";
 
 const MAIN = { word: "word/document.xml", excel: "xl/workbook.xml", ppt: "ppt/presentation.xml" } as const;
 type Kind = keyof typeof MAIN;
@@ -93,6 +94,53 @@ describe("sniffKind", () => {
     expect(sniffKind(strToU8("PK"))).toBeNull();
     expect(sniffKind(strToU8("plain text"))).toBeNull();
     expect(sniffKind(strToU8("a,b\n1,2"))).toBe("excel");
+  });
+});
+
+/** An encrypted package is a stream of a compound file, as the documents of the
+ *  old binary formats are (MS-OFFCRYPTO 2.3.4, MS-CFB). */
+describe("sniffCompoundFile", () => {
+  const ENCRYPTED = ["EncryptionInfo", "EncryptedPackage"];
+
+  it.each([
+    ["password-protected", ENCRYPTED],
+    ["password-protected", ["WordDocument", "EncryptedPackage", "EncryptionInfo"]],
+    ["rights-managed", ["EncryptedPackage", "\u0005SummaryInformation"]],
+    ["legacy-binary", ["1Table", "WordDocument", "\u0005SummaryInformation", "Data"]],
+    ["legacy-binary", ["Workbook"]],
+    ["legacy-binary", ["BOOK"]],
+    ["legacy-binary", ["Current User", "PowerPoint Document", "Pictures"]],
+    ["unrecognized", ["__properties_version1.0"]],
+  ])("calls it %s, with the streams %j", (reason, streams) => {
+    for (const size of [512, 4096] as const) expect(sniffCompoundFile(compoundFile(streams, { size }))).toBe(reason);
+  });
+
+  it("does not take what is embedded in a file for the file", () => {
+    expect(sniffCompoundFile(compoundFile(["WordDocument"], { embedded: ENCRYPTED }))).toBe("legacy-binary");
+    expect(sniffCompoundFile(compoundFile(["VisioDocument"], { embedded: ["WordDocument"] }))).toBe("unrecognized");
+  });
+
+  // The header has the places of the first 109 sectors of the table, which are
+  // good for 7.1 MB of the file. The first sector of further ones does for 8.3 MB.
+  it.each([14_000, 31_000])("finds the directory behind %i sectors of a large file", (before) => {
+    const streams = ["1", "2", "3", "4", "5", "6", ...ENCRYPTED];
+    expect(sniffCompoundFile(compoundFile(streams, { before }))).toBe("password-protected");
+  });
+
+  it("comes to an end with a damaged file", () => {
+    const whole = compoundFile(["1", "2", "3", ...ENCRYPTED]);
+    for (let cut = 8; cut < whole.length; cut += 64) expect(sniffCompoundFile(whole.subarray(0, cut))).not.toBeNull();
+    for (let at = 8; at < whole.length; at += 4) {
+      const damaged = whole.slice();
+      damaged.fill(0, at, at + 4);
+      expect(sniffCompoundFile(damaged)).not.toBeNull();
+    }
+  });
+
+  it("leaves other bytes alone", () => {
+    for (const bytes of [new Uint8Array(), strToU8("a,b\n1,2"), pack("word"), compoundFile(ENCRYPTED).subarray(0, 7)]) {
+      expect(sniffCompoundFile(bytes)).toBeNull();
+    }
   });
 });
 

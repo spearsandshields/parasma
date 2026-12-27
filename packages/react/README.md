@@ -82,7 +82,11 @@ The result holds the snapshot (`status`, `error`, `documentKind`, `pageSize`,
   engine scrolls internally.
 - `p.status` moves `idle → loading → ready | error`. A load that a newer one
   supersedes never reports. Bytes in no supported format reject with
-  `UnsupportedFormatError` before reaching the engine.
+  `UnsupportedFormatError` before reaching the engine. Its `reason` is
+  `"password-protected"`, `"rights-managed"` (only the people it was given to
+  can open it), `"legacy-binary"` (`.doc`, `.xls`, `.ppt`) or
+  `"unrecognized"`. The stage tells the reader the first three itself. It
+  stays empty for the last one.
 - StrictMode is supported: the second mount waits for the first viewer's
   teardown, so two viewers never share the stage.
 

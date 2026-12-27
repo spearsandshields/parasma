@@ -17,7 +17,8 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { strToU8, zipSync } from "fflate";
-import { Viewer } from "./index";
+import { compoundFile } from "./compound-file-fixture";
+import { UnsupportedFormatError, Viewer } from "./index";
 
 /**
  * Fake wasm-bindgen Viewer recording which load entry was called. Models both
@@ -175,6 +176,22 @@ describe("load() document-kind dispatch", () => {
 
     expect(info.documentKind).toBe(kind);
     expect(wasm.log.filter((call) => /^load(Docx|Xlsx|Pptx)$/.test(call))).toEqual([entry]);
+  });
+
+  it.each([
+    ["password-protected", ["EncryptionInfo", "EncryptedPackage"], "is protected with a password, so it cannot be shown"],
+    ["legacy-binary", ["WordDocument"], "is in the old binary format of Office (.doc, .xls, .ppt), which cannot be shown"],
+  ])("refuses a file for what it is (%s), and opens the next one", async (reason, streams, says) => {
+    const wasm = new FakeWasm();
+    const viewer = makeViewer(wasm);
+
+    const refused: unknown = await viewer.load(compoundFile(streams), "report").catch((e: unknown) => e);
+
+    expect(refused).toBeInstanceOf(UnsupportedFormatError);
+    expect(refused).toMatchObject({ name: "UnsupportedFormatError", reason, message: `report ${says}` });
+    await expect(viewer.load(compoundFile(streams))).rejects.toThrow(`This file ${says}`);
+    expect(wasm.log).toEqual([]);
+    expect((await viewer.load(makeZipNaming("word/document.xml"))).documentKind).toBe("word");
   });
 
   it("treats a non-ZIP blob as docx (parser surfaces any real error)", async () => {

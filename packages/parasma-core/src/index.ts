@@ -820,9 +820,9 @@ import {
 } from "./local-font-provider";
 import { computeFontCoverage, type FontCoverage } from "./font-coverage";
 import { csvToXlsx, sniffIsCsv } from "./csv";
-import { sniffPackageKind } from "./formats";
-export { sniffKind, supportedFormats, UnsupportedFormatError } from "./formats";
-export type { SupportedFormat } from "./formats";
+import { sniffCompoundFile, sniffPackageKind, UnsupportedFormatError } from "./formats";
+export { sniffCompoundFile, sniffKind, supportedFormats, UnsupportedFormatError } from "./formats";
+export type { SupportedFormat, UnsupportedReason } from "./formats";
 
 // Local-font public types (headless fonts.debug + the snippet button consume them).
 export type { LocalFontDeps, LocalFontPermission, MatchTier } from "./local-font-provider";
@@ -1745,6 +1745,10 @@ export class Viewer {
     // Claiming at entry makes stale() true for the superseded load the moment
     // the newer load() is CALLED.
     const gen = ++this.#loadGeneration;
+    // A file with a password, or an old binary one, is refused for what it is.
+    // The parser would only say that it is no ZIP.
+    const refused = sniffCompoundFile(bytes);
+    if (refused) throw new UnsupportedFormatError(name, refused);
     let loadBytes = bytes;
     const packageKind = sniffPackageKind(loadBytes);
     let isXlsx = packageKind === "excel";

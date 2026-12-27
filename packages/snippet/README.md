@@ -88,6 +88,10 @@ The element registers and boots client-only. Attributes: `src`, `theme`
   `el.viewerHandle.state` in your `parasma-load`/`parasma-unload` handlers (the
   doc-switch page reset is contractually silent; teardown fires no
   `parasma-unload`).
+- `error` tells a file that cannot be shown from a broken one: its `name` is then
+  `"UnsupportedFormatError"` and its `reason` `"password-protected"`,
+  `"rights-managed"` or `"legacy-binary"` (`.doc`, `.xls`, `.ppt`). The viewer says
+  so to the reader as well.
 
 Listening: Svelte `on:parasma-page-change`; Angular `(parasma-page-change)`;
 Lit and plain DOM `addEventListener` (typed via the exported

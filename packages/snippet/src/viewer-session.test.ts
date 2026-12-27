@@ -1,4 +1,6 @@
 import { describe, it, expect } from "vitest";
+import { UnsupportedFormatError } from "@parasma/core";
+import { compoundFile } from "../../parasma-core/src/compound-file-fixture";
 import { createViewerSession } from "./viewer-session";
 import type { HeadlessViewerHandle } from "./types";
 
@@ -60,6 +62,22 @@ describe("createViewerSession", () => {
     const first = s.getSnapshot().search;
     f.busEmit("search:changed", { ...tick, results: [3, 4] });
     expect(s.getSnapshot().search).toBe(first);
+  });
+
+  it("lets the viewer refuse a file with a password, for its stage tells the reader why", async () => {
+    const s = createViewerSession();
+    const f = fakeHandle();
+    const refused = new UnsupportedFormatError("a.docx", "password-protected");
+    const asked: Uint8Array[] = [];
+    Object.assign(f.h, { load: (bytes: Uint8Array) => (asked.push(bytes), Promise.reject(refused)) });
+    s.connect(f.h, el);
+    const encrypted = compoundFile(["EncryptionInfo", "EncryptedPackage"]);
+    await expect(s.load(encrypted, "a.docx")).rejects.toBe(refused);
+    expect(s.getSnapshot()).toMatchObject({ status: "error", error: refused });
+    for (const other of [Uint8Array.of(1, 2, 3), compoundFile(["VisioDocument"])]) {
+      await expect(s.load(other, "x.bin")).rejects.toMatchObject({ reason: "unrecognized" });
+    }
+    expect(asked).toEqual([encrypted]);
   });
 
   it("hands on what a tab strip needs of each sheet, the hidden ones too", () => {
