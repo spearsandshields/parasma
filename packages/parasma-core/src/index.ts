@@ -2764,8 +2764,8 @@ export class Viewer {
    * scroll-to-cell — the search loop now DEFERS this (it returns a zero rect for
    * every SML hit), so the per-match `fill_plan_page` runs at most once, here, for
    * the cell the user navigates to. `sheet` is the match's flat-page index.
-   * Returns null for non-SML / a cell beyond the print range (caller falls back to
-   * the page origin).
+   * Returns null for non-SML / a cell that is on no page, as one outside the print
+   * area: only the grid shows it.
    */
   async resolveSearchRect(
     sheet: number,

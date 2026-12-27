@@ -585,7 +585,22 @@ describe("plugin-search", () => {
     ]);
   });
 
-  it("resolved: pages-mode cross-sheet resolves the deferred rect through the viewer (page-origin fallback on null)", async () => {
+  it("resolved: a match that is on no page has its place in the grid, in the view of pages too", async () => {
+    const { kernel, wasm } = await bootKernel(4, SHEETS, { 2: [match(2, "Sheet2")] });
+    await kernel.exec("loader.open", xlsxBytes());
+    kernel.bus.emit("grid:mode-changed", { mode: "pages" });
+    wasm.searchRect = null;
+    const resolved: unknown[] = [];
+    kernel.bus.subscribe("search:navigate-resolved", (e) => resolved.push(e.target));
+    await kernel.exec("search.setScope", "workbook");
+    await kernel.exec("search.query", "foo");
+    await flush();
+    await kernel.exec("search.next");
+    await flush();
+    expect(resolved).toEqual([{ kind: "grid", sheet: 1, cellRef: "A2", gridX: 20, gridY: 200 }]);
+  });
+
+  it("resolved: pages-mode cross-sheet resolves the deferred rect through the viewer", async () => {
     const { kernel, wasm } = await bootKernel(4, SHEETS, { 2: [match(2, "Sheet2")] });
     await kernel.exec("loader.open", xlsxBytes());
     kernel.bus.emit("grid:mode-changed", { mode: "pages" });

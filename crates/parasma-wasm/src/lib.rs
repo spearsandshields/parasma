@@ -6917,8 +6917,8 @@ impl Viewer {
     /// Pages view — replaces the per-match `fill_plan_page` that search used to
     /// run M times. `sheet` is the match's FLAT PAGE index (mapped through
     /// `sheet_of_flat_page` like `search_sml_sheet`); `cell_ref` is its A1 ref.
-    /// Returns `{page, x, y, w, h}` on the paper of that page, or NULL for non-SML / a cell beyond the print range (the
-    /// consumer falls back to the page origin — harmless, it can't be in print view).
+    /// Returns `{page, x, y, w, h}` on the paper of that page, or NULL for non-SML / a cell that is on no page: outside
+    /// the print range, only the grid shows it.
     #[cfg(feature = "sml")]
     #[wasm_bindgen(js_name = resolveSearchRect)]
     pub fn resolve_search_rect(&self, sheet: u32, cell_ref: &str) -> JsValue {

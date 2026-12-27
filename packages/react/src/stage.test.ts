@@ -19,8 +19,9 @@ afterEach(() => vi.unstubAllGlobals());
 /** A stage whose kernel says what `say` is given, and does nothing. */
 function bootStage() {
   const said = new Map<string, Array<(payload: unknown) => void>>();
+  const asked: unknown[][] = [];
   const kernel = {
-    exec: async () => undefined,
+    exec: async (...command: unknown[]) => void asked.push(command),
     paint: { onPaintIntent: () => () => {} },
     bus: {
       subscribe: (event: string, told: (payload: unknown) => void) => {
@@ -37,7 +38,7 @@ function bootStage() {
   style.textContent = SNIPPET_CSS;
   root.append(style, dom.stage);
   document.body.append(root);
-  return { dom, say };
+  return { dom, say, asked };
 }
 
 it("the picture for loading moves only while a document loads", () => {
@@ -67,4 +68,18 @@ it("a cell of one sheet is no longer the selected one on the pages of another", 
   expect(cells).toEqual([]);
   say("sheets:changed", { active: 1, sheets });
   expect(cells).toEqual([null]);
+});
+
+it("a match that is on no page is shown in the grid", () => {
+  const { say, asked } = bootStage();
+  const turns = () => asked.filter(([id]) => id === "grid.setMode");
+  const target = { kind: "grid", sheet: 0, cellRef: "Z99", gridX: 1600, gridY: 1960 };
+  say("grid:mode-changed", { mode: "pages" });
+  say("search:navigate-resolved", { target: { kind: "page", page: 0, x: 0, y: 0 } });
+  expect(turns()).toEqual([]);
+  say("search:navigate-resolved", { target });
+  expect(turns()).toEqual([["grid.setMode", true]]);
+  say("grid:mode-changed", { mode: "grid" });
+  say("search:navigate-resolved", { target });
+  expect(turns()).toHaveLength(1);
 });

@@ -1537,8 +1537,8 @@ impl SmlRenderer {
     /// grid coords (`grid_x`/`grid_y`) are always
     /// valid — that is what the continuous grid (the SML default view) + the count
     /// use, so a hit is ALWAYS produced. A cell that has no print page (beyond the
-    /// print range) has the first one of the sheet — harmless, since it can't appear
-    /// in print view.
+    /// print range) has the first one of the sheet, which only says what sheet it is
+    /// on: [`Self::locate_cell_rect`] has no place for it.
     fn locate_cell(
         &self,
         plan: &grid::SheetPlan,
@@ -1580,8 +1580,8 @@ impl SmlRenderer {
     /// Pages view, not per match at search time. Resolves the plan + flat-page
     /// offset (like `search_sheet`), band-aware-picks the print page for (row,col),
     /// lays out THAT page once (`fill_plan_page`) and returns its flat page + the rect
-    /// of the cell on the paper. `None` beyond the print range (the consumer
-    /// falls back to the page origin — harmless, the cell can't be in print view).
+    /// of the cell on the paper. `None` beyond the print range: no page has the cell,
+    /// and only the grid shows it.
     pub(crate) fn locate_cell_rect(
         &self,
         sheet_idx: usize,

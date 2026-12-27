@@ -685,7 +685,9 @@ reader notices first:
   once. It gave each several times. It goes to a match on another sheet, also
   in the view of pages, where it opened the sheet and stayed where that was
   left. In that view the formula bar no longer keeps a cell of the sheet
-  before.
+  before, and a match that is on no page, as outside the print area, is shown
+  in the grid. An app that reveals matches itself (`searchReveal: "manual"`)
+  gets a `grid` target for it. It got the top of the sheet's first page.
 - **Print** waits for the pictures of each page. One could come out as a grey
   box right after a document was opened. A page that has another shape than
   the first one is made smaller to fit the paper. It ran on over a second

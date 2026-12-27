@@ -252,6 +252,8 @@ export function attachDom(
     busUnsubs.push(
       kernel.bus.subscribe("search:navigate-resolved", ({ target }) => {
         if (target.kind === "grid") {
+          // A match that is on no page. The search counts it, so the reader is to see it.
+          if (gridMode === "pages") void kernel.exec("grid.setMode", true);
           gridAdapter.scrollToContent(target.gridX, target.gridY);
         } else {
           scrollToAnchorPos(target.page, target.y, target.x);

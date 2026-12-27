@@ -148,7 +148,10 @@ declare module "../bus" {
      *
      * `target` is a discriminated union so a consumer scrolls the right
      * surface without re-deriving mode: `grid` targets are CONTENT-space
-     * (pre-zoom, gutter-exclusive); `page` targets are page-space.
+     * (pre-zoom, gutter-exclusive); `page` targets are page-space. A `grid`
+     * target in the view of pages is a match that is on no page, such as a cell
+     * outside the print area: only the grid can show it. The default reveal
+     * turns to the grid for it (`grid.setMode`).
      */
     "search:navigate-resolved": {
       target:
@@ -640,8 +643,8 @@ export function searchPlugin(viewer: SearchViewer, options: SearchPluginOptions 
    *    synchronously, so the replay window is skipped by construction (the
    *    classic downstream bug was resolving against that stale replay).
    *  - SML pages mode: the match rect was DEFERRED at search time — resolve
-   *    the one cell now via `viewer.resolveSearchRect`; page-origin fallback
-   *    when the cell is beyond the print range.
+   *    the one cell now via `viewer.resolveSearchRect`. A cell that is on no
+   *    page (outside the print area) gets its place in the grid instead.
    *
    * Guarded by `navToken` at every await edge: a supersede (new query, clear,
    * another navigate) drops the pending resolution instead of emitting stale.
@@ -699,28 +702,13 @@ export function searchPlugin(viewer: SearchViewer, options: SearchPluginOptions 
       if (token !== navToken) return;
     }
 
-    if (gridMode === "grid") {
-      if (m.cellRef !== null) {
-        ctx.bus.emit("search:navigate-resolved", {
-          target: {
-            kind: "grid",
-            sheet: targetIdx,
-            cellRef: m.cellRef,
-            gridX: m.gridX,
-            gridY: m.gridY,
-          },
-        });
-      }
-      return;
-    }
-
-    // Pages mode: resolve the deferred rect; page origin on null.
-    let target = { kind: "page" as const, page: m.page, x: 0, y: 0 };
-    if (m.cellRef !== null) {
-      const rect = await viewer.resolveSearchRect(m.page, m.cellRef);
-      if (token !== navToken) return;
-      if (rect) target = { kind: "page", page: rect.page, x: rect.x, y: rect.y };
-    }
-    ctx.bus.emit("search:navigate-resolved", { target });
+    if (m.cellRef === null) return;
+    const rect = gridMode === "pages" ? await viewer.resolveSearchRect(m.page, m.cellRef) : null;
+    if (token !== navToken) return;
+    ctx.bus.emit("search:navigate-resolved", {
+      target: rect
+        ? { kind: "page", page: rect.page, x: rect.x, y: rect.y }
+        : { kind: "grid", sheet: targetIdx, cellRef: m.cellRef, gridX: m.gridX, gridY: m.gridY },
+    });
   }
 }
