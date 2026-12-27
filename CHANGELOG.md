@@ -428,9 +428,9 @@ reader notices first:
   the text, or the page's notes. The text after a section in columns starts
   below the tallest column, where it could be drawn over the others. A table
   row that is longer than a column goes on in the next one, where the rest of
-  it was drawn over its beginning. A picture
-  too tall for columns that start low on a page goes to the next page, where
-  it could run off the paper. In columns of unequal width, page and column
+  it was drawn over its beginning. A picture or a table row that is too tall
+  for columns that start low on a page goes to the next page, where it could
+  run off the paper. In columns of unequal width, page and column
   breaks work, and the text keeps its spaces, the order of Hebrew and Arabic
   words, and the indent of a paragraph that starts at the top of a column.
 - **Documents, spacing**: the space before and after a paragraph is what Word

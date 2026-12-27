@@ -435,6 +435,11 @@ impl TableCache {
         (self.borders_px[self.header_rows] - self.border_above(row_idx)).max(0.0)
     }
 
+    /// The height of the header rows drawn again over row `row_idx`, px.
+    pub(crate) fn repeated_height(&self, row_idx: usize) -> f64 {
+        self.rows[..self.header_rows].iter().map(|r| r.height_px).sum::<f64>() + self.header_gap(row_idx)
+    }
+
     /// Whether row `row_idx` can start in `room` px of a page, the border below
     /// it aside.
     pub(crate) fn starts_in(&self, row_idx: usize, room: f64) -> bool {
@@ -925,6 +930,11 @@ pub(crate) struct RowCut {
 }
 
 impl RowCut {
+    /// Whether a line of `cells` has room in `room` px from `content_top` down.
+    pub(crate) fn has_room(cells: &[CutCell], content_top: f64, room: f64) -> bool {
+        cells.iter().any(|c| c.fitting(content_top - c.content_top(content_top) + room) > c.at.lines)
+    }
+
     /// The next fragment of the row of `cells`, the `first` or a later one, on
     /// a page with `room` px for their content from `content_top` down.
     pub(crate) fn new(cells: &[CutCell], first: bool, content_top: f64, room: f64) -> Self {

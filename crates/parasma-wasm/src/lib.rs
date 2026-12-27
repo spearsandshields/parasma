@@ -4177,7 +4177,28 @@ impl Viewer {
 
                     // No cell is drawn yet where the row starts.
                     let mut is_first = drawn.is_empty();
+                    macro_rules! next_column { () => {
+                        overflow_col!($relay, $block_idx, ResumeAt::RowSplit {
+                            block: $block_idx,
+                            row: $row_idx,
+                            entry_col,
+                            cells: cut_cells.iter().map(CutCell::at).collect(),
+                            merges: $merges.clone(),
+                        });
+                    };}
                     while !cut_cells.iter().all(CutCell::is_done) {
+                        // A column that starts low, below another section on the page,
+                        // may have no room for the next line, where the next page has.
+                        while !is_first && y_in_page > 0.0 {
+                            let left = notes.room(current.setup.frame.body_height) - y_in_page;
+                            let header = if table.repeats_header($row_idx, left) { table.repeated_height($row_idx) } else { 0.0 };
+                            let above = header + table.border_above($row_idx);
+                            let content_top = current.setup.frame.body_top + y_in_page + above;
+                            if RowCut::has_room(&cut_cells, content_top, left - above - table.border_below($row_idx)) {
+                                break;
+                            }
+                            next_column!();
+                        }
                         let band = table_band!(table, $block_idx, col_idx);
                         let aside = band.0 + table.row_offset(row, band.1) - cell_x_start;
                         // Past its first fragment the row continues on a new
@@ -4264,13 +4285,7 @@ impl Viewer {
                             put_merged_boxes(&mut current, notes.take_boxes(&note_book, $merges.break_at(table, $row_idx, frag_bottom_page),
                                 y_in_page + frag_height, content_height_now));
                             y_in_page = content_height_now;
-                            overflow_col!($relay, $block_idx, ResumeAt::RowSplit {
-                                block: $block_idx,
-                                row: $row_idx,
-                                entry_col,
-                                cells: cut_cells.iter().map(CutCell::at).collect(),
-                                merges: $merges.clone(),
-                            });
+                            next_column!();
                         }
                     }
                 }};
@@ -5272,38 +5287,54 @@ impl Viewer {
                             // (a row that opens its page is judged below).
                             // The border below the row has to fit as well,
                             // which closes the table where the page ends here.
+                            // A row pushed to a column that starts low, below another
+                            // section on the page, is asked about there again: the
+                            // next page may have the room it lacks. That ends there
+                            // at the latest, where the columns start at the top.
+                            let mut pushed = false;
+                            loop {
                             let page_end = current.setup.frame.body_height;
-                            let room = notes.room(page_end) - border_below;
+                            // Its header rows stand above the row there.
+                            let header = if pushed && table.repeats_header(row_idx, notes.room(page_end) - y_in_page) {
+                                table.repeated_height(row_idx)
+                            } else { 0.0 };
+                            let room = notes.room(page_end) - border_below - header;
                             let remaining = room - y_in_page;
                             let foot = notes.foot(&note_book, page_end);
                             let notes_lack_room = !refs.is_empty()
-                                && foot.is_overrun(LineHeight::whole(height_px + border_below), y_in_page, &refs);
+                                && foot.is_overrun(LineHeight::whole(height_px + border_below), y_in_page + header, &refs);
                             let starts = || table.starts_in(row_idx, if refs.is_empty() { remaining } else {
                                 remaining - notes.height_of(&note_book, &merges.refs_in_row(table, row_idx, true))
                             });
                             let want_split = (height_px > remaining || notes_lack_room)
                                 && splittable
                                 && starts()
-                                && can_move_on!();
-
+                                && (pushed || can_move_on!());
                             if want_split {
+                                if pushed {
+                                    // It is cut below, under its header rows.
+                                    break;
+                                }
                                 place_split_row!('relay, table, row, row_idx, block_idx, merges);
                                 continue 'row_loop;
                             }
 
-                            if (y_in_page + height_px > room || notes_lack_room) && can_move_on!() {
-                                // Whole-row push: row `row_idx` opens the new
-                                // page, and the row above ends this one.
-                                if let Some(above) = row_idx.checked_sub(1) {
-                                    let bottom = current.setup.frame.body_top + y_in_page;
-                                    put_merged_boxes(&mut current, notes.take_boxes(&note_book, merges.break_at(table, above, bottom), y_in_page, page_end));
-                                    y_in_page += table.border_below(above);
-                                }
-                                overflow_col!('relay, block_idx,
-                                    ResumeAt::RowWhole { block: block_idx, next_row: row_idx, merges: merges.clone() });
-                                continues = true;
-                                height_px = merges.height(table, row_idx, current.setup.frame.body_top + y_in_page);
-                                refs = refs_here(&merges);
+                            let too_tall = y_in_page + height_px > room || notes_lack_room;
+                            if !(too_tall && if pushed { y_in_page > 0.0 } else { can_move_on!() }) {
+                                break;
+                            }
+                            // Whole-row push: row `row_idx` opens the new
+                            // page, and the row above ends this one.
+                            if let Some(above) = row_idx.checked_sub(1).filter(|_| !pushed) {
+                                let bottom = current.setup.frame.body_top + y_in_page;
+                                put_merged_boxes(&mut current, notes.take_boxes(&note_book, merges.break_at(table, above, bottom), y_in_page, page_end));
+                                y_in_page += table.border_below(above);
+                            }
+                            overflow_col!('relay, block_idx,
+                                ResumeAt::RowWhole { block: block_idx, next_row: row_idx, merges: merges.clone() });
+                            (pushed, continues) = (true, true);
+                            height_px = merges.height(table, row_idx, current.setup.frame.body_top + y_in_page);
+                            refs = refs_here(&merges);
                             }
                             }
                             if continues {

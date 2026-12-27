@@ -21921,6 +21921,48 @@ fn a_row_goes_on_in_the_next_column() {
     }
 }
 
+/// A table row that has no room in the columns below another section goes on to the
+/// first that has it, at the next page at the latest, and not over the foot of one: a
+/// row that must not be cut, one with a line only, and one under header rows. Where a
+/// column has room for a part of a row that can be cut, that starts there.
+#[test]
+fn a_row_too_tall_for_the_columns_below_another_section_goes_to_the_next_page() {
+    let above = exact_lines(19) + &ends_section(&exact_lines(1), "");
+    let tall = p(r#"<w:spacing w:line="9000" w:lineRule="exact"/>"#, &r("", "tall"));
+    let long = p("", &r("", "tall")) + &fillers(39);
+    let row = |props: &str, content: &str| format!("<w:tr><w:trPr>{props}</w:trPr>{}</w:tr>", tc(content));
+    let table = |rows: &str| tbl(rows).replace("4000", "2400") + "<w:p/>";
+    let header = row("<w:tblHeader/>", &p("", &r("", "head")));
+    let (cant, first) = ("<w:cantSplit/>", row("", &p("", &r("", "first"))));
+    // The columns have 34 lines, and a page 54.
+    for (what, rows, page, whole) in [
+        ("one that must not be cut", row(cant, &long), 1, true),
+        ("one line", row("", &tall), 1, true),
+        ("under another row", first.clone() + &row(cant, &long), 1, true),
+        ("under a header row", header.clone() + &first + &row(cant, &long), 1, true),
+        ("with room but for the header row", header + &first + &row(cant, &(p("", &r("", "tall")) + &fillers(33))), 1, true),
+        ("one that can be cut", row("", &long), 0, false),
+        ("one with a tall line further down", row("", &(p("", &r("", "tall")) + &fillers(2) + &tall.replace("tall", "low"))), 0, false),
+        ("one taller than a page", row(cant, &(p("", &r("", "tall")) + &fillers(70))), 1, false),
+    ] {
+        for (columns, cols) in [(TWO_COLUMNS, 2), (r#"<w:cols w:num="3" w:space="720"/>"#, 3)] {
+            for before in [0, 1, 30] {
+                let v = layout(last_section_continuous(in_columns(paged_docx(&(above.clone() + &fillers(before) + &table(&rows))), columns)));
+                let what = format!("{what} under {before} lines in {cols} columns");
+                assert_eq!(drawn_at(&v, "tall").0, page, "{what}");
+                let mut parts = 0;
+                for laid in v.pages.borrow().iter() {
+                    for row in laid.elements.iter().filter_map(|e| if let PageElement::TableRow(row) = e { Some(row) } else { None }) {
+                        assert!(row.y_top + row.height_px <= 960.01, "{what}: a row ends at {}", row.y_top + row.height_px);
+                        parts += usize::from(row.height_px > 20.0);
+                    }
+                }
+                assert_eq!(parts == 1, whole, "{what}: {parts} parts");
+            }
+        }
+    }
+}
+
 /// How many lines of text each page has, its table rows' too.
 fn lines_per_page(v: &Viewer) -> Vec<usize> {
     v.pages.borrow().iter().map(|page| page.elements.iter().map(|e| match e {
