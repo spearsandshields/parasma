@@ -586,7 +586,8 @@ impl SheetPlan {
 /// count. Of several areas each is on so many pages, and all are as small as the one that has to
 /// be smallest.
 ///
-/// A chart sheet has the one page that its file asks for, whatever `page` is.
+/// A chart sheet has the one page that its file asks for, whatever `page` is. Declared: one
+/// without a drawing, which the standard does not allow (§18.3.1.12), has a white page too.
 pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
     if input.view.is_chart {
         let (_, _, content_w, content_h) = input.prints.setup.room;
