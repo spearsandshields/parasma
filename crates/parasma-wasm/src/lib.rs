@@ -2227,8 +2227,9 @@ impl Viewer {
         let mut doc = ooxml_wml::Document::from_reader(std::io::Cursor::new(&bytes[..]))
             .map_err(|e| JsValue::from_str(&format!("docx parse error: {e}")))?;
         self.page_size = PageGeometry::from_doc(&doc);
-        let settings = doc.package_mut().read_part_string("word/settings.xml").unwrap_or_default();
-        let setting = |name: &str| crate::wml::loader::settings_on_off(&settings, name);
+        let own_settings = wml::loader::read_settings(&mut doc);
+        let settings = own_settings.as_deref().unwrap_or_default();
+        let setting = |name: &str| crate::wml::loader::settings_on_off(settings, name);
         // The document line grid only snaps Latin body text when the document is
         // NOT in Far-East layout (§17.6.5).
         let grid_enabled = !setting("useFELayout");
@@ -2241,19 +2242,17 @@ impl Viewer {
         // legacy layout is the Word-matching default.
         // NB: `compatibilityMode` is a Word/MS-DOCX convention, not ECMA-376
         // Part 1 normative text — the absent-default is implementation-defined.
-        let compat_mode = doc.package_mut().read_part("word/settings.xml").ok()
-            .and_then(|xml| {
-                let s = std::str::from_utf8(&xml).ok()?;
-                let after = &s[s.find("compatibilityMode")?..];
-                let vi = after.find("w:val=\"")? + "w:val=\"".len();
-                let ve = after[vi..].find('"')?;
-                after[vi..vi + ve].trim().parse::<u32>().ok()
-            })
-            .unwrap_or(12);
+        let compat_mode = || {
+            let after = &settings[settings.find("compatibilityMode")?..];
+            let vi = after.find("w:val=\"")? + "w:val=\"".len();
+            let ve = after[vi..].find('"')?;
+            after[vi..vi + ve].trim().parse::<u32>().ok()
+        };
+        let compat_mode = compat_mode().unwrap_or(12);
         // Word reads it in legacy layout only (measured).
         let grow_autofit = compat_mode < 15 && setting("growAutofit");
         let no_html_spacing = setting("doNotUseHTMLParagraphAutoSpacing");
-        let math_settings = wml::math::MathSettings::from_settings(&settings);
+        let math_settings = wml::math::MathSettings::from_settings(settings);
         let suppress_top_spacing = setting("suppressTopSpacing");
         let no_column_balance = setting("noColumnBalance");
         self.pages.borrow_mut().clear();
@@ -2270,13 +2269,11 @@ impl Viewer {
         #[cfg(feature = "emf")]
         self.emf_pics.borrow_mut().clear();
 
-        let settings = doc.package_mut().read_part_string("word/settings.xml").ok();
-        let bidi_language = settings.as_deref().and_then(theme_font_bidi_language);
-        let theme = doc.package_mut().read_part_string("word/theme/theme1.xml").ok();
+        let bidi_language = theme_font_bidi_language(settings);
+        let theme = wml::loader::own_part(&doc, engine::opc::rel_type::THEME, "word/theme/theme1.xml");
+        let theme = doc.package_mut().read_part_string(&theme).ok();
         let mut theme_fonts = theme.as_deref().map_or_else(ThemeFonts::empty, |xml| parse_theme_fonts(xml, bidi_language.as_deref()));
-        if let Some(settings) = &settings {
-            theme_fonts.read_color_mapping(settings);
-        }
+        theme_fonts.read_color_mapping(settings);
         let mut text_theme = theme.as_deref().map(BodyTheme::read).unwrap_or_default();
         text_theme.clrmap.extend(theme_fonts.mapping.clone());
 
@@ -2300,13 +2297,13 @@ impl Viewer {
             (ids, charts)
         };
 
-        // By their targets, which are all relative to the main document.
+        // By the names of their parts.
         let mut pictures = MediaParts::default();
         for rel_id in rel_ids {
             if self.images.borrow().contains_key(&rel_id) {
                 continue; // dedupe — same image referenced multiple times
             }
-            let target = doc.doc_relationships().get(&rel_id).map(|rel| engine::images::plain_path(&rel.target));
+            let target = doc.doc_relationships().get(&rel_id).map(|rel| doc.part_path(&rel.target));
             let image = pictures.picture(&target.unwrap_or_default(), &rel_id, &mut || match doc.get_image_data(&rel_id) {
                 Ok(image) => Some(image.data),
                 Err(e) => {
@@ -2327,13 +2324,7 @@ impl Viewer {
         {
             for chart_rel_id in chart_rel_ids {
                 let chart_path = match doc.doc_relationships().get(&chart_rel_id) {
-                    Some(rel) => {
-                        if rel.target.starts_with('/') {
-                            rel.target.trim_start_matches('/').to_string()
-                        } else {
-                            format!("word/{}", rel.target.trim_start_matches("word/").trim_start_matches('/'))
-                        }
-                    }
+                    Some(rel) => doc.part_path(&rel.target),
                     None => continue,
                 };
 
@@ -2349,13 +2340,7 @@ impl Viewer {
 
                 for rel in chart_rels.iter() {
                     if !rel.relationship_type.contains("/image") { continue; }
-                    let image_path = if rel.target.starts_with('/') {
-                        rel.target.trim_start_matches('/').to_string()
-                    } else if let Some(slash) = chart_path.rfind('/') {
-                        format!("{}/{}", &chart_path[..slash], &rel.target)
-                    } else {
-                        rel.target.clone()
-                    };
+                    let image_path = engine::opc::resolve_part_path(&chart_path, &rel.target);
 
                     let fallback_key = format!("chart::{}", chart_rel_id);
                     if self.images.borrow().contains_key(&fallback_key) { break; }
@@ -2389,7 +2374,7 @@ impl Viewer {
         inject_builtin_hdr_ftr_styles(&mut style_ctx);
         let numbering_levels = build_numbering_lookup(&mut doc, &style_ctx, &theme_fonts, &mut self.images.borrow_mut(), &mut media);
 
-        let (listed_foot, listed_end) = wml::notes::listed_special_notes(settings.as_deref().map(str::as_bytes));
+        let (listed_foot, listed_end) = wml::notes::listed_special_notes(own_settings.as_deref().map(str::as_bytes));
         let mut footnotes_map = doc.get_footnotes().map_or_else(|_| HashMap::new(), |part| wml::notes::by_id(part.footnote, &listed_foot));
         let mut endnotes_map = doc.get_endnotes().map_or_else(|_| HashMap::new(), |part| wml::notes::by_id(part.endnote, &listed_end));
         // Comments (word/comments.xml). Display metadata only — positions are

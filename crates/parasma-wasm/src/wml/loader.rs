@@ -18,6 +18,8 @@ use ooxml_xml::attribute_text;
 use crate::chart::Charts;
 use crate::engine::fonts::ThemeFonts;
 use crate::engine::images::{ImageBytes, MediaParts};
+use crate::engine::link::link_to;
+use crate::engine::opc::{rel_type, resolve_part_path};
 use crate::engine::raw_xml::xml_local_name;
 use crate::engine::vml::names_imagedata_rel;
 use crate::field;
@@ -26,7 +28,6 @@ use crate::repair::{checked_docx, strict::downgrade_strict_package};
 use crate::wml::content_walk::ContentMut;
 use crate::wml::hdr_ftr::HdrFtrSlot;
 use crate::wml::markup_compat::resolve_package;
-use crate::engine::link::link_to;
 use crate::wml::numbering::{MarkerRunOverrides, NumberingLevelDef, PictureBullet, LEVELS};
 use crate::wml::section::{PageGeometry, PageNumbering, SectionBreakType};
 
@@ -39,6 +40,18 @@ pub(crate) fn readable_package(bytes: Vec<u8>) -> Result<Vec<u8>, PackageLimit> 
     let bytes = checked_docx(bytes)?;
     let bytes = downgrade_strict_package(&bytes).unwrap_or(bytes);
     Ok(resolve_package(bytes))
+}
+
+/// The name of the part to which a document has a relationship of the type `kind`, or
+/// `usual`, the name that Word gives it, for one that lacks the relationship.
+pub(crate) fn own_part<R: std::io::Read + std::io::Seek>(doc: &ooxml_wml::Document<R>, kind: &str, usual: &str) -> String {
+    doc.related_part(kind).unwrap_or_else(|| usual.to_string())
+}
+
+/// The settings of a document (§17.15).
+pub(crate) fn read_settings<R: std::io::Read + std::io::Seek>(doc: &mut ooxml_wml::Document<R>) -> Option<String> {
+    let part = own_part(doc, rel_type::SETTINGS, "word/settings.xml");
+    doc.package_mut().read_part_string(&part).ok()
 }
 
 // ─── Section model ─────────────────────────────────────────────────────────
@@ -109,8 +122,6 @@ fn core_date_text<'a>(xml: &'a str, local_name: &str) -> Option<&'a str> {
 
 // ─── Numbering helpers ──────────────────────────────────────────────────────
 
-const NUMBERING_PART: &str = "word/numbering.xml";
-
 /// The `(num_id, ilvl)` → level lookup of the numbering part (§17.9), each
 /// level with its picture bullet (§17.9.20), whose pictures, the part's own
 /// image relationships, are loaded into `images` under their part-unique ids
@@ -125,7 +136,8 @@ pub(crate) fn build_numbering_lookup<R: std::io::Read + std::io::Seek>(
 ) -> HashMap<(i64, i64), NumberingLevelDef> {
     let mut map = HashMap::new();
 
-    let numbering_xml = match doc.package_mut().read_part(NUMBERING_PART) {
+    let part = own_part(doc, rel_type::NUMBERING, "word/numbering.xml");
+    let numbering_xml = match doc.package_mut().read_part(&part) {
         Ok(xml) => xml,
         Err(_) => return map,
     };
@@ -137,13 +149,13 @@ pub(crate) fn build_numbering_lookup<R: std::io::Read + std::io::Seek>(
         }
     };
 
-    if let Ok(rels) = doc.package_mut().read_part_relationships(NUMBERING_PART) {
+    if let Ok(rels) = doc.package_mut().read_part_relationships(&part) {
         for rel in rels.iter().filter(|rel| rel.relationship_type.contains("/image")) {
-            load_image(doc, &part_target(NUMBERING_PART, &rel.target), part_rel_id(NUMBERING_PART, &rel.id), images, media);
+            load_image(doc, &resolve_part_path(&part, &rel.target), part_rel_id(&part, &rel.id), images, media);
         }
     }
     let pictures: HashMap<i64, Rc<PictureBullet>> = numbering.num_pic_bullet.iter()
-        .filter_map(|b| PictureBullet::read(b, NUMBERING_PART, theme).map(|p| (b.num_pic_bullet_id, Rc::new(p))))
+        .filter_map(|b| PictureBullet::read(b, &part, theme).map(|p| (b.num_pic_bullet_id, Rc::new(p))))
         .collect();
 
     let abstract_map: HashMap<i64, &ooxml_wml::types::AbstractNumbering> = numbering
@@ -483,11 +495,9 @@ pub(crate) fn build_sections<R: std::io::Read + std::io::Seek>(
     targets: &mut RelTargets,
 ) -> Vec<Section> {
     let mut parts = HdrFtrParts::new();
-    let even_odd = doc.package_mut().read_part_string("word/settings.xml")
-        .is_ok_and(|xml| settings_on_off(&xml, "evenAndOddHeaders"));
-    let doc_notes = crate::wml::notes::SectionNotes::from_settings(
-        doc.package_mut().read_part("word/settings.xml").ok().as_deref(),
-    );
+    let settings = read_settings(doc);
+    let even_odd = settings.as_deref().is_some_and(|xml| settings_on_off(xml, "evenAndOddHeaders"));
+    let doc_notes = crate::wml::notes::SectionNotes::from_settings(settings.as_deref().map(str::as_bytes));
 
     let body_sect_pr = doc.body().section_properties().cloned();
     let blocks = unwrap_section_breaks(std::mem::take(&mut doc.body_mut().block_content));
@@ -590,7 +600,7 @@ fn load_section_hdr_ftr<R: std::io::Read + std::io::Seek>(
             HeaderFooterRef::HeaderReference(h) => (&h.id, HdrFtrSlot::of(h.r#type).part_index(true)),
             HeaderFooterRef::FooterReference(f) => (&f.id, HdrFtrSlot::of(f.r#type).part_index(false)),
         };
-        hf.slots[slot] = doc.doc_relationships().get(id).map(|rel| document_target(&rel.target)).and_then(|path| {
+        hf.slots[slot] = doc.doc_relationships().get(id).map(|rel| doc.part_path(&rel.target)).and_then(|path| {
             if let Some(part) = parts.get(&path) {
                 return part.clone();
             }
@@ -620,15 +630,6 @@ fn load_hdr_ftr_part<R: std::io::Read + std::io::Seek>(
     Some(HdrFtrPart { blocks, linked_bytes })
 }
 
-/// The package path of the main document's relationship target `target`.
-fn document_target(target: &str) -> String {
-    if target.starts_with('/') {
-        target.trim_start_matches('/').to_string()
-    } else {
-        format!("word/{}", target.trim_start_matches("word/").trim_start_matches('/'))
-    }
-}
-
 /// Fill each of the 6 hdr/ftr slots this section did NOT define from the
 /// previous (already-resolved) section, per-type (§17.10.1/§17.10.2). title_pg
 /// (per-section, from this section's own flag) and even_odd (doc-global) are
@@ -648,24 +649,6 @@ fn inherit_hdr_ftr(cur: &mut SectionHdrFtr, prev: &SectionHdrFtr) {
 /// keyed by such a part's relationship goes through this name.
 pub(crate) fn part_rel_id(part: &str, id: &str) -> String {
     format!("{part}::{id}")
-}
-
-/// The package path of the relationship target `target` of the part `part`:
-/// an absolute target without its leading slash, a relative one joined to
-/// the part's folder.
-///
-/// Declared: a `..` in a relative target is not resolved, so its part is
-/// not found. The package layer's resolver, which resolves it
-/// (`engine::opc::resolve_target`), is built only with the sheet and slide
-/// formats.
-fn part_target(part: &str, target: &str) -> String {
-    if target.starts_with('/') {
-        target.trim_start_matches('/').to_string()
-    } else if let Some(slash) = part.rfind('/') {
-        format!("{}/{}", &part[..slash], target)
-    } else {
-        target.to_string()
-    }
 }
 
 /// Load the image part at `path` into `images` under `key`. A part the
@@ -717,14 +700,14 @@ impl RelTargets<'_> {
                 self.links.insert(namespaced_id, url);
             } else if rel.relationship_type.ends_with("/chart") {
                 remap.insert(rel.id.clone(), namespaced_id.clone());
-                let path = part_target(part, &rel.target);
+                let path = resolve_part_path(part, &rel.target);
                 let key = format!("chart::{namespaced_id}");
                 if let Some(xml) = self.media.part(&path, &key, &mut || doc.package_mut().read_part(&path).ok()) {
                     self.charts.insert(key, xml);
                 }
             } else if rel.relationship_type.contains("/image") {
                 remap.insert(rel.id.clone(), namespaced_id.clone());
-                load_image(doc, &part_target(part, &rel.target), namespaced_id, self.images, self.media);
+                load_image(doc, &resolve_part_path(part, &rel.target), namespaced_id, self.images, self.media);
             }
         }
         remap
@@ -744,7 +727,7 @@ pub(crate) fn extract_note_rels<R: std::io::Read + std::io::Seek>(
     if notes.is_empty() {
         return;
     }
-    let part = doc.doc_relationships().iter().find(|rel| rel.relationship_type.ends_with(rel_type)).map(|rel| document_target(&rel.target));
+    let part = doc.doc_relationships().iter().find(|rel| rel.relationship_type.ends_with(rel_type)).map(|rel| doc.part_path(&rel.target));
     let Some(part) = part else { return };
     let remap = targets.load_part(doc, &part);
     notes.values_mut().for_each(|note| rewrite_blocks(&mut note.block_content, &part, &remap));

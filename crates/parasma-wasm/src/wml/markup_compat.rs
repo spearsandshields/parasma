@@ -38,7 +38,7 @@ const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
 /// The namespaces understood in the part whose [`part_key`] is `key`.
 fn understood_in(key: &str) -> Vec<&'static str> {
     let mut understood = UNDERSTOOD.to_vec();
-    if key == "word/numbering.xml" {
+    if key.starts_with("word/numbering") {
         understood.push(W14);
     }
     understood
@@ -71,7 +71,7 @@ mod tests {
 
     #[test]
     fn word_2010_markup_is_understood_in_the_numbering_part_only() {
-        assert!(understood_in("word/numbering.xml").contains(&W14));
+        assert!(["word/numbering.xml", "word/numbering2.xml"].iter().all(|part| understood_in(part).contains(&W14)));
         assert!(!understood_in("word/document.xml").contains(&W14));
     }
 }

@@ -17,7 +17,7 @@ use super::inherit::MAX_PLACEHOLDERS;
 use super::links::SlideLinks;
 use super::shape::{chart_key, image_key};
 use crate::engine::images::{ImageBytes, MediaParts, PartBytes};
-use crate::engine::opc::{resolve_target, OpcPackage};
+use crate::engine::opc::{resolve_part_path, OpcPackage};
 use crate::engine::raw_shape::{
     box_and_turn, child_space, fill_of, group_fill, key_picture, member_click, member_is_hidden, shape_props, space_in, xfrm_of,
 };
@@ -257,7 +257,7 @@ impl<'b> Reader<'_, 'b> {
         let key = image_key(&self.keys, id);
         let Files { pkg, media, images, keys, .. } = &mut *self.files;
         if let Some(rel) = self.rels.get(id).filter(|_| keys.insert(key.clone())) {
-            let part = resolve_target(self.path, &rel.target);
+            let part = resolve_part_path(self.path, &rel.target);
             images.extend(media.picture(&part, &key, &mut || pkg.read_part(&part)).map(|picture| (key.clone(), picture)));
         }
         key
@@ -275,7 +275,7 @@ impl<'b> Reader<'_, 'b> {
         let key = chart_key(&self.keys, id);
         let Files { pkg, media, charts, keys, .. } = &mut *self.files;
         if keys.insert(key.clone()) {
-            let part = resolve_target(self.path, &rel.target);
+            let part = resolve_part_path(self.path, &rel.target);
             charts.extend(media.part(&part, &key, &mut || pkg.read_part(&part)).map(|chart| (key.clone(), chart)));
         }
         Some(key)
@@ -431,10 +431,10 @@ impl<'b> Reader<'_, 'b> {
     /// (`dsp:drawing`, MS-ODRAWXML). Declared: a diagram without such a drawing is not
     /// laid out, so it is empty, and groups in the drawing are not read.
     fn diagram(&mut self, rel_ids: &RawXmlElement, at: EmuBox, group: &GroupTransform) -> Option<()> {
-        let data = resolve_target(self.path, &self.rels.get(raw_attr(rel_ids, "dm")?)?.target);
+        let data = resolve_part_path(self.path, &self.rels.get(raw_attr(rel_ids, "dm")?)?.target);
         // The drawing is a relationship of the slide, which the data name.
         let rel = self.rels.get(&drawing_id(&self.files.read(&data)?)?).filter(|rel| rel.relationship_type == REL_DIAGRAM_DRAWING)?;
-        let path = resolve_target(self.path, &rel.target);
+        let path = resolve_part_path(self.path, &rel.target);
         let xml = self.files.read(&path)?;
 
         let mut shapes = Vec::new();

@@ -21,7 +21,8 @@ import type { DocumentKind } from "./index";
  * The names of a ZIP's own entries, from the directory at its end, in lower
  * case: part names are compared without regard to it. A backslash in one,
  * which some programs write and the standard does not allow, is a slash here,
- * as the parser reads it. `null` for a ZIP whose directory cannot be read: cut
+ * and a slash at the start, which only a part name has, is left out, as the
+ * parser reads them. `null` for a ZIP whose directory cannot be read: cut
  * off, damaged, or not where its end record says.
  *
  * Only the directory says what is an entry. The same names can stand anywhere
@@ -43,7 +44,7 @@ function entryNames(bytes: Uint8Array): string[] | null {
   const names: string[] = [];
   while (u32(at) === 0x02014b50 && at + 46 <= end) {
     const nameEnd = at + 46 + view.getUint16(at + 28, true);
-    names.push(strFromU8(bytes.subarray(at + 46, nameEnd), true).replaceAll("\\", "/").toLowerCase());
+    names.push(strFromU8(bytes.subarray(at + 46, nameEnd), true).replaceAll("\\", "/").replace(/^\//, "").toLowerCase());
     at = nameEnd + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
   }
   // Read whole, it ends where the end record starts, or the ZIP64 one.

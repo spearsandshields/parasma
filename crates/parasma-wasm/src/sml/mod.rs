@@ -1863,7 +1863,7 @@ impl WorkbookPart {
     fn sheet_xml(&self, pkg: &mut opc::OpcPackage<'_>, place: usize) -> Result<Vec<u8>, String> {
         let rels = pkg.rels(&self.path);
         let rel = self.sheets.get(place).and_then(|sheet| rels.get(&sheet.id)).ok_or("no relationship")?;
-        pkg.read_part(&opc::resolve_target(&self.path, &rel.target)).ok_or_else(|| "no part".to_string())
+        pkg.read_part(&opc::resolve_part_path(&self.path, &rel.target)).ok_or_else(|| "no part".to_string())
     }
 
     /// The part of the sheet at `place` in [`Self::sheets`], with cells or with a chart.
@@ -1871,7 +1871,7 @@ impl WorkbookPart {
         let id = &self.sheets.get(place)?.id;
         let rels = pkg.rels(&self.path);
         let rel = rels.iter().find(|r| r.id == *id && [REL_WORKSHEET, REL_CHARTSHEET].contains(&&*r.relationship_type))?;
-        Some(opc::resolve_target(&self.path, &rel.target))
+        Some(opc::resolve_part_path(&self.path, &rel.target))
     }
 }
 
@@ -1911,7 +1911,7 @@ const REL_SHARED_STRINGS: &str =
 /// it has none or they cannot be read. Declared: no choice in their alternatives
 /// (`mc:AlternateContent`, Part 3 §9.3) is known here, so that is the fallback.
 fn read_styles(pkg: &mut opc::OpcPackage<'_>, wb_path: &str) -> Option<ooxml_sml::types::Stylesheet> {
-    let target = opc::resolve_target(wb_path, &pkg.rels(wb_path).get_by_type(opc::rel_type::STYLES)?.target);
+    let target = opc::resolve_part_path(wb_path, &pkg.rels(wb_path).get_by_type(opc::rel_type::STYLES)?.target);
     let xml = pkg.read_part(&target)?;
     parse_root(&resolve_part(&xml, &[]).unwrap_or(xml))
 }
@@ -1926,7 +1926,7 @@ fn parse_workbook_sst(pkg: &mut opc::OpcPackage<'_>, wb_path: &str, fonts: &RunF
     let Some(sst_path) = pkg
         .rels(wb_path)
         .get_by_type(REL_SHARED_STRINGS)
-        .map(|r| opc::resolve_target(wb_path, &r.target))
+        .map(|r| opc::resolve_part_path(wb_path, &r.target))
     else {
         return Vec::new();
     };
@@ -1950,7 +1950,7 @@ fn parse_workbook_sst(pkg: &mut opc::OpcPackage<'_>, wb_path: &str, fonts: &RunF
 /// The workbook's theme part: from the workbook part at `wb_path` by its theme
 /// rel, or from the conventional place.
 fn read_theme(pkg: &mut opc::OpcPackage<'_>, wb_path: &str) -> Option<String> {
-    let rel = pkg.rels(wb_path).get_by_type(opc::rel_type::THEME).map(|r| opc::resolve_target(wb_path, &r.target));
+    let rel = pkg.rels(wb_path).get_by_type(opc::rel_type::THEME).map(|r| opc::resolve_part_path(wb_path, &r.target));
     pkg.read_part_string(rel.as_deref().unwrap_or("xl/theme/theme1.xml"))
 }
 

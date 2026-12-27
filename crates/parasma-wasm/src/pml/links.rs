@@ -40,7 +40,7 @@ impl SlideLinks<'_> {
         let rel = click.id.as_deref().and_then(|id| self.rels.get(id));
         let slide = match click.action.as_deref().unwrap_or("") {
             "" | "ppaction://hlinksldjump" if rel.is_some_and(|rel| rel.relationship_type == REL_SLIDE) => {
-                *self.slides.get(&opc::resolve_target(self.part, &rel?.target))?
+                *self.slides.get(&opc::resolve_part_path(self.part, &rel?.target))?
             }
             "" => return link_to(Some(&rel?.target), None),
             action => match action.strip_prefix("ppaction://hlinkshowjump?jump=")? {

@@ -1355,6 +1355,13 @@ are held stable regardless.
 - Files whose parts are named with backslashes or in other capitals than usual open,
   and so do those whose lists of relationships and content types have a namespace prefix.
   Some programs write them. They were refused, by `sniffKind` too.
+- Documents whose parts have other names than usual, such as `word/numbering2.xml`, have
+  their list numbers, their settings and the colours and fonts of their theme. Only the
+  usual names were looked for.
+- A part is found wherever its relationship leads, with `..` or a backslash in the path too.
+  A picture of a header or a chart that is kept in another folder was missing from a
+  document. Of two parts that can be the main one, the first that the file names opens. It
+  was another one each time.
 - Files whose parts are in UTF-16, ISO-8859-1 or windows-1252 show their text, as some
   programs write them. A cell with an accented letter in it was empty, and a part in UTF-16
   was empty as a whole.

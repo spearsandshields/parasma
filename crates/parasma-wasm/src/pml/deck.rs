@@ -15,7 +15,7 @@ use super::tree::{each_element, Bg, Files, Item, Part, Reader, Sp};
 use super::{DEFAULT_SLD_CX_EMU, DEFAULT_SLD_CY_EMU, REL_SLIDE};
 use crate::engine::fonts::{format_scheme, theme_colors};
 use crate::engine::images::{ImageBytes, PartBytes};
-use crate::engine::opc::{rel_type, resolve_target, OpcPackage};
+use crate::engine::opc::{rel_type, resolve_part_path, OpcPackage};
 use crate::engine::raw_xml::{child, raw_attr, xml_local_name};
 use crate::engine::shape::{explicit_fill, style_fill, ShapeFill};
 use crate::engine::text_body::{resolve_scheme_color, BodyTheme, ThemeFontScheme};
@@ -154,7 +154,7 @@ impl Deck {
 fn slide_parts(pkg: &mut OpcPackage, path: &str, ids: &[String]) -> Vec<String> {
     let rels = pkg.rels(path);
     let listed = ids.iter().filter_map(|id| rels.get(id)).filter(|rel| rel.relationship_type == REL_SLIDE);
-    let mut slides: Vec<String> = listed.map(|rel| resolve_target(path, &rel.target)).take(MAX_SLIDES).collect();
+    let mut slides: Vec<String> = listed.map(|rel| resolve_part_path(path, &rel.target)).take(MAX_SLIDES).collect();
     if slides.is_empty() {
         slides = pkg.related(path, REL_SLIDE);
         let number = |part: &str| {

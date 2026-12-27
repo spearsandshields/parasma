@@ -43,21 +43,6 @@ fn mime_from_path(path: &str) -> String {
     .to_string()
 }
 
-/// `path` with its `.`, `..` and empty segments resolved.
-pub(crate) fn plain_path(path: &str) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    for seg in path.split('/') {
-        match seg {
-            ".." => {
-                parts.pop();
-            }
-            "." | "" => {}
-            _ => parts.push(seg),
-        }
-    }
-    parts.join("/")
-}
-
 /// A picture or chart part of the package, one copy for all that name it.
 pub(crate) type PartBytes = Rc<MediaPart>;
 

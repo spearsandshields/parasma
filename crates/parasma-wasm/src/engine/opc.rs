@@ -22,7 +22,9 @@
 //! A part is found by what two names of it have in common ([`part_key`]): the case
 //! of ASCII letters does not count, and a backslash, which the standard does not allow,
 //! is a slash. Whoever compares the names of entries compares those keys, or it would
-//! see another part than the reader does.
+//! see another part than the reader does. Where a relationship leads says
+//! [`resolve_part_path`], for all readers: a target is a path from the folder of its part, no
+//! `..` leads out of the package, and an entry with `..` in its own name is never found.
 //!
 //! XML in UTF-16, or in the ISO-8859-1 or windows-1252 that its declaration names, comes out
 //! of here in UTF-8 ([`xml_in_utf8`]). Whoever takes a part past this layer has to do that too.
@@ -38,7 +40,7 @@ use ooxml_opc::{Package, Relationships};
 
 /// The fork's shared relationship-type URIs (`OFFICE_DOCUMENT`, `THEME`,
 /// `CHART`, …) — re-exported so the format modules stop re-spelling them.
-pub(crate) use ooxml_opc::{part_key, rel_type, xml_in_utf8};
+pub(crate) use ooxml_opc::{part_key, rel_type, resolve_part_path, xml_in_utf8};
 
 #[cfg(test)]
 thread_local! {
@@ -112,38 +114,21 @@ impl<'a> OpcPackage<'a> {
     }
 
     /// The parts that `part_path` names by relationships of type `kind`, by
-    /// their names: the relationships come in another order each time.
+    /// their names.
     pub(crate) fn related(&mut self, part_path: &str, kind: &str) -> Vec<String> {
         let rels = self.rels(part_path);
         let of_kind = rels.iter().filter(|rel| rel.relationship_type == kind);
-        let mut parts: Vec<_> = of_kind.map(|rel| resolve_target(part_path, &rel.target)).collect();
+        let mut parts: Vec<_> = of_kind.map(|rel| resolve_part_path(part_path, &rel.target)).collect();
         parts.sort_unstable();
         parts
     }
 
     /// The main part of the package, the document, the workbook or the presentation: that
-    /// of the root's relationship `officeDocument`.
+    /// of the root's relationship `officeDocument`, and of the first if there are more, as
+    /// for the readers of the parser.
     pub(crate) fn office_document(&mut self) -> Option<String> {
-        self.related("", rel_type::OFFICE_DOCUMENT).into_iter().next()
+        self.rels("").get_by_type(rel_type::OFFICE_DOCUMENT).map(|rel| resolve_part_path("", &rel.target))
     }
-}
-
-/// Resolve a relationship target against its source part's path: absolute
-/// (`/xl/media/1.png`) → leading slash stripped verbatim; relative →
-/// joined to the source part's directory with `.`/`..`/empty segments
-/// normalized. The ONE spelling of the rule the sml and pml modules previously
-/// carried as byte-identical private duplicates.
-///
-/// DEVIATION (declared): the fork's `ooxml_opc::resolve_part_path` ALSO
-/// normalizes `.`/`..` inside the absolute form; this keeps the earlier
-/// absolute passthrough so the migration stays byte-identical. Folding onto
-/// the fork's rule is a separate, tested change if ever wanted.
-pub(crate) fn resolve_target(base: &str, target: &str) -> String {
-    if let Some(stripped) = target.strip_prefix('/') {
-        return stripped.to_string();
-    }
-    let base_dir = base.rfind('/').map(|i| &base[..i + 1]).unwrap_or("");
-    super::images::plain_path(&format!("{base_dir}{target}"))
 }
 
 #[cfg(test)]
@@ -199,7 +184,7 @@ mod tests {
         let b = pkg.rels("xl/workbook.xml");
         assert!(Rc::ptr_eq(&a, &b), "second lookup must hit the cache");
         let rel = a.get("rId9").expect("rId9 present");
-        let path = resolve_target("xl/workbook.xml", &rel.target);
+        let path = resolve_part_path("xl/workbook.xml", &rel.target);
         assert_eq!(path, "xl/media/i.bin");
         assert_eq!(pkg.read_part_string(&path).as_deref(), Some("media-bytes"));
 
@@ -217,23 +202,5 @@ mod tests {
     #[test]
     fn open_on_garbage_is_none() {
         assert!(OpcPackage::open(b"not a zip").is_none());
-    }
-
-    /// Pins the exact original semantics of the (formerly duplicated)
-    /// sml/pml `resolve_path`, including the declared absolute-passthrough
-    /// deviation from the fork's `resolve_part_path`.
-    #[test]
-    fn resolve_target_matches_the_retired_duplicates() {
-        assert_eq!(resolve_target("", "xl/workbook.xml"), "xl/workbook.xml");
-        assert_eq!(resolve_target("xl/workbook.xml", "sharedStrings.xml"), "xl/sharedStrings.xml");
-        assert_eq!(
-            resolve_target("ppt/slides/slide1.xml", "../media/image1.png"),
-            "ppt/media/image1.png"
-        );
-        assert_eq!(resolve_target("xl/workbook.xml", "./theme//theme1.xml"), "xl/theme/theme1.xml");
-        // Absolute form: slash stripped, remainder passed through VERBATIM
-        // (the deviation from the fork's normalizing resolver — see the doc).
-        assert_eq!(resolve_target("xl/workbook.xml", "/xl/media/i.png"), "xl/media/i.png");
-        assert_eq!(resolve_target("", "/a/../b.xml"), "a/../b.xml");
     }
 }

@@ -36,7 +36,7 @@ use std::io::{self, Cursor, Write};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
-use crate::engine::opc::xml_in_utf8;
+use crate::engine::opc::{part_key, xml_in_utf8};
 
 /// Largest accepted inflated-to-compressed ratio for an entry past
 /// [`RATIO_FLOOR`]. Real XML parts compress roughly 5–30×, so 100 leaves margin.
@@ -133,7 +133,7 @@ fn check_with(bytes: &[u8], holds: Holds, max_total: u64, max_xml: u64, max_weig
         let per_entry = entry.compressed_size().saturating_mul(MAX_RATIO).max(RATIO_FLOOR);
         // By its name a part ends before all of it is in the memory. By what is in it
         // XML counts below, whatever its name.
-        let named_xml = entry.name().is_ok_and(|name| name.ends_with(".xml"));
+        let named_xml = entry.name().is_ok_and(|name| part_key(&name).ends_with(".xml"));
         let (left, most) = match named_xml && max_xml - xml < max_total - total {
             true => (max_xml - xml, max_xml),
             false => (max_total - total, max_total),

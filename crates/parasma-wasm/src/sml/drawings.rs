@@ -88,7 +88,7 @@ pub(crate) fn parse_workbook_drawings(
                     return Some(key);
                 }
                 let rel = rels.get(id).filter(|rel| part == Part::Picture || rel.relationship_type == REL_CHART);
-                let path = rel.map(|rel| opc::resolve_target(&drawing_path, &rel.target));
+                let path = rel.map(|rel| opc::resolve_part_path(&drawing_path, &rel.target));
                 match part {
                     // One whose bytes cannot be read has its place, where the painter
                     // shows that a picture is missing.

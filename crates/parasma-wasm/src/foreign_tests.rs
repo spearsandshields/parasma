@@ -187,6 +187,93 @@ fn of_two_entries_with_one_name_the_first_is_the_part() {
     }
 }
 
+/// A target is read as a path from its part, and `..` never leads out of the package
+/// (RFC 3986 §5.2.4). An entry with `..` in its name is no part, so none can stand in for one.
+#[test]
+fn a_target_leads_to_one_part_however_it_is_written() {
+    let main = ["word/document.xml", "xl/workbook.xml", "ppt/presentation.xml"];
+    for (file, main) in one_of_each().iter().zip(main) {
+        let (folder, name) = main.split_once('/').expect("a folder");
+        for target in [
+            format!("/{main}"),
+            format!("./{folder}//{name}"),
+            format!("../../{main}"),
+            format!("/{folder}/x/../{name}"),
+            format!("{folder}\\{name}"),
+            format!("\\{folder}\\x\\..\\{name}"),
+        ] {
+            let mut changed = file.with(|part, xml| {
+                let xml = if part == "_rels/.rels" { xml.replace(&format!("\"{main}\""), &format!("\"{target}\"")) } else { xml.to_string() };
+                (part.to_string(), xml)
+            });
+            assert!(changed.0[1].1.contains(&target));
+            for part in [format!("{folder}/x/../{name}"), format!("../../{main}")] {
+                changed.0.insert(0, (part, "<x/>".to_string()));
+            }
+            assert_eq!(changed.text(), "whole", "{target}");
+        }
+    }
+}
+
+/// Of two parts that can be the main one the first is that the package names, for the check
+/// of the tables as for the reader.
+#[test]
+fn the_main_part_is_the_same_one_for_the_check_and_for_the_reader() {
+    let tables = "<w:tbl><w:tr><w:tc>".repeat(80) + &paragraph("innermost") + &"</w:tc></w:tr></w:tbl>".repeat(80);
+    let deep = document(&(paragraph("before") + &tables));
+    let other = document(&paragraph("other")).0.pop().expect("the part").1;
+    let second = |target: &str| {
+        let more: String = ('a'..='y').map(|id| format!(r#"<Relationship Id="{id}" Type="{REL}/officeDocument" Target="{target}"/>"#)).collect();
+        let mut file = deep.with(|name, xml| (name.to_string(), if name == "_rels/.rels" { xml.replace("</Relationships>", &(more.clone() + "</Relationships>")) } else { xml.to_string() }));
+        file.0.push(("word/a.xml".to_string(), other.clone()));
+        file.text().replace('|', "")
+    };
+    for text in [second("word/a.xml"), second("nowhere.xml")] {
+        assert!(text.starts_with("before") && !text.contains("innermost"), "{text}");
+    }
+}
+
+/// Some programs put a number after the names of the parts. Only the relationships say what
+/// they are.
+#[test]
+fn the_parts_of_a_document_can_have_any_name() {
+    let list = r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:rPr><w:shd w:val="clear" w:themeFill="accent1"/></w:rPr><w:t>one</w:t></w:r></w:p>"#;
+    let own = |main: &str, folder: &str, n: &str| {
+        let parts = [
+            (format!("{folder}/{main}{n}.xml"), format!("<w:document {NAMES}><w:body>{list}</w:body></w:document>")),
+            (format!("{folder}/numbering{n}.xml"), format!(r#"<w:numbering {NAMES}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="7"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1)"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#)),
+            (format!("{folder}/settings{n}.xml"), format!(r#"<w:settings {NAMES}><w:clrSchemeMapping w:accent1="accent2"/></w:settings>"#)),
+            (format!("{folder}/theme/theme{n}1.xml"), format!(r#"<a:theme {NAMES}><a:themeElements><a:clrScheme name="T"><a:accent1><a:srgbClr val="0000AA"/></a:accent1><a:accent2><a:srgbClr val="00BB00"/></a:accent2></a:clrScheme></a:themeElements></a:theme>"#)),
+        ];
+        let targets = [("n", "numbering", format!("numbering{n}.xml")), ("s", "settings", format!("settings{n}.xml")), ("t", "theme", format!("theme/theme{n}1.xml"))];
+        File::new(&parts[0].0, "wordprocessingml.document", &parts.each_ref().map(|(name, xml)| (&**name, &**xml)), &targets.each_ref().map(|(id, kind, target)| (*id, *kind, &**target))).drawn()
+    };
+    let usual = own("document", "word", "");
+    assert!(["7)", "one", "#00bb00"].iter().all(|mark| usual.iter().any(|drawn| drawn == mark)), "{usual:?}");
+    assert_eq!(own("document", "word", "2"), usual);
+    assert_eq!(own("main", "text", ""), usual);
+}
+
+/// The relationships of a header are its own, and their paths begin at its folder.
+#[test]
+fn a_picture_of_a_header_can_be_in_another_folder() {
+    let picture = r#"<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="952500" cy="952500"/><a:graphic><a:graphicData uri="p"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="p"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+    let body = paragraph("whole") + r#"<w:sectPr><w:headerReference w:type="default" r:id="h"/></w:sectPr>"#;
+    for target in ["media/i.png", "../word/media/i.png", "/word/media/i.png", r"..\word\media\i.png"] {
+        let parts = [
+            ("word/document.xml", format!("<w:document {NAMES}><w:body>{body}</w:body></w:document>")),
+            ("word/header1.xml", format!("<w:hdr {NAMES}>{picture}</w:hdr>")),
+            ("word/_rels/header1.xml.rels", format!(r#"<Relationships><Relationship Id="p" Type="{REL}/image" Target="{target}"/></Relationships>"#)),
+            ("word/media/i.png", "a picture".to_string()),
+        ];
+        let file = File::new("word/document.xml", "wordprocessingml.document", &parts.each_ref().map(|(name, xml)| (*name, &**xml)), &[("h", "header", "header1.xml")]);
+        let parts: Vec<(&str, Vec<u8>)> = file.0.iter().map(|(name, xml)| (&**name, xml.clone().into_bytes())).collect();
+        let mut viewer = Viewer::new().expect("a viewer");
+        viewer.load_docx(build_docx(&parts)).expect("a document");
+        assert_eq!(viewer.images.borrow().len(), 1, "{target}");
+    }
+}
+
 #[test]
 fn the_parts_of_the_package_itself_can_have_a_prefix() {
     for file in one_of_each() {

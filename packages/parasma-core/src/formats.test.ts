@@ -46,10 +46,11 @@ describe("sniffKind", () => {
   });
 
   // Part 2 compares names without regard to ASCII case. A backslash is no part of a
-  // name, but some programs write `xl\workbook.xml`.
+  // name, but some programs write `xl\workbook.xml`. The slash that a part name begins
+  // with is not in the name of its entry.
   it.each(kinds)("names a %s package whatever the case and the slashes of its names", (kind) => {
     for (const main of [MAIN[kind], MAIN[kind].replace(/[^/]*$/, "Trial.xml")]) {
-      for (const spelled of [main.replaceAll("/", "\\"), main.toUpperCase()]) {
+      for (const spelled of [main.replaceAll("/", "\\"), main.toUpperCase(), `/${main}`]) {
         expect(sniffKind(zipSync({ "[content_types].xml": strToU8("<Types/>"), [spelled]: strToU8("<main/>") })), spelled).toBe(kind);
       }
     }

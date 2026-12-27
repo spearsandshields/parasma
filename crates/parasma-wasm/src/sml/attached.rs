@@ -74,7 +74,7 @@ impl SmlRenderer {
             let tail = Tail::read(&index.xml[index.sheet_data.end..]);
             let mut part = |pkg: &mut opc::OpcPackage<'_>, id: &str| {
                 let rel = rels.get(id).filter(|rel| rel.relationship_type == REL_VML)?;
-                let path = opc::resolve_target(&sheet, &rel.target);
+                let path = opc::resolve_part_path(&sheet, &rel.target);
                 let again = !seen.insert(path.clone());
                 let xml = if again && repeated > most_repeated { None } else { pkg.read_part(&path) }?;
                 repeated += if again { xml.len() } else { 0 };
@@ -164,7 +164,7 @@ impl Pictures {
     /// once.
     fn add(&mut self, pkg: &mut opc::OpcPackage<'_>, (part, target): (&str, &str), key: &str, images: &mut Vec<(String, ImageBytes)>) {
         if self.kept.insert(key.to_string()) {
-            let path = opc::resolve_target(part, target);
+            let path = opc::resolve_part_path(part, target);
             let image = self.media.picture(&path, key, &mut || pkg.read_part(&path));
             images.extend(image.map(|image| (key.to_string(), image)));
         }
