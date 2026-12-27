@@ -1783,8 +1783,8 @@ export class Viewer {
     );
     this.#loadChain = run.catch(() => {});
     if (!unknown) return run;
-    return run.catch(() => {
-      throw new UnsupportedFormatError(name);
+    return run.catch((cause: unknown) => {
+      throw new UnsupportedFormatError(name, "unrecognized", { cause });
     });
   }
 

@@ -141,7 +141,7 @@ describe("useParasma", () => {
     const p = scope.run(() => useParasma(ref(fakeEl())))!;
     await flushMicro();
 
-    const refusal = new Error("x.bin is not a previewable format");
+    const refusal = new Error("x.bin cannot be shown");
     const refused = expect(p.load(zipBytes(), "x.bin")).rejects.toBe(refusal);
     await flushMicro();
     fake.failLoad(refusal);

@@ -113,7 +113,7 @@ describe("<ParasmaViewer>", () => {
     const app = createApp({
       setup: () => () => h(ParasmaViewer, { source: source.value, onError: (e: unknown) => errors.push(e) }),
     });
-    const refusal = new Error("not a previewable format");
+    const refusal = new Error("cannot be shown");
     fake.h.load.mockRejectedValue(refusal);
     app.mount(host);
     await flush();

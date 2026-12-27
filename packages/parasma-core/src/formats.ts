@@ -103,7 +103,7 @@ export function sniffPackageKind(bytes: Uint8Array): DocumentKind | null {
 
 // ── compound files ───────────────────────────────────────────────────────────
 
-/** Why a file cannot be shown although nothing is wrong with it. */
+/** Why a file cannot be shown, apart from a fault in a document. */
 export type UnsupportedReason =
   /** An Office file that opens with a password only. */
   | "password-protected"
@@ -111,7 +111,7 @@ export type UnsupportedReason =
   | "rights-managed"
   /** A binary Word, Excel or PowerPoint file: .doc, .xls or .ppt. */
   | "legacy-binary"
-  /** In no format that the library knows. */
+  /** In no format that the library knows, or damaged so that it is not to be known. */
   | "unrecognized";
 
 /** The main stream of each binary format. The one of .xls had the second name before Excel 97. */
@@ -237,6 +237,7 @@ export class UnsupportedFormatError extends Error {
   constructor(
     public readonly fileName?: string,
     public readonly reason: UnsupportedReason = "unrecognized",
+    options?: ErrorOptions,
   ) {
     const file = fileName || "This file";
     super(
@@ -244,8 +245,10 @@ export class UnsupportedFormatError extends Error {
         "password-protected": `${file} is protected with a password, so it cannot be shown`,
         "rights-managed": `${file} is protected by rights management, so it cannot be shown`,
         "legacy-binary": `${file} is in the old binary format of Office (.doc, .xls, .ppt), which cannot be shown`,
-        unrecognized: `${file} is not a previewable format`,
+        // A download that broke off has lost what names its format too.
+        unrecognized: `${file} is damaged, or in a format that cannot be shown`,
       }[reason],
+      options,
     );
     this.name = "UnsupportedFormatError";
   }

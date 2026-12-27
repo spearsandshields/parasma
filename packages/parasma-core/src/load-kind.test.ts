@@ -209,14 +209,15 @@ describe("load() document-kind dispatch", () => {
     ["bytes in no format", Uint8Array.of(1, 2, 3)],
     ["a file with nothing in it", new Uint8Array()],
     ["a ZIP of other files", zipSync({ "photo.jpg": new Uint8Array() })],
+    ["a document that broke off", makeZipNaming("word/document.xml").slice(0, 40)],
   ])("refuses what the parser cannot read either: %s", async (_, bytes) => {
     const wasm = new FakeWasm();
     wasm.loadDocx = () => {
       throw "Could not find EOCD";
     };
-    const refused = { name: "UnsupportedFormatError", reason: "unrecognized" };
-    await expect(makeViewer(wasm).load(bytes, "a.bin")).rejects.toMatchObject({ ...refused, message: "a.bin is not a previewable format" });
-    await expect(makeViewer(wasm).load(bytes)).rejects.toMatchObject({ ...refused, message: "This file is not a previewable format" });
+    const refused = { name: "UnsupportedFormatError", reason: "unrecognized", cause: "Could not find EOCD" };
+    await expect(makeViewer(wasm).load(bytes, "a.bin")).rejects.toMatchObject({ ...refused, message: "a.bin is damaged, or in a format that cannot be shown" });
+    await expect(makeViewer(wasm).load(bytes)).rejects.toMatchObject({ ...refused, message: "This file is damaged, or in a format that cannot be shown" });
     // What is wrong with a document is the parser's to say.
     await expect(makeViewer(wasm).load(makeZipNaming("word/document.xml"))).rejects.toBe("Could not find EOCD");
   });

@@ -267,9 +267,10 @@ reader notices first:
   or mail address and those to another slide. Links that run a program or a
   macro do nothing.
 - **Files with a password** say so, and so do those under rights management, in
-  an old binary format (`.doc`, `.xls`, `.ppt`) or in no format that the viewer
-  knows. The viewer called them a broken ZIP, and the Vue and React adapters
-  left the page empty. It still asks for no password.
+  an old binary format (`.doc`, `.xls`, `.ppt`). Of a file in no format that it
+  knows the viewer says so, or that the file is damaged. It called them all a
+  broken ZIP, and the Vue and React adapters left the page empty. It still asks
+  for no password.
 - **The comments panel** can be used with the keyboard: Tab goes to a comment
   and Enter to its place. The comment that was chosen last has a frame, and a
   panel with thousands of comments opens at once.
@@ -316,7 +317,8 @@ reader notices first:
 - **For apps, loading**: for a file that the viewer cannot show, `load()`
   rejects with an `UnsupportedFormatError`, whose new `reason` is
   `"password-protected"`, `"rights-managed"` or `"legacy-binary"`, and
-  `"unrecognized"` for a file in no format that it knows. In `@parasma/core`,
+  `"unrecognized"` for a file in no format that it knows, which a damaged one can
+  be too: its `cause` is what the parser said. In `@parasma/core`,
   `sniffCompoundFile()` has the reason without a load. The second argument of
   `load` is the name of the file, which the headers of a sheet can show. The
   command `loader.open` takes it too.

@@ -185,7 +185,7 @@ describe("useParasma", () => {
     let p!: UseParasmaResult;
     await render(createElement(Probe, { onResult: (r) => (p = r) }));
     await settle();
-    const refusal = new Error("x.bin is not a previewable format");
+    const refusal = new Error("x.bin cannot be shown");
     let refused!: Promise<void>;
     await act(async () => {
       refused = expect(p.load(zipBytes(), "x.bin")).rejects.toBe(refusal);
