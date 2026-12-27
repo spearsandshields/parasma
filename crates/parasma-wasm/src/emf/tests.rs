@@ -1200,9 +1200,11 @@ pub(crate) fn emf_in_fonts(fonts: &[(&str, u8)]) -> Vec<u8> {
     w.finish()
 }
 
-/// A font whose text is turned by `escapement` tenths of a degree, made and selected as 1.
+/// A font with letters 20 units high, whose text is turned by `escapement` tenths of a degree, made
+/// and selected as 1.
 fn font_in(w: &mut EmfWriter, face: &str, escapement: i32) {
     let mut font = font_body(1, face, 0);
+    font[4..8].copy_from_slice(&b_i32(-20));
     font[12..16].copy_from_slice(&b_i32(escapement));
     w.record(records::EMR_EXTCREATEFONTINDIRECTW, &font);
     w.record(records::EMR_SELECTOBJECT, &b_u32(1));
@@ -1480,6 +1482,27 @@ fn a_text_stands_on_the_line_that_its_font_gives_it() {
     assert_eq!([foot(0), foot(records::TA_BASELINE), foot(records::TA_BOTTOM)], expected);
 }
 
+/// A height above zero is that of the line, and one below it that of the letters.
+#[test]
+fn the_height_of_a_font_is_that_of_its_line_or_its_letters() {
+    let mut fonts = FontCache::new();
+    let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/test-fonts/Carlito-Regular.ttf")).expect("a font");
+    fonts.insert("Carlito", bytes, 400, false).expect("a font");
+    let size = |height: i32| {
+        let ops = drawn(|w| {
+            let mut font = font_body(1, "Carlito", 0);
+            font[4..8].copy_from_slice(&b_i32(height));
+            w.record(records::EMR_EXTCREATEFONTINDIRECTW, &font);
+            w.record(records::EMR_SELECTOBJECT, &b_u32(1));
+            w.record(records::EMR_EXTTEXTOUTW, &ext_text_out_w_body(0, 50, "a"));
+        }, &fonts);
+        let font = ops.iter().find_map(|op| if let Op::Font(font) = op { Some(font.clone()) } else { None }).expect("a font");
+        font.split(' ').find_map(|part| part.strip_suffix("px")?.parse::<f64>().ok()).expect("a size")
+    };
+    // A line of the font is 2500 of its 2048 units high.
+    assert_eq!([size(-25), size(25)], [50.0, 50.0 * 2048.0 / 2500.0]);
+}
+
 /// Each clip narrows the one before, one on a region takes its place, and a restored state has
 /// its own again.
 #[test]
@@ -1571,7 +1594,8 @@ fn a_text_has_the_font_of_the_file_or_the_loaded_one_for_it() {
     let rec = RecordingPainter::default();
     render::paint(&pic, &rec, &fonts, 0.0, 0.0, 100.0, 100.0).unwrap();
     let set: Vec<String> = rec.ops().into_iter().filter_map(|op| if let Op::Font(font) = op { Some(font) } else { None }).collect();
-    let after = |faces: &str| format!("italic bold 20px {faces}sans-serif");
+    // The lines are 20 units high, and the letters 2048 parts of 2500 of that.
+    let after = |faces: &str| format!("italic bold 16.384px {faces}sans-serif");
     assert_eq!(set, [after("\"Calibri\", \"carlito\", "), after("\"Unknown\", \"carlito\", "), after("")]);
 }
 

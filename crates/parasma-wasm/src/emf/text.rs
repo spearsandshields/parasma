@@ -128,9 +128,14 @@ pub(super) fn paint(p: &dyn Painter, fonts: &FontCache, dc: &mut Dc, m: &Mat, st
     }
 
     let font = &dc.font;
-    // Declared: a height above zero, which is that of a line and not of the letters, is taken for
-    // the latter too.
-    let px = (f64::from(font.height.unsigned_abs()) * m.c.hypot(m.d)).max(1.0);
+    // The ascent and the descent of its letters, as parts of their size.
+    let (ascent, descent) = fonts.resolve(&font.face, font.weight.clamp(1, 1000) as u16, font.italic).map_or((0.0, 0.0), |font| {
+        let line = font_metrics(font, PT_PER_PX);
+        (line.ascent, line.descent)
+    });
+    // A height above zero is that of a line, and one below it that of the letters (MS-EMF §2.2.13).
+    let line = if font.height > 0 && ascent + descent > 0.0 { ascent + descent } else { 1.0 };
+    let px = (f64::from(font.height.unsigned_abs()) / line * m.c.hypot(m.d)).max(1.0);
     p.set_fill_style_str(&dc.text_color);
     p.set_text_align("left");
     p.set_text_baseline("alphabetic");
@@ -164,14 +169,17 @@ pub(super) fn paint(p: &dyn Painter, fonts: &FontCache, dc: &mut Dc, m: &Mat, st
         HAlign::Center => width / 2.0,
         HAlign::Right => width,
     };
-    let below = match (dc.v_baseline, fonts.resolve(&font.face, font.weight.clamp(1, 1000) as u16, font.italic)) {
-        (VBaseline::Base, _) | (_, None) => 0.0,
-        (VBaseline::Top, Some(font)) => font_metrics(font, px * PT_PER_PX).ascent,
-        (VBaseline::Bottom, Some(font)) => -font_metrics(font, px * PT_PER_PX).descent,
+    let below = match dc.v_baseline {
+        VBaseline::Base => 0.0,
+        VBaseline::Top => ascent * px,
+        VBaseline::Bottom => -descent * px,
     };
 
     let at = if dc.update_cp { dc.cur_pt } else { t.reference };
     let (x, y) = m.apply(at.x.into(), at.y.into());
+    // Where y goes up it is not clear which way Windows turns a text: in the one such picture at
+    // hand the bounds of the texts have it the other way, but the WMF that Windows made of the same
+    // picture has it this way, and only so do the texts line up with what they name.
     let turn = -f64::from(font.escapement % 3600).to_radians() / 10.0;
     // Less than the rounding of a canvas to whole pixels makes is none.
     let is_plain = turn == 0.0 && (stretch - 1.0).abs() < 0.01;

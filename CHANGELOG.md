@@ -75,9 +75,10 @@ reader notices first:
   picture that cannot be drawn fills no shape.
   - EMF pictures in documents look more as they should. Bitmaps in them, such
     as photos and logos, show with their own colours and transparent parts.
-    Text is placed, aligned and turned as the file says, in a font that stands
-    for a missing one, and signs in Symbol fonts show. A line no longer begins
-    in the upper left corner, which showed as a fan of lines over a diagram.
+    Text has the size, place and turn that the file gives it, in a font that
+    stands for a missing one, and signs in Symbol fonts show. A line no longer
+    begins in the upper left corner, which showed as a fan of lines over a
+    diagram.
     Arcs, holes and dashes are drawn. Logos, letters and other shapes that a
     file gives as an outline of lines and curves are filled, where thin lines
     or nothing showed. A picture with room around it keeps its proportions.
