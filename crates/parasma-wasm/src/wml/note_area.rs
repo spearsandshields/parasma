@@ -574,7 +574,7 @@ impl Endnotes {
         if !due || self.waiting.is_empty() {
             return;
         }
-        let separator = book.separator(endnotes, false);
+        let separator = book.separator(NoteKind::End, false);
         let notes = self.waiting.drain(..).filter_map(|id| Some((Some(id), mark(NoteKind::End, id), content(endnotes, id)?)));
         for (id, mark, content) in std::iter::once((None, None, separator)).chain(notes) {
             if is_full() {
@@ -598,6 +598,8 @@ pub(crate) struct NoteBook<'a> {
     /// The separator and the continuation separator of a document whose settings
     /// list none.
     plain_separators: [[BlockContent; 1]; 2],
+    /// Those that the document has for its footnotes, and for its endnotes.
+    own_separators: [[Option<&'a [BlockContent]>; 2]; 2],
     laid_out: RefCell<HashMap<StoryKey, Rc<StoryCache>>>,
     /// What can be copied of them and of the endnotes.
     text: RefCell<NoteText>,
@@ -627,8 +629,14 @@ impl<'a> NoteBook<'a> {
             plain(RunContent::Separator(Box::new(CTEmpty))),
             plain(RunContent::ContinuationSeparator(Box::new(CTEmpty))),
         ];
+        let own_separators = [&doc.footnotes, &doc.endnotes].map(|notes| {
+            [STFtnEdn::Separator, STFtnEdn::ContinuationSeparator].map(|which| {
+                let own = notes.values().filter(|n| n.r#type == Some(which)).min_by_key(|n| n.id);
+                own.map(|note| note.block_content.as_slice())
+            })
+        });
         let count = doc.footnotes.values().filter(|note| is_note(note)).count();
-        Self { doc, fonts, memory, cut: Cell::new(false), count, plain_separators, laid_out: RefCell::default(), text: RefCell::default() }
+        Self { doc, fonts, memory, cut: Cell::new(false), count, plain_separators, own_separators, laid_out: RefCell::default(), text: RefCell::default() }
     }
 
     /// What can be copied of the notes, once they all stand on their pages.
@@ -636,17 +644,16 @@ impl<'a> NoteBook<'a> {
         self.text.into_inner()
     }
 
-    /// What the separator of `notes` holds, or their continuation separator where
-    /// they are `continued`.
-    fn separator<'b>(&'b self, notes: &'b HashMap<i64, FootnoteEndnote>, continued: bool) -> &'b [BlockContent] {
-        let which = if continued { STFtnEdn::ContinuationSeparator } else { STFtnEdn::Separator };
-        let own = notes.values().filter(|n| n.r#type == Some(which)).min_by_key(|n| n.id);
-        own.map_or(&self.plain_separators[usize::from(continued)], |note| &note.block_content)
+    /// What the separator of the notes of `kind` holds, or their continuation
+    /// separator where they are `continued`.
+    fn separator(&self, kind: NoteKind, continued: bool) -> &[BlockContent] {
+        let which = usize::from(continued);
+        self.own_separators[kind as usize][which].unwrap_or(&self.plain_separators[which])
     }
 
     fn separator_over(&self, notes: &Note, continued: bool) -> Option<Rc<StoryCache>> {
         let key = (Err(usize::from(continued)), None, notes.band.across().1.to_bits());
-        self.story(key, || Some(self.separator(&self.doc.footnotes, continued)))
+        self.story(key, || Some(self.separator(NoteKind::Foot, continued)))
     }
 
     /// What the note `id` holds, which has the mark `mark`, in a column of `band`.

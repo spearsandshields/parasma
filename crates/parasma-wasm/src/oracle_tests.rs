@@ -21754,6 +21754,10 @@ fn endnotes_follow_the_text() {
     assert_eq!(lines_of_pages(&layout(document("", ["<w:noEndnote/>", ""]))), without, "none in the document (§17.11.16)");
     assert_eq!(lines_of_pages(&layout(document("", [r#"<w:noEndnote w:val="0"/>"#, "<w:noEndnote/>"]))), of_document, "for the first section to say");
 
+    let restarts = [vec!["ai", "bii", "-", "i two", "ii one"], vec!["ci1i", "-", "four", "i five"]];
+    let each_section = format!(r#"{sect_end}<w:numRestart w:val="eachSect"/>"#);
+    assert_eq!(lines_of_pages(&layout(document(&each_section, ["", ""]))), restarts, "numbered from the start (§17.11.19)");
+
     // Declared: with a number that each page starts afresh they count on.
     let each_page = r#"<w:numRestart w:val="eachPage"/>"#;
     assert_eq!(lines_of_pages(&layout(document(each_page, ["", ""]))), of_document);
@@ -21778,6 +21782,40 @@ fn endnotes_go_on_as_text() {
         assert_eq!(shown, (0..100).map(|i| format!("n{i}")).collect::<Vec<_>>());
         assert_eq!(lines_per_page(&v), held);
         assert_restartable("endnotes_go_on_as_text", docx);
+    }
+
+    let docx = with_endnotes(noted_docx(15, "", &[], &p("", &note_ref("endnote", 1, false))), "", &[&p("", &r("", &"word ".repeat(100)))]);
+    for line in page_lines(&layout(in_columns(docx, TWO_COLUMNS)).pages.borrow()[0]) {
+        let end = line_item_positions(line).last().map_or(0.0, |(_, left, width)| left + width);
+        assert!(end <= line.content_right, "the lines end with the column: {end}, {}", line.content_right);
+    }
+}
+
+/// A reference in a table inside a cell, or in a text frame, brings its endnote as
+/// one in the text does.
+#[test]
+fn a_reference_anywhere_in_the_text_brings_its_endnote() {
+    let refers = |id| note_ref("endnote", id, false);
+    let table = |cell: &str| tbl(&format!("<w:tr>{}</w:tr>", tc(cell)));
+    let body = table(&(table(&p("", &refers(1))) + "<w:p/>")) + &framed_p(BODY_FRAME, &refers(2)) + &exact_p(&refers(3));
+    let notes = ["one", "two", "three"].map(|text| p("", &r("", text)));
+    let shown = lines_of_pages(&layout(with_endnotes(noted_docx(15, "", &[], &body), "", &[&notes[0], &notes[1], &notes[2]]))).concat();
+    assert!(shown.ends_with(&["-", "one", "two", "three"].map(String::from)), "{shown:?}");
+}
+
+/// The separator above the endnotes is their own, not that of the footnotes
+/// (§17.11.23), and none stands alone: a reference that names no endnote, or a
+/// separator, brings none.
+#[test]
+fn endnotes_stand_under_a_separator_of_their_own() {
+    let document = |id| {
+        let body = p("", &note_ref("endnote", id, false));
+        let docx = with_endnotes(noted_docx(15, "", &[&p("", &r("", "foot"))], &body), "", &[&p("", &r("", "note"))]);
+        unzip_replace(docx, "word/endnotes.xml", "<w:separator/>", "<w:t>over</w:t>")
+    };
+    assert_eq!(lines_of_pages(&layout(document(1))), [["i", "over", "note"]]);
+    for id in [-1, 7] {
+        assert_eq!(lines_of_pages(&layout(document(id))), [["i"]], "{id}");
     }
 }
 
