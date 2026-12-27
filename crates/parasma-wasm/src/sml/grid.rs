@@ -636,9 +636,9 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
     // usable width for columns is the page width minus the gutter. The gutter
     // width depends only on the digit count of the largest row number, which is
     // page-independent (the last row of all areas), so it is computed once here.
-    let row_gutter_w = row_gutter_width_for_max_row(areas.iter().map(|area| area.max_row).max().unwrap_or(max_row));
-    let usable_w = |scale: f64| (page.width / scale - row_gutter_w).max(1.0);
-    let usable_h = |scale: f64| (page.height / scale - COL_GUTTER_H).max(1.0);
+    let gutters = gutters(input.view.headings, areas.iter().map(|area| area.max_row).max().unwrap_or(max_row));
+    let usable_w = |scale: f64| (page.width / scale - gutters.0).max(1.0);
+    let usable_h = |scale: f64| (page.height / scale - gutters.1).max(1.0);
     let last_col = areas.iter().map(|area| area.max_col).max().unwrap_or(max_col);
     let mut lefts = vec![0.0];
     lefts.extend((1..last_col).map(col_px).scan(0.0, |x, width| {
@@ -1080,11 +1080,12 @@ pub(crate) fn geometry_hash(pages: &[SheetPage]) -> u64 {
 /// derive the same origin shift from the borrowed page — there is exactly one
 /// place the gutter geometry is defined. A chart sheet has none.
 pub(crate) fn gutter_dims(page: &SheetPage) -> (f64, f64) {
-    if page.view.is_chart {
-        return (0.0, 0.0);
-    }
-    let max_row = page.row_numbers.iter().copied().max().unwrap_or(1);
-    (row_gutter_width_for_max_row(max_row), COL_GUTTER_H)
+    gutters(page.view.headings, page.row_numbers.iter().copied().max().unwrap_or(1))
+}
+
+/// Those of rows up to `max_row`, if there are headings.
+pub(super) fn gutters(headings: bool, max_row: u32) -> (f64, f64) {
+    if headings { (row_gutter_width_for_max_row(max_row), COL_GUTTER_H) } else { (0.0, 0.0) }
 }
 
 /// Fixed TOP gutter height (column-letter band) in px (Excel-like at 96dpi).

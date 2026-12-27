@@ -240,10 +240,10 @@ fn half_inch() -> String {
 fn a_page_has_as_much_as_its_scale_lets_it() {
     let of = |attributes: &str| cut(&opened(&[sheet(60, 20, &format!("{}<pageSetup {attributes}/>", half_inch()))]));
     let whole = of("");
-    assert_eq!(whole, [[(1, 11), (1, 47)], [(1, 11), (48, 60)], [(12, 20), (1, 47)], [(12, 20), (48, 60)]]);
+    assert_eq!(whole, [[(1, 11), (1, 48)], [(1, 11), (49, 60)], [(12, 20), (1, 48)], [(12, 20), (49, 60)]]);
     // Twice the room, and half of it.
     assert_eq!(of(r#"scale="50""#), [[(1, 20), (1, 60)]]);
-    assert_eq!(of(r#"scale="200""#)[..3], [[(1, 5), (1, 23)], [(1, 5), (24, 46)], [(1, 5), (47, 60)]]);
+    assert_eq!(of(r#"scale="200""#)[..3], [[(1, 5), (1, 24)], [(1, 5), (25, 48)], [(1, 5), (49, 60)]]);
     for scale in ["100", "0", "9", "401", "100000", "4294967295", "-50", "half"] {
         assert_eq!(of(&format!(r#"scale="{scale}""#)), whole, "{scale}");
     }
@@ -293,10 +293,10 @@ fn a_sheet_is_made_small_enough_for_its_pages() {
         let viewer = opened(&[sheet_with(FIT, 60, 20, &format!("{}<pageSetup {attributes}/>", half_inch()))]);
         (percent(&viewer), cut(&viewer).len())
     };
-    assert_eq!(of(""), (58, 1), "one page if it says no more");
-    assert_eq!(of(r#"fitToHeight="0""#), (58, 1));
-    assert_eq!(of(r#"fitToWidth="0""#), (79, 2), "as many as it takes side by side");
-    assert_eq!(of(r#"fitToWidth="2""#), (79, 2));
+    assert_eq!(of(""), (59, 1), "one page if it says no more");
+    assert_eq!(of(r#"fitToHeight="0""#), (59, 1));
+    assert_eq!(of(r#"fitToWidth="0""#), (80, 2), "as many as it takes side by side");
+    assert_eq!(of(r#"fitToWidth="2""#), (80, 2));
     assert_eq!(of(r#"fitToWidth="0" fitToHeight="0""#), (100, 4));
     assert_eq!(of(r#"fitToWidth="9" fitToHeight="9""#), (100, 4), "never larger");
     assert_eq!(of(r#"scale="20" fitToWidth="32767" fitToHeight="4294967295""#), (100, 4), "the other scale does not count");
@@ -320,9 +320,9 @@ fn by_hand(id: u32) -> String {
 fn a_page_ends_where_the_sheet_breaks_it() {
     let of = |rows: &str, cols: &str| cut(&opened(&[sheet(60, 13, &breaks(rows, cols))]));
     let (first, second) = ((1, 11), (12, 13));
-    assert_eq!(of("", ""), [[first, (1, 47)], [first, (48, 60)], [second, (1, 47)], [second, (48, 60)]]);
+    assert_eq!(of("", ""), [[first, (1, 48)], [first, (49, 60)], [second, (1, 48)], [second, (49, 60)]]);
     // The row 11 is the first one after the break with the number 10.
-    assert_eq!(of(&by_hand(10), &by_hand(12)), [[first, (1, 10)], [first, (11, 57)], [first, (58, 60)], [(12, 12), (1, 10)], [(12, 12), (11, 57)], [(12, 12), (58, 60)], [(13, 13), (1, 10)], [(13, 13), (11, 57)], [(13, 13), (58, 60)]]);
+    assert_eq!(of(&by_hand(10), &by_hand(12)), [[first, (1, 10)], [first, (11, 58)], [first, (59, 60)], [(12, 12), (1, 10)], [(12, 12), (11, 58)], [(12, 12), (59, 60)], [(13, 13), (1, 10)], [(13, 13), (11, 58)], [(13, 13), (59, 60)]]);
     let pivot = r#"<brk id="50" pt="1"/>"#;
     assert_eq!(of(&(pivot.to_string() + &by_hand(20) + &by_hand(20)), "").iter().take(3).map(|page| page[1]).collect::<Vec<_>>(), [(1, 20), (21, 50), (51, 60)], "in any order");
     // One of the program that wrote the file, and some that are nowhere.
@@ -345,6 +345,28 @@ fn a_break_makes_no_page_of_hidden_rows() {
     assert_eq!(cut(&viewer).iter().map(|page| page[0]).collect::<Vec<_>>(), [(1, 3), (4, 4)]);
 }
 
+/// What a page has around and between its cells is for the options of printing to say, not for
+/// the view, and it takes its room.
+#[test]
+fn paper_has_headings_and_gridlines_only_if_the_file_says_so() {
+    let of = |view: &str, options: &str| {
+        let view = format!("<sheetViews><sheetView {view} workbookViewId=\"0\"/></sheetViews>");
+        let viewer = opened(&[sheet_with(&view, 60, 20, &format!("<printOptions {options}/>{}", half_inch()))]);
+        let all = drawn(&viewer, 0, None);
+        let names = texts(&viewer, 0, None).iter().filter(|(text, ..)| !text.contains('|')).count();
+        let lines = all.iter().filter(|(cmd, _)| matches!(cmd, DrawCmd::SetFillStyle(colour) | DrawCmd::SetStrokeStyle(colour) if colour == "#d4d4d4")).count();
+        (names, lines > 0, cut(&viewer)[0])
+    };
+    let (plain, with_headings) = ([(1, 11), (1, 48)], [(1, 11), (1, 47)]);
+    for view in ["", r#"showGridLines="0" showRowColHeaders="0""#] {
+        assert_eq!(of(view, ""), (0, false, plain));
+        let (names, _, cells) = of(view, r#"headings="1""#);
+        assert_eq!((names, cells), (11 + 47, with_headings));
+        assert_eq!(of(view, r#"gridLines="1""#), (0, true, plain));
+        assert_eq!(of(view, r#"gridLines="1" gridLinesSet="0""#), (0, false, plain), "both have to say so");
+    }
+}
+
 /// Declared, not known of Excel.
 #[test]
 fn breaks_do_not_count_where_a_sheet_is_made_to_fit() {
@@ -355,7 +377,7 @@ fn breaks_do_not_count_where_a_sheet_is_made_to_fit() {
 #[test]
 fn pages_can_go_over_and_then_down() {
     let viewer = opened(&[sheet(60, 20, &format!(r#"{}<pageSetup pageOrder="overThenDown"/>"#, half_inch()))]);
-    assert_eq!(cut(&viewer), [[(1, 11), (1, 47)], [(12, 20), (1, 47)], [(1, 11), (48, 60)], [(12, 20), (48, 60)]]);
+    assert_eq!(cut(&viewer), [[(1, 11), (1, 48)], [(12, 20), (1, 48)], [(1, 11), (49, 60)], [(12, 20), (49, 60)]]);
 }
 
 #[test]
@@ -386,9 +408,9 @@ fn a_file_can_ask_for_anything() {
         let count = viewer.sml_pages.borrow().len();
         (count, percent(&viewer))
     };
-    assert_eq!(far(FIT, r#"<pageSetup fitToWidth="32767" fitToHeight="32767"/>"#), (1_048_576usize.div_ceil(47), 100));
+    assert_eq!(far(FIT, r#"<pageSetup fitToWidth="32767" fitToHeight="32767"/>"#), (1_048_576usize.div_ceil(48), 100));
     assert_eq!(far(FIT, r#"<pageSetup fitToHeight="1"/>"#).1, 10);
     let many: String = (1..20_000).map(by_hand).collect();
     let (count, _) = far("", &format!("<rowBreaks>{many}</rowBreaks>"));
-    assert_eq!(count, 19_999 + (1_048_576usize - 19_999).div_ceil(47));
+    assert_eq!(count, 19_999 + (1_048_576usize - 19_999).div_ceil(48));
 }

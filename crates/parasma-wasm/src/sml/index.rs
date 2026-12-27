@@ -52,7 +52,7 @@ use super::format::CellFormats;
 use super::heights::{given, Raiser, Raisers, RowHeights};
 use super::links::CellLinks;
 use super::grid::{
-    row_gutter_width_for_max_row, COL_GUTTER_H, EMPTY_SHEET_DEFAULT_COLS,
+    gutters, EMPTY_SHEET_DEFAULT_COLS,
     EMPTY_SHEET_DEFAULT_ROWS,
 };
 use super::filter::Filters;
@@ -462,7 +462,7 @@ impl IndexGeom {
     /// How wide the row numbers beside the grid are and how high the column
     /// letters above it: nothing for a sheet that hides them.
     pub(crate) fn gutters(&self) -> (f64, f64) {
-        if self.headings { (row_gutter_width_for_max_row(self.max_row), COL_GUTTER_H) } else { (0.0, 0.0) }
+        gutters(self.headings, self.max_row)
     }
 
     /// y of row `r`'s TOP edge relative to `min_row`'s top (the rails origin).

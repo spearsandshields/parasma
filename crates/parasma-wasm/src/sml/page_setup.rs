@@ -47,6 +47,10 @@ pub(crate) struct PageSetup {
     pub(super) centred: (bool, bool),
     /// The rows and the columns that begin a page, in their order.
     pub(super) breaks: [Vec<u32>; 2],
+    /// Whether paper has the names of the columns and the numbers of the rows, and gridlines
+    /// (§18.3.1.70), whatever the screen has.
+    pub(super) headings: bool,
+    pub(super) grid_lines: bool,
 }
 
 /// How large the cells of a worksheet are on paper.
@@ -90,6 +94,8 @@ impl PageSetup {
             over_then_down: false,
             centred: (false, false),
             breaks: Default::default(),
+            headings: false,
+            grid_lines: false,
         };
         if !is_chart_sheet {
             let properties = sheet.sheet_properties.as_deref().and_then(|properties| properties.page_set_up_pr.as_deref());
@@ -101,8 +107,12 @@ impl PageSetup {
             };
             pages.over_then_down = setup.is_some_and(|setup| setup.page_order == Some(STPageOrder::OverThenDown));
             let options = sheet.print_options.as_deref();
-            let is_set = |option: Option<bool>| option.unwrap_or(false);
-            pages.centred = options.map_or((false, false), |options| (is_set(options.horizontal_centered), is_set(options.vertical_centered)));
+            if let Some(options) = options {
+                let is_set = |option: Option<bool>| option.unwrap_or(false);
+                pages.centred = (is_set(options.horizontal_centered), is_set(options.vertical_centered));
+                pages.headings = is_set(options.headings);
+                pages.grid_lines = is_set(options.grid_lines) && options.grid_lines_set.unwrap_or(true);
+            }
             pages.breaks = [&sheet.row_breaks, &sheet.col_breaks].map(|breaks| breaks.as_deref().map_or(Vec::new(), first_after));
         }
         pages

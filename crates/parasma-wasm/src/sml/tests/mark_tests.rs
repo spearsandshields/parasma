@@ -184,6 +184,7 @@ fn a_mark_of_the_first_word_is_not_on_the_whole_text() {
         ("xl/sharedStrings.xml", &strings),
         ("xl/worksheets/sheet1.xml", &sheet),
     ]))
+    .map(super::as_on_screen)
     .expect("from_xlsx");
     for view in views(&r, &fc) {
         let last = view.texts.iter().rposition(|t| t.font.contains(" 11pt ")).expect("words");

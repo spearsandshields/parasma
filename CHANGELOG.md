@@ -343,6 +343,8 @@ are held stable regardless.
   by hand, go down first or over first, and can be in the middle of the paper. The cells
   were always in their full size, and a page ended only where it was full. A sheet that is
   made to fit is never larger than that, and its breaks do not count.
+- Spreadsheets: pages have gridlines and the headings of rows and columns only where the
+  file has them printed, as in Excel. Every page had both. Most files print neither.
 - Spreadsheets: the Pages view keeps the cells within the margins of each page. A page was
   filled as if it had none, so that its last rows and columns ran off the paper and were on
   no page at all. A large sheet has more pages now.
@@ -509,7 +511,7 @@ are held stable regardless.
 - Spreadsheets: a sheet whose zeros are switched off shows none, on the screen and
   in print. A copy, a search and the formula bar still have the 0.
 - Spreadsheets: a sheet whose row and column headings are switched off shows none
-  in the grid. Pages still have them.
+  in the grid.
 - Spreadsheets: shapes, lines and groups are drawn, on the screen and in print, with
   the fills, lines and shadows of their file or theme. A sheet showed only its
   pictures and charts. All of them lie on each other in the order of the file: charts

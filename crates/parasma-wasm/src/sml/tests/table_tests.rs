@@ -88,7 +88,7 @@ pub(super) fn open_related(more: &str, sheet: &str, related: &[(&str, &str)]) ->
     ];
     let there = related.iter().zip(&names).enumerate().filter(|(n, (part, _))| !part.1.is_empty() && place(part) == *n);
     parts.extend(there.map(|(_, (part, name))| (name.as_str(), part.1)));
-    SmlRenderer::from_xlsx(build_xlsx(&parts)).expect("from_xlsx")
+    SmlRenderer::from_xlsx(build_xlsx(&parts)).map(super::as_on_screen).expect("from_xlsx")
 }
 
 /// A sheet that writes only two cells, with room between them for small tables. A page goes

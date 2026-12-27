@@ -439,7 +439,7 @@ fn hidden_less_grid_paint_has_no_marker_and_all_labels() {
 #[test]
 fn print_page_paint_skips_labels_and_marks_hidden_ranges_too() {
     let fc = calibri_font_cache();
-    let r = hidden_renderer();
+    let r = super::as_on_screen(hidden_renderer());
     let m = r.materialize_model(0, &fc).expect("model");
     let pages = grid::paginate(&m, super::ROOM, &());
     let rec = RecordingPainter::new();

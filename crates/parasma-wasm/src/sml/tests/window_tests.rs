@@ -30,7 +30,7 @@ use super::{
 const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
 fn renderer(bytes: Vec<u8>) -> SmlRenderer {
-    SmlRenderer::from_xlsx(bytes).expect("from_xlsx")
+    SmlRenderer::from_xlsx(bytes).map(super::as_on_screen).expect("from_xlsx")
 }
 
 /// Hash the v2 FULL-RANGE window of sheet 0 (the v1/v2 equivalence surface).

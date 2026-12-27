@@ -62,6 +62,7 @@ fn book(strings: &[String], sheet: &str) -> SmlRenderer {
         ("xl/sharedStrings.xml", &format!(r#"<sst xmlns="{NS}">{strings}</sst>"#)),
         ("xl/worksheets/sheet1.xml", &format!(r#"<worksheet xmlns="{NS}">{sheet}</worksheet>"#)),
     ]))
+    .map(super::as_on_screen)
     .expect("from_xlsx")
 }
 

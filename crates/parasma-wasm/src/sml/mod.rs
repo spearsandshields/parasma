@@ -1162,7 +1162,7 @@ impl SmlRenderer {
             grid::PlanInput {
                 name: idx.name.clone(),
                 formats: self.formats.clone(),
-                view: idx.view,
+                view: idx.view.on_paper(&idx.prints.setup),
                 dims,
                 heights: gs.geom.heights.clone(),
                 columns: idx.col_runs.clone(),
@@ -1237,7 +1237,7 @@ impl SmlRenderer {
             col_runs: idx.col_runs.clone(),
             heights: self.ensure_geom(i, font_cache)?.geom.heights.clone(),
             default_col_width: idx.default_col_width,
-            view: idx.view,
+            view: idx.view.on_paper(&idx.prints.setup),
             mdw: self.normal_font.digit_px(font_cache),
             merges: idx.merges.clone(),
             tables: idx.tables.clone(),

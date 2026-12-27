@@ -94,6 +94,7 @@ fn print_page_paint_stream_golden() {
     // directly comparable when one moves and the other does not.
     let fc = calibri_font_cache();
     let r = SmlRenderer::from_xlsx(xlsx_with(ORACLE_SHEET_XML, &sst(&["Header", "Footer"])))
+        .map(super::as_on_screen)
         .expect("from_xlsx");
     let model = r.materialize_model(0, &fc).expect("model");
     let pages = grid::paginate(&model, super::ROOM, &());

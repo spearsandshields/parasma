@@ -992,8 +992,7 @@ pub(crate) struct ViewFlags {
     /// and on paper. Declared: the formula bar, a copy and a search still have the
     /// zero, which is what the cell holds.
     pub(crate) zeros: bool,
-    /// `@showRowColHeaders`. On the grid alone: whether paper has them is for
-    /// `printOptions@headings` (§18.3.1.70) to say, which is not read yet.
+    /// `@showRowColHeaders`.
     pub(crate) headings: bool,
     /// Whether it is a chart sheet, which has a chart as large as its page instead of cells.
     pub(crate) is_chart: bool,
@@ -1008,6 +1007,11 @@ impl ViewFlags {
             headings: view.and_then(|v| v.show_row_col_headers).unwrap_or(true),
             is_chart: false,
         }
+    }
+
+    /// The same on paper, where gridlines and headings are for the setup of the pages to say.
+    pub(super) fn on_paper(self, setup: &PageSetup) -> Self {
+        ViewFlags { grid_lines: setup.grid_lines, headings: setup.headings, ..self }
     }
 
     pub(super) const OF_CHART: Self = ViewFlags { grid_lines: false, zeros: true, headings: false, is_chart: true };

@@ -99,15 +99,6 @@ fn a_grid_without_headings_begins_at_its_corner() {
 }
 
 #[test]
-fn paper_keeps_its_headings_where_the_grid_has_none() {
-    // What paper has is not for the view to say (§18.3.1.70 `@headings`).
-    let fc = calibri_font_cache();
-    let [with, without] = [sheet(""), sheet(r#"showRowColHeaders="0""#)].map(|r| r.paginate_all(&fc));
-    assert_eq!(grid::gutter_dims(&with[0]), grid::gutter_dims(&without[0]));
-    assert_eq!(grid::geometry_hash(&with), grid::geometry_hash(&without));
-}
-
-#[test]
 fn a_frozen_pane_without_headings_holds_its_rows_at_the_top() {
     let fc = calibri_font_cache();
     let xml = |view: &str| {

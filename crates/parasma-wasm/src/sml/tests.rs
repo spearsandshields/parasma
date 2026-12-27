@@ -80,11 +80,20 @@ use super::grid::{self, chars_to_file_width, file_width_to_px, PageBox};
 /// Room for the sheets of the tests that are not about the paper.
 const ROOM: PageBox = PageBox { width: 816.0, height: 1056.0 };
 
-/// The workbook with pages that have it.
+/// The workbook with pages that have it, and what the screen has.
 fn roomy(mut r: SmlRenderer) -> SmlRenderer {
     let setup = PageSetup { paper: (ROOM.width, ROOM.height), room: (0.0, 0.0, ROOM.width, ROOM.height), ..Default::default() };
     for index in &mut r.indexes {
         Rc::make_mut(&mut index.prints).setup = setup.clone().into();
+    }
+    as_on_screen(r)
+}
+
+/// The workbook with the headings and the gridlines of the screen on its pages.
+fn as_on_screen(mut r: SmlRenderer) -> SmlRenderer {
+    for index in &mut r.indexes {
+        let setup = Rc::make_mut(&mut Rc::make_mut(&mut index.prints).setup);
+        (setup.headings, setup.grid_lines) = (index.view.headings, index.view.grid_lines);
     }
     r
 }
@@ -869,7 +878,7 @@ fn renderer_geometry_hash_pinned() {
   </sheetData>
 </worksheet>"#;
     let bytes = xlsx_with(sheet, &sst(&["Name", "End"]));
-    let r = SmlRenderer::from_xlsx(bytes).expect("from_xlsx");
+    let r = SmlRenderer::from_xlsx(bytes).map(as_on_screen).expect("from_xlsx");
     let pages = r.paginate_all(&fc);
     let h = grid::geometry_hash(&pages);
     if std::env::var("SML_DUMP").is_ok() {
