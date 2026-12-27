@@ -48,6 +48,13 @@ pub(crate) const EMR_ARC: u32 = 45;
 pub(crate) const EMR_CHORD: u32 = 46;
 pub(crate) const EMR_PIE: u32 = 47;
 pub(crate) const EMR_LINETO: u32 = 54;
+pub(crate) const EMR_BEGINPATH: u32 = 59;
+pub(crate) const EMR_ENDPATH: u32 = 60;
+pub(crate) const EMR_CLOSEFIGURE: u32 = 61;
+pub(crate) const EMR_FILLPATH: u32 = 62;
+pub(crate) const EMR_STROKEANDFILLPATH: u32 = 63;
+pub(crate) const EMR_STROKEPATH: u32 = 64;
+pub(crate) const EMR_ABORTPATH: u32 = 68;
 pub(crate) const EMR_EXTSELECTCLIPRGN: u32 = 75;
 pub(crate) const EMR_BITBLT: u32 = 76;
 pub(crate) const EMR_STRETCHBLT: u32 = 77;
@@ -234,6 +241,15 @@ pub(crate) enum EmrRecord {
     Arc { of: RectL, from: PointL, to: PointL, shape: Arc },
     /// A point of one unit in a colour.
     Pixel(PointL, String),
+    /// The shapes from here to the end of the path (MS-EMF §2.3.10) are its figures and are not
+    /// drawn. Declared: a text among them is drawn at once, as no outline of its letters is at hand.
+    BeginPath,
+    /// Joins the last point of a figure with its first.
+    CloseFigure,
+    EndPath,
+    /// Draws the path, which is no more after that. Declared: one that narrows what is drawn into
+    /// (EMR_SELECTCLIPPATH, MS-EMF §2.3.2.5) is left out.
+    DrawPath { is_filled: bool, has_line: bool },
     SetWindowExtEx(i32, i32),
     SetWindowOrgEx(i32, i32),
     SetViewportExtEx(i32, i32),
@@ -262,6 +278,26 @@ pub(crate) enum EmrRecord {
 }
 
 impl EmrRecord {
+    /// Whether it draws a shape, or in a path adds to it.
+    pub(super) fn is_figure(&self) -> bool {
+        use EmrRecord::*;
+        matches!(self, MoveToEx(_) | LineTo(_) | CloseFigure | Poly { .. } | PolyPoly { .. } | Bezier { .. } | Rectangle(_) | Ellipse(_) | RoundRect(..) | Arc { .. })
+    }
+
+    /// Whether the shape that it draws has an inside.
+    pub(super) fn is_filled(&self) -> bool {
+        !matches!(self, EmrRecord::Poly { close: false, .. } | EmrRecord::PolyPoly { close: false, .. } | EmrRecord::Bezier { .. } | EmrRecord::Arc { shape: Arc::Open, .. })
+    }
+
+    /// Where the current point is after it, if it moves that.
+    pub(super) fn end(&self) -> Option<PointL> {
+        match self {
+            EmrRecord::MoveToEx(to) | EmrRecord::LineTo(to) => Some(*to),
+            EmrRecord::Poly { points, .. } | EmrRecord::Bezier { points, .. } => points.last().copied(),
+            _ => None,
+        }
+    }
+
     /// About how many bytes it has besides its own: its points, text and steps.
     pub(super) fn heap_bytes(&self) -> usize {
         match self {
@@ -478,6 +514,13 @@ fn decode_inner(itype: u32, b: &Body) -> Option<EmrRecord> {
             EmrRecord::Arc { of: rectl(b, 0)?, from: point_l(b, 16)?, to: point_l(b, 24)?, shape }
         }
         EMR_SETPIXELV => EmrRecord::Pixel(point_l(b, 0)?, colorref(b.u32(8)?)),
+        EMR_BEGINPATH => EmrRecord::BeginPath,
+        EMR_CLOSEFIGURE => EmrRecord::CloseFigure,
+        // No record draws a path that is aborted.
+        EMR_ENDPATH | EMR_ABORTPATH => EmrRecord::EndPath,
+        EMR_FILLPATH | EMR_STROKEPATH | EMR_STROKEANDFILLPATH => {
+            EmrRecord::DrawPath { is_filled: itype != EMR_STROKEPATH, has_line: itype != EMR_FILLPATH }
+        }
 
         EMR_SETWINDOWEXTEX => EmrRecord::SetWindowExtEx(b.i32(0)?, b.i32(4)?),
         EMR_SETWINDOWORGEX => EmrRecord::SetWindowOrgEx(b.i32(0)?, b.i32(4)?),

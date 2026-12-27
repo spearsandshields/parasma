@@ -78,8 +78,9 @@ reader notices first:
     Text is placed, aligned and turned as the file says, in a font that stands
     for a missing one, and signs in Symbol fonts show. A line no longer begins
     in the upper left corner, which showed as a fan of lines over a diagram.
-    Arcs, holes and dashes are drawn, and a picture with room around it keeps
-    its proportions.
+    Arcs, holes and dashes are drawn. Logos, letters and other shapes that a
+    file gives as an outline of lines and curves are filled, where thin lines
+    or nothing showed. A picture with room around it keeps its proportions.
 - **Shapes, in all three formats**: every preset shape, in documents, on
   slides and on sheets, has the outline of the standard's definitions and
   follows all its adjust values. On slides a hundred of them were plain

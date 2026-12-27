@@ -35,6 +35,10 @@ pub(crate) fn paint(
     let mut dcs = DcStack::new(pic.map);
     // Whether an accumulated MOVETO/LINETO polyline is awaiting its stroke.
     let mut pending_stroke = false;
+    let mut pen = Pen::new(p, false);
+    // The shapes of the path of the picture, and whether more are added to it and not drawn. The
+    // points stay in their records, as a path can have all those of the picture.
+    let (mut path, mut is_in_path) = (Vec::new(), false);
     // What `p` is clipped to, for which it has one saved state.
     let mut clip = None;
 
@@ -44,9 +48,14 @@ pub(crate) fn paint(
             stroke(p, &dcs.dc, &composed(&place, &dcs));
             pending_stroke = false;
         }
+        if is_in_path && rec.is_figure() {
+            path.push((rec, composed(&place, &dcs), dcs.dc.cur_pt));
+            dcs.dc.cur_pt = rec.end().unwrap_or(dcs.dc.cur_pt);
+            continue;
+        }
         if dcs.follow(rec) {
             if pending_stroke {
-                start_at(p, &composed(&place, &dcs), dcs.dc.cur_pt);
+                pen.trace(rec, &composed(&place, &dcs), dcs.dc.cur_pt)?;
             }
             continue;
         }
@@ -70,87 +79,40 @@ pub(crate) fn paint(
             EmrRecord::LineTo(to) => {
                 if !pending_stroke {
                     p.begin_path();
-                    start_at(p, &m, dc.cur_pt);
+                    pen = Pen::new(p, false);
                     pending_stroke = true;
                 }
-                line_to(p, &m, to);
+                pen.trace(rec, &m, dc.cur_pt)?;
                 dc.cur_pt = *to;
             }
 
-            EmrRecord::Poly { points, close, from_cur } => {
-                let Some((first, rest)) = points.split_first() else { continue };
+            EmrRecord::BeginPath => (path, is_in_path) = (Vec::new(), true),
+            EmrRecord::EndPath => is_in_path = false,
+            EmrRecord::DrawPath { is_filled, has_line } => {
                 p.begin_path();
-                let rest = if *from_cur { points } else { rest };
-                path(p, &m, if *from_cur { dc.cur_pt } else { *first }, rest, *close);
-                draw(p, dc, &m, *close);
-                dc.cur_pt = *points.last().unwrap_or(first);
-            }
-            EmrRecord::PolyPoly { polys, close } => {
-                p.begin_path();
-                for (first, rest) in polys.iter().filter_map(|points| points.split_first()) {
-                    path(p, &m, *first, rest, *close);
+                let mut pen = Pen::new(p, *is_filled);
+                for (figure, m, from) in std::mem::take(&mut path) {
+                    pen.trace(figure, &m, from)?;
                 }
-                draw(p, dc, &m, *close);
-            }
-            EmrRecord::Bezier { points, from_cur } => {
-                let (start, rest) = if *from_cur { (dc.cur_pt, &points[..]) } else {
-                    let Some((first, rest)) = points.split_first() else { continue };
-                    (*first, rest)
-                };
-                p.begin_path();
-                start_at(p, &m, start);
-                for curve in rest.chunks_exact(3) {
-                    let [c1, c2, end] = [0, 1, 2].map(|n| m.apply(curve[n].x.into(), curve[n].y.into()));
-                    p.bezier_curve_to(c1.0, c1.1, c2.0, c2.1, end.0, end.1);
+                pen.leave();
+                if *is_filled {
+                    fill(p, dc);
                 }
-                draw(p, dc, &m, false);
-                if let Some(last) = points.last() {
-                    dc.cur_pt = *last;
+                if *has_line {
+                    stroke(p, dc, &m);
                 }
             }
 
-            EmrRecord::Rectangle(r) => {
-                let [a, b, c, d] = [(r.left, r.top), (r.right, r.top), (r.right, r.bottom), (r.left, r.bottom)].map(|(x, y)| PointL { x, y });
+            figure if figure.is_figure() => {
                 p.begin_path();
-                // Each corner is mapped, so that rotation and shear are honoured.
-                path(p, &m, a, &[b, c, d], true);
-                draw(p, dc, &m, true);
-            }
-            EmrRecord::Ellipse(r) => {
-                let (x, y, rx, ry) = ellipse(&m, r);
-                p.begin_path();
-                p.ellipse_with_anticlockwise(x, y, rx, ry, 0.0, 0.0, TAU, false)?;
-                draw(p, dc, &m, true);
-            }
-            EmrRecord::RoundRect(r, width, height) => {
-                let [left, top, right, bottom] = sides(&m, r);
-                let (.., rx, ry) = ellipse(&m, &RectL { left: 0, top: 0, right: *width, bottom: *height });
-                let (rx, ry) = (rx.min((right - left) / 2.0), ry.min((bottom - top) / 2.0));
-                p.begin_path();
-                for (n, x, y) in [(2.0, left + rx, top + ry), (3.0, right - rx, top + ry), (0.0, right - rx, bottom - ry), (1.0, left + rx, bottom - ry)] {
-                    p.ellipse_with_anticlockwise(x, y, rx, ry, 0.0, n * FRAC_PI_2, (n + 1.0) * FRAC_PI_2, false)?;
+                Pen::new(p, false).trace(figure, &m, dc.cur_pt)?;
+                if figure.is_filled() {
+                    fill(p, dc);
                 }
-                p.close_path();
-                draw(p, dc, &m, true);
+                stroke(p, dc, &m);
+                dc.cur_pt = figure.end().unwrap_or(dc.cur_pt);
             }
-            EmrRecord::Arc { of, from, to, shape } => {
-                let (x, y, rx, ry) = ellipse(&m, of);
-                let angle = |of: &PointL| {
-                    let at = m.apply(of.x.into(), of.y.into());
-                    ((at.1 - y) * rx).atan2((at.0 - x) * ry)
-                };
-                let (from, to) = (angle(from), angle(to));
-                p.begin_path();
-                if *shape == Arc::Pie {
-                    p.move_to(x, y);
-                }
-                // Two rays that are one are all of the ellipse.
-                p.ellipse_with_anticlockwise(x, y, rx, ry, 0.0, from, if from == to { to - TAU } else { to }, true)?;
-                if *shape != Arc::Open {
-                    p.close_path();
-                }
-                draw(p, dc, &m, *shape != Arc::Open);
-            }
+
             EmrRecord::Pixel(at, color) => {
                 let [left, top, right, bottom] = sides(&m, &RectL { left: at.x, top: at.y, right: at.x.saturating_add(1), bottom: at.y.saturating_add(1) });
                 p.set_fill_style_str(color);
@@ -179,24 +141,140 @@ fn composed(place: &Mat, dcs: &DcStack) -> Mat {
     place.compose(&dcs.dc.map.matrix()).compose(&dcs.dc.world)
 }
 
-fn start_at(p: &dyn Painter, m: &Mat, at: PointL) {
-    let (x, y) = m.apply(at.x.into(), at.y.into());
-    p.move_to(x, y);
+/// Traces shapes into the path of a painter.
+struct Pen<'a> {
+    p: &'a dyn Painter,
+    /// Where a line can go on in the figure that is open.
+    end: Option<(f64, f64)>,
+    /// Whether a figure is closed when the pen leaves it.
+    closes: bool,
 }
 
-fn line_to(p: &dyn Painter, m: &Mat, to: &PointL) {
-    let (x, y) = m.apply(to.x.into(), to.y.into());
-    p.line_to(x, y);
-}
-
-/// Adds the lines from `start` through `points` to the path of `p`.
-fn path(p: &dyn Painter, m: &Mat, start: PointL, points: &[PointL], close: bool) {
-    start_at(p, m, start);
-    for to in points {
-        line_to(p, m, to);
+impl<'a> Pen<'a> {
+    fn new(p: &'a dyn Painter, closes: bool) -> Self {
+        Pen { p, end: None, closes }
     }
-    if close {
-        p.close_path();
+
+    fn leave(&mut self) {
+        if self.end.take().is_some() && self.closes {
+            self.p.close_path();
+        }
+    }
+
+    fn move_to(&mut self, at: (f64, f64)) {
+        self.leave();
+        self.p.move_to(at.0, at.1);
+        self.end = Some(at);
+    }
+
+    fn go_on(&mut self, from: (f64, f64)) {
+        if self.end != Some(from) {
+            self.move_to(from);
+        }
+    }
+
+    fn line_to(&mut self, to: (f64, f64)) {
+        self.p.line_to(to.0, to.1);
+        self.end = Some(to);
+    }
+
+    fn close(&mut self) {
+        self.p.close_path();
+        self.end = None;
+    }
+
+    /// Adds the shape of `figure`, which `m` maps. `from` is the current point before it.
+    fn trace(&mut self, figure: &EmrRecord, m: &Mat, from: PointL) -> Result<(), JsValue> {
+        let on_page = |at: &PointL| m.apply(at.x.into(), at.y.into());
+        match figure {
+            EmrRecord::MoveToEx(to) => self.move_to(on_page(to)),
+            EmrRecord::LineTo(to) => {
+                self.go_on(on_page(&from));
+                self.line_to(on_page(to));
+            }
+            EmrRecord::CloseFigure => self.close(),
+            EmrRecord::Poly { points, close, from_cur } => {
+                if *from_cur {
+                    self.go_on(on_page(&from));
+                }
+                self.lines(points.iter().map(on_page), !from_cur, *close);
+            }
+            EmrRecord::PolyPoly { polys, close } => {
+                for points in polys {
+                    self.lines(points.iter().map(on_page), true, *close);
+                }
+            }
+            EmrRecord::Bezier { points, from_cur } => {
+                let curves = if *from_cur {
+                    self.go_on(on_page(&from));
+                    &points[..]
+                } else {
+                    let Some((first, rest)) = points.split_first() else { return Ok(()) };
+                    self.move_to(on_page(first));
+                    rest
+                };
+                for curve in curves.chunks_exact(3) {
+                    let [c1, c2, end] = [0, 1, 2].map(|n| on_page(&curve[n]));
+                    self.p.bezier_curve_to(c1.0, c1.1, c2.0, c2.1, end.0, end.1);
+                    self.end = Some(end);
+                }
+            }
+
+            EmrRecord::Rectangle(r) => {
+                // Each corner is mapped, so that rotation and shear are honoured.
+                let corners = [(r.left, r.top), (r.right, r.top), (r.right, r.bottom), (r.left, r.bottom)];
+                self.lines(corners.into_iter().map(|(x, y)| on_page(&PointL { x, y })), true, true);
+            }
+            EmrRecord::Ellipse(r) => {
+                let (x, y, rx, ry) = ellipse(m, r);
+                self.move_to((x + rx, y));
+                self.p.ellipse_with_anticlockwise(x, y, rx, ry, 0.0, 0.0, TAU, false)?;
+            }
+            EmrRecord::RoundRect(r, width, height) => {
+                let [left, top, right, bottom] = sides(m, r);
+                let (.., rx, ry) = ellipse(m, &RectL { left: 0, top: 0, right: *width, bottom: *height });
+                let (rx, ry) = (rx.min((right - left) / 2.0), ry.min((bottom - top) / 2.0));
+                self.move_to((left, top + ry));
+                for (n, x, y) in [(2.0, left + rx, top + ry), (3.0, right - rx, top + ry), (0.0, right - rx, bottom - ry), (1.0, left + rx, bottom - ry)] {
+                    self.p.ellipse_with_anticlockwise(x, y, rx, ry, 0.0, n * FRAC_PI_2, (n + 1.0) * FRAC_PI_2, false)?;
+                }
+                self.close();
+            }
+            EmrRecord::Arc { of, from, to, shape } => {
+                let (x, y, rx, ry) = ellipse(m, of);
+                let angle = |of: &PointL| {
+                    let at = on_page(of);
+                    ((at.1 - y) * rx).atan2((at.0 - x) * ry)
+                };
+                let (from, to) = (angle(from), angle(to));
+                let at = |angle: f64| (x + rx * angle.cos(), y + ry * angle.sin());
+                self.move_to(if *shape == Arc::Pie { (x, y) } else { at(from) });
+                // Two rays that are one are all of the ellipse.
+                self.p.ellipse_with_anticlockwise(x, y, rx, ry, 0.0, from, if from == to { to - TAU } else { to }, true)?;
+                self.end = Some(at(to));
+                if *shape != Arc::Open {
+                    self.close();
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Adds the lines through `points`, the first of which begins a figure if it `is_start`.
+    fn lines(&mut self, mut points: impl Iterator<Item = (f64, f64)>, is_start: bool, close: bool) {
+        let Some(first) = points.next() else { return };
+        if is_start {
+            self.move_to(first);
+        } else {
+            self.line_to(first);
+        }
+        for to in points {
+            self.line_to(to);
+        }
+        if close {
+            self.close();
+        }
     }
 }
 
@@ -207,19 +285,20 @@ fn ellipse(m: &Mat, r: &RectL) -> (f64, f64, f64, f64) {
     ((left + right) / 2.0, (top + bottom) / 2.0, (right - left) / 2.0, (bottom - top) / 2.0)
 }
 
-/// Draws the path of `p`: with the brush if it `is_closed`, and then with the pen.
-fn draw(p: &dyn Painter, dc: &Dc, m: &Mat, is_closed: bool) {
-    if is_closed && dc.brush.style != BS_NULL {
-        p.set_fill_style_str(&dc.brush.color);
-        if dc.is_alternate {
-            p.fill_alternate();
-        } else {
-            p.fill();
-        }
+/// Fills the path of `p` with the brush.
+fn fill(p: &dyn Painter, dc: &Dc) {
+    if dc.brush.style == BS_NULL {
+        return;
     }
-    stroke(p, dc, m);
+    p.set_fill_style_str(&dc.brush.color);
+    if dc.is_alternate {
+        p.fill_alternate();
+    } else {
+        p.fill();
+    }
 }
 
+/// Draws the line of the pen along the path of `p`.
 fn stroke(p: &dyn Painter, dc: &Dc, m: &Mat) {
     let pen = &dc.pen;
     if pen.style & PS_STYLE_MASK == PS_NULL {

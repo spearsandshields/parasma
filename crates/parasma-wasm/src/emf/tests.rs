@@ -1236,6 +1236,109 @@ fn a_line_begins_where_the_last_one_ended() {
     assert_eq!(path, [line((20.0, 40.0), (60.0, 40.0)), line((60.0, 40.0), (60.0, 80.0))].iter().flatten().collect::<Vec<_>>());
 }
 
+/// The outlines that `ops` draw, as the letters of what goes on in each: a move, a line, a curve or
+/// arc, a closed figure, a fill and a stroke.
+fn outlines(ops: &[Op]) -> Vec<String> {
+    let mut outlines = Vec::new();
+    for op in ops {
+        let letter = match op {
+            Op::BeginPath => {
+                outlines.push(String::new());
+                continue;
+            }
+            Op::MoveTo(..) => 'M',
+            Op::LineTo(..) => 'L',
+            Op::Bezier(..) | Op::Ellipse(..) | Op::Arc(..) => 'C',
+            Op::ClosePath => 'z',
+            Op::Fill | Op::FillAlternate => 'F',
+            Op::Stroke => 'S',
+            _ => continue,
+        };
+        outlines.last_mut().expect("an outline").push(letter);
+    }
+    outlines
+}
+
+/// The records from `BEGINPATH` to `ENDPATH`, with `figures` between them.
+fn path_of(w: &mut EmfWriter, figures: impl FnOnce(&mut EmfWriter)) {
+    w.record(records::EMR_BEGINPATH, &[]);
+    figures(w);
+    w.record(records::EMR_ENDPATH, &[]);
+}
+
+fn point(w: &mut EmfWriter, itype: u32, x: i32, y: i32) {
+    w.record(itype, &[x, y].map(b_i32).concat());
+}
+
+/// A letter with a hole, whose lines and curves are one shape. That a brush is made and a line is
+/// drawn before it is filled does not change it.
+#[test]
+fn the_figures_of_a_path_are_one_shape() {
+    let ops = drawn(|w| {
+        path_of(w, |w| {
+            point(w, records::EMR_MOVETOEX, 10, 10);
+            point(w, records::EMR_LINETO, 30, 10);
+            let curve = [30, 20, 20, 30, 10, 30].map(b_i32).concat();
+            w.record(records::EMR_POLYBEZIERTO, &[&[0; 16][..], &b_u32(3), &curve].concat());
+            point(w, records::EMR_LINETO, 5, 20);
+            w.record(records::EMR_CLOSEFIGURE, &[]);
+            point(w, records::EMR_MOVETOEX, 15, 15);
+            point(w, records::EMR_LINETO, 20, 15);
+            point(w, records::EMR_LINETO, 20, 20);
+            w.record(records::EMR_CLOSEFIGURE, &[]);
+        });
+        w.record(records::EMR_CREATEBRUSHINDIRECT, &[1, 0, 0x0000_00FF, 0].map(b_u32).concat());
+        w.record(records::EMR_SELECTOBJECT, &b_u32(1));
+        point(w, records::EMR_MOVETOEX, 0, 0);
+        point(w, records::EMR_LINETO, 9, 9);
+        w.record(records::EMR_FILLPATH, &[0; 16]);
+    }, &FontCache::new());
+    assert_eq!(outlines(&ops), ["MLS", "MLCLzMLLzF"]);
+    assert!(ops.contains(&Op::Bezier(60.0, 40.0, 40.0, 60.0, 20.0, 60.0)) && ops.contains(&Op::FillStyle("#ff0000".into())), "{ops:?}");
+}
+
+/// A fill closes the figures, for the line that is drawn with it too.
+#[test]
+fn a_path_is_drawn_the_way_its_record_says() {
+    let path = |itype: u32| {
+        let ops = drawn(|w| {
+            path_of(w, |w| {
+                for x in [0, 50] {
+                    point(w, records::EMR_MOVETOEX, x, 0);
+                    point(w, records::EMR_LINETO, x + 9, 0);
+                    point(w, records::EMR_LINETO, x, 9);
+                }
+            });
+            // The path is gone after the first.
+            w.record(itype, &[0; 16]);
+            w.record(itype, &[0; 16]);
+        }, &FontCache::new());
+        outlines(&ops)[0].clone()
+    };
+    let shown = [records::EMR_FILLPATH, records::EMR_STROKEPATH, records::EMR_STROKEANDFILLPATH].map(path);
+    assert_eq!(shown, ["MLLzMLLzF", "MLLMLLS", "MLLzMLLzFS"]);
+}
+
+#[test]
+fn any_shape_can_be_a_figure_of_a_path() {
+    let ops = drawn(|w| {
+        let sides = [10, 10, 50, 30].map(b_i32).concat();
+        path_of(w, |w| {
+            w.record(records::EMR_RECTANGLE, &sides);
+            w.record(records::EMR_ELLIPSE, &sides);
+            w.record(records::EMR_ROUNDRECT, &[sides.clone(), [8, 8].map(b_i32).concat()].concat());
+        });
+        w.record(records::EMR_STROKEPATH, &[0; 16]);
+        w.record(records::EMR_RECTANGLE, &sides);
+        // An aborted path is not drawn, and neither is one that no record draws.
+        w.record(records::EMR_BEGINPATH, &[]);
+        w.record(records::EMR_RECTANGLE, &sides);
+        w.record(records::EMR_ABORTPATH, &[]);
+        w.record(records::EMR_ELLIPSE, &sides);
+    }, &FontCache::new());
+    assert_eq!(outlines(&ops), ["MLLLzMCMCCCCzS", "MLLLzFS", "MCFS"]);
+}
+
 /// Programs draw a white ground so.
 #[test]
 fn an_opaque_text_without_characters_fills_its_rectangle() {
