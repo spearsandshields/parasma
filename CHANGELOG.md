@@ -99,8 +99,7 @@ reader notices first:
   failed", goes to the clipboard as a PNG, four times as sharp as the page
   shows it. A picture that the file gives other colours is copied in them, cut
   and turned as it is shown. A picture in the grid of a spreadsheet can be
-  selected and copied too. Not yet: a picture or a chart in the view of pages
-  of a spreadsheet.
+  selected and copied too, and in the view of pages a picture and a chart.
 - **Documents, shapes** without text are drawn: rectangles, arrows, callouts,
   lines, connectors and freehand shapes, in the body, in tables, headers,
   footers and text boxes. They were left off the page.
@@ -691,7 +690,8 @@ reader notices first:
 - **Print** waits for the pictures of each page. One could come out as a grey
   box right after a document was opened. A page that has another shape than
   the first one is made smaller to fit the paper. It ran on over a second
-  page.
+  page. A picture or a chart that is selected is let go, as the line around it
+  was printed too.
 - **Selection and links**: the line around a selected picture is around that
   one alone, where a file shows the same picture several times. The toolbar
   says "Copied the picture" or "Copied the chart". It said "Copied 0 chars".

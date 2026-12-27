@@ -8,6 +8,7 @@
 //! and paper share them all. [`super::shape_text`] has the text of the shapes.
 
 use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use ooxml_dml::types::{STSchemeColorVal, ShapeStyle};
@@ -376,6 +377,9 @@ pub(crate) struct PageObject {
     pub(crate) turn: Transform,
     pub(crate) prints: bool,
     link: Option<Rc<str>>,
+    /// Which of the pictures or charts of the sheet with its key it is, from 0. A page has
+    /// only some of them, and each keeps its number.
+    index: usize,
     pub(crate) what: Placed,
 }
 
@@ -436,7 +440,20 @@ pub(crate) fn place(objects: &[SheetObject], col_px: &dyn Fn(u32) -> f64, row_to
             put(&object.what, frame, object.what.turn, object.prints, &mut out);
         }
     }
+    number(&mut out);
     out
+}
+
+/// Tell those with the same key apart.
+fn number(objects: &mut [PageObject]) {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for object in objects {
+        if let Some(key) = object.key() {
+            let next = seen.entry(key.to_string()).or_default();
+            object.index = *next;
+            *next += 1;
+        }
+    }
 }
 
 /// Put `objects` on the page of a chart sheet, which has `room` for them inside its margins.
@@ -463,6 +480,7 @@ pub(crate) fn place_on_page(objects: &[SheetObject], room: (f64, f64)) -> Vec<Pa
             put(&object.what, frame, object.what.turn, object.prints, &mut out);
         }
     }
+    number(&mut out);
     out
 }
 
@@ -550,7 +568,7 @@ fn put(member: &Member, frame: Xywh, turn: Transform, prints: bool, out: &mut Ve
             return;
         }
     };
-    out.push(PageObject { frame, turn, prints, link: member.link.clone(), what });
+    out.push(PageObject { frame, turn, prints, link: member.link.clone(), index: 0, what });
 }
 
 /// [`put`] for the `members` of a group that begins at `corner`.
@@ -691,10 +709,10 @@ impl PageObject {
     }
 }
 
-/// Those of `objects` with the picture or the chart `key`, in their order. The place among
-/// them is the `index` of a hit.
-pub(crate) fn with_key<'a>(objects: &'a [PageObject], key: &'a str) -> impl Iterator<Item = &'a PageObject> {
-    objects.iter().filter(move |object| object.key() == Some(key))
+/// The picture or the chart that a hit names by its `key` and `index`, if it is one of
+/// `objects`.
+pub(crate) fn named<'a>(objects: &'a [PageObject], key: &str, index: usize) -> Option<&'a PageObject> {
+    objects.iter().find(|object| object.index == index && object.key() == Some(key))
 }
 
 /// The picture or the chart that a click at (`x`, `y`) selects, `None` if there is none or
@@ -702,10 +720,9 @@ pub(crate) fn with_key<'a>(objects: &'a [PageObject], key: &'a str) -> impl Iter
 pub(crate) fn object_hit(objects: &[PageObject], (x, y): (f64, f64)) -> Option<ObjectHit> {
     let topmost = objects.iter().rev().find(|object| object.takes_click(x, y))?;
     let key = topmost.key()?;
-    let index = with_key(objects, key).take_while(|other| !std::ptr::eq(*other, topmost)).count();
     let kind = if matches!(topmost.what, Placed::Chart(_)) { "chart" } else { "picture" };
     let (x, y, w, h) = topmost.bounds();
-    Some(ObjectHit { kind, key: key.to_string(), index, rect: SelRect { x, y, w, h } })
+    Some(ObjectHit { kind, key: key.to_string(), index: topmost.index, rect: SelRect { x, y, w, h } })
 }
 
 /// The link that a click at a point follows if one of `objects` is there, `Some(None)` if

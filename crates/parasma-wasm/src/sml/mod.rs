@@ -86,6 +86,7 @@ use wasm_bindgen::JsValue;
 use crate::chart::{ChartPaint, Charts};
 use crate::engine::displaylist::DisplayList;
 use crate::engine::fonts::FontCache;
+use crate::engine::fragment::SelRect;
 use crate::engine::images::{ImageBytes, PartBytes};
 use crate::engine::markup_compat::resolve_part;
 use crate::engine::opc;
@@ -947,12 +948,25 @@ impl SmlRenderer {
         objects::object_hit(&gs.geom.objects, at)
     }
 
+    /// The same for a point of page `page_idx`, with the sheet of the page, whose object the
+    /// hit names, and the box on the paper. The titles of a page can show an object too.
+    pub(crate) fn page_object_hit(&self, page_idx: usize, sml_pages: &RefCell<Vec<SheetPage>>, at: (f64, f64)) -> Option<(usize, ObjectHit)> {
+        let sheet_idx = self.sheet_of_flat_page(page_idx)?;
+        self.ensure_page(page_idx, sml_pages);
+        let pages = sml_pages.borrow();
+        let page = pages.get(page_idx)?;
+        let (part, inside) = page.part_on_paper(at)?;
+        let mut hit = objects::object_hit(&part.objects, inside)?;
+        let (SelRect { x, y, w, h }, scale) = (hit.rect, page.on_paper.scale);
+        hit.rect = SelRect { x: at.0 + (x - inside.0) * scale, y: at.1 + (y - inside.1) * scale, w: w * scale, h: h * scale };
+        Some((sheet_idx, hit))
+    }
+
     /// How the picture of a sheet that a hit names by its `key` and `index` looks there
     /// ([`as_shown`](crate::engine::images::as_shown)).
     pub(crate) fn picture_as_shown(&self, sheet_idx: usize, key: &str, index: usize, font_cache: &FontCache) -> Option<(DisplayList, (f64, f64))> {
         let gs = self.ensure_geom(sheet_idx, font_cache)?;
-        let picture = objects::with_key(&gs.geom.objects, key).nth(index)?;
-        picture.as_shown()
+        objects::named(&gs.geom.objects, key, index)?.as_shown()
     }
 
     /// The link that a click on the grid follows, by the point in its view and how far the
@@ -973,14 +987,7 @@ impl SmlRenderer {
         let sheet_idx = self.plans.borrow()[self.page_map.borrow().get(page_idx)?.plan].sheet_idx;
         {
             let pages = sml_pages.borrow();
-            let page = pages.get(page_idx)?;
-            let (x, y) = page.on_paper.inside(at);
-            let (gw, gh) = grid::gutter_dims(page);
-            let (on_grid, size) = ((x - gw, y - gh), page.size());
-            if on_grid.0 < 0.0 || on_grid.1 < 0.0 || on_grid.0 > size.0 || on_grid.1 > size.1 {
-                return None;
-            }
-            let (part, at) = page.part_at(on_grid);
+            let (part, at) = pages.get(page_idx)?.part_on_paper(at)?;
             if let Some(link) = objects::link_at(&part.objects, at, font_cache) {
                 return self.settled(sheet_idx, link?);
             }
@@ -1703,11 +1710,12 @@ impl SmlRenderer {
         charts: &Charts,
         clip: Option<&crate::cull::Rect>,
         search: Option<&render::SearchHighlight>,
+        selected: Option<&SelectedObject>,
     ) -> Result<(), JsValue> {
         self.ensure_page(idx, sml_pages);
         let pages = sml_pages.borrow();
         let page = pages.get(idx).ok_or_else(|| JsValue::from_str("page index out of range"))?;
-        render::paint_sheet_page_clipped(p, page, font_cache, &self.chart_paint(charts, font_cache), clip, search)
+        render::paint_sheet_page_clipped(p, page, font_cache, &self.chart_paint(charts, font_cache), clip, search, selected)
     }
 }
 

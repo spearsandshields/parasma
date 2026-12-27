@@ -332,9 +332,9 @@ export interface ObjectRef {
   /** The page, the sheet or the slide, from 0. */
   page: number;
   // `inlineImage` and `anchoredImage` are the pictures of a WML page, `picture`
-  // is one of a sheet's grid or of a slide. The clipboard image flavors treat
+  // is one of a sheet or of a slide. The clipboard image flavors treat
   // them alike (the retained bytes/bitmaps are keyed by `key` for all three).
-  // `chart` is a WML inline chart or one of a sheet's grid. Charts stay OUT of the image-bytes paths
+  // `chart` is a WML inline chart or one of a sheet. Charts stay OUT of the image-bytes paths
   // (objectInfo/imageOriginal/imageBitmapFor return null for chart keys); the
   // chart flavors use {@link Viewer.chartData} / {@link Viewer.renderChartToCanvas}.
   kind: "inlineImage" | "anchoredImage" | "picture" | "chart";
@@ -374,16 +374,17 @@ export interface PmlTargetRef {
 /**
  * The format-neutral surface address every unified selection verb takes.
  * `surface` is the 0-based PAGE (word) / SHEET (excel grid) / SLIDE (ppt); the
- * LOADED doc kind is the discriminant — no format tag crosses the wire.
+ * LOADED doc kind is the discriminant — no format tag crosses the wire. Without the
+ * scroll offsets it is a printed PAGE of a workbook, which only
+ * {@link Viewer.hitTestObject} and {@link Viewer.linkAt} take.
  */
 export interface DocLoc {
   surface: number;
   /**
    * Grid only — the content scroll offsets (BOTH present ⇒ `surface` addresses
    * the SML grid's content space). They must cross the boundary because frozen
-   * panes make viewport→content NON-affine (§18.3.1.66 quadrant mapping). An
-   * SML doc ignores a scroll-less loc (the grid is its sole selectable
-   * surface); WML/PML ignore the offsets.
+   * panes make viewport→content NON-affine (§18.3.1.66 quadrant mapping).
+   * WML/PML ignore the offsets.
    */
   scrollX?: number;
   scrollY?: number;
@@ -3020,8 +3021,9 @@ export class Viewer {
   /**
    * The unified object hit-test at `(x, y)` on the {@link DocLoc}-
    * addressed surface (object-first z-order): a WML inline/anchored image
-   * or chart, a picture or chart of an SML grid, or a PML picture. Maps the engine
-   * {@link DocObjectHit} to `{object: ObjectRef, rect}` (`page` = surface)
+   * or chart, a picture or chart of a sheet, or a PML picture. Maps the engine
+   * {@link DocObjectHit} to `{object: ObjectRef, rect}` (`page` = surface, for a
+   * printed page of a workbook its sheet, whose object it is in the grid too)
    * uniformly here so worker mode is never silently unremapped.
    * `null` on a miss / a stale build. WORKER-READY async seam. `@public`
    */

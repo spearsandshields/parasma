@@ -6328,6 +6328,7 @@ impl Viewer {
                 &self.chart_xml.borrow(),
                 clip,
                 self.sml_search_highlight(&query, active.as_deref(), shape.as_deref()).as_ref(),
+                s.sheet_of_flat_page(idx as usize).and_then(|sheet| self.selected_on(sheet as u32)).as_ref(),
             );
         }
         #[cfg(feature = "pml")]

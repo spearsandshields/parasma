@@ -658,11 +658,13 @@ export function selectionPlugin(
     emitChanged(ctx);
   };
 
-  /** PML v1: a click on empty slide BACKGROUND clears (PowerPoint convention;
-   *  a page keeps its selection — Word convention). The ONE documentKind read
-   *  on the miss path; verb routing never consults it. */
-  const clearOnSlideMiss = (ctx: KernelContext): void => {
-    if (viewer.documentKind !== "ppt") return;
+  /** A click on nothing clears on a slide, as in PowerPoint, and lets go of the object on a
+   *  sheet's page, where no cell can take its place as in the grid. A page of a document
+   *  keeps its selection, as in Word. The ONE documentKind read on the miss path; verb
+   *  routing never consults it. */
+  const clearOnMiss = (ctx: KernelContext, loc: DocLoc): void => {
+    const sheetPage = viewer.documentKind === "excel" && loc.scrollX === undefined;
+    if (viewer.documentKind !== "ppt" && !(sheetPage && state().kind === "object")) return;
     clearAllEngine();
     store.dispatch("setNone", undefined);
     emitChanged(ctx);
@@ -718,7 +720,7 @@ export function selectionPlugin(
     const hit = await viewer.hitTest(q.loc, q.x, q.y, "char");
     if (seq !== gestureSeq) return; // superseded → DROP
     if (!hit) {
-      clearOnSlideMiss(ctx); // slide background clears; page/grid miss keeps
+      clearOnMiss(ctx, q.loc);
       return;
     }
     if (hit.kind === "cell") {

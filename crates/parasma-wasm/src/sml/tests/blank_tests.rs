@@ -173,7 +173,7 @@ fn a_view_draws_formats_as_large_rectangles() {
     let rec = RecordingPainter::new();
     let window = Rect { x0: 100.0, y0: 400.0, x1: 300.0, y1: 500.0 };
     let page = &r.paginate_all(&calibri_font_cache())[0];
-    render::paint_sheet_page_clipped(&rec, page, &calibri_font_cache(), &Default::default(), Some(&window), None).expect("paper");
+    render::paint_sheet_page_clipped(&rec, page, &calibri_font_cache(), &Default::default(), Some(&window), None, None).expect("paper");
     let tallest = rec.take().iter().fold(0.0, |tallest, cmd| match cmd {
         DrawCmd::FillOnPixels { y0, y1, .. } if *y0 > 300.0 => (y1 - y0).max(tallest),
         _ => tallest,
@@ -222,7 +222,7 @@ fn a_text_goes_on_beside_the_last_column_up_to_the_margin() {
         let r = sheet(&format!(r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>{long}</t></is></c>{rest}</row></sheetData>"#));
         let pages = r.paginate_all(&calibri_font_cache());
         let rec = RecordingPainter::new();
-        render::paint_sheet_page_clipped(&rec, &pages[0], &calibri_font_cache(), &Default::default(), None, None).expect("a page");
+        render::paint_sheet_page_clipped(&rec, &pages[0], &calibri_font_cache(), &Default::default(), None, None, None).expect("a page");
         let drawn = rec.take();
         assert!(drawn.iter().any(|cmd| format!("{cmd:?}").contains("much longer")), "the text is there");
         drawn.windows(2).find_map(|cmds| match cmds {

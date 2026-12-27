@@ -1,6 +1,7 @@
 //! Shapes, groups, pictures and charts on a sheet (§20.5): where they lie, in which
 //! order, and which of them the grid and paper show.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -14,7 +15,7 @@ use crate::sml::{render, SmlRenderer};
 use crate::{LoadedDoc, Viewer};
 
 use super::look_tests::NS;
-use super::{calibri_font_cache, chart_tests::CHART_PART, tab_tests::package, STYLES};
+use super::{calibri_font_cache, chart_tests::CHART_PART, tab_tests::package, window_tests::poll_ready, STYLES};
 
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 pub(super) const THEME: &str = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="T"><a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2></a:clrScheme><a:fontScheme name="T"><a:majorFont><a:latin typeface="Major"/></a:majorFont><a:minorFont><a:latin typeface="Minor"/><a:ea typeface="East"/><a:cs typeface="Complex"/></a:minorFont></a:fontScheme><a:fmtScheme name="T"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst></a:fmtScheme></a:themeElements></a:theme>"#;
@@ -564,6 +565,55 @@ fn the_picture_that_was_clicked_is_outlined_and_no_other() {
         assert_eq!(lines.map(|(_, corners)| corners).collect::<Vec<_>>(), [pictures[nth]]);
         viewer.doc_set_selected_object_core(None);
         assert_eq!(drawn(&viewer), plain);
+    }
+}
+
+/// The pages of a sheet name an object as the grid does, though they have no object that does
+/// not print, and each has only those that lie on it. So one that goes on on the next page is
+/// one object, with a line around it on both.
+#[test]
+fn a_picture_on_a_page_is_the_one_of_the_grid() {
+    is_the_one_of_the_grid("");
+    is_the_one_of_the_grid(r#"<printOptions horizontalCentered="1"/><pageSetup scale="80"/>"#);
+}
+
+fn is_the_one_of_the_grid(setup: &str) {
+    let unprinted = between((1, 1), (3, 3), PICTURE).replace("<xdr:clientData/>", r#"<xdr:clientData fPrintsWithSheet="0"/>"#);
+    // The last picture begins on the first page and ends on the second.
+    let anchors = [unprinted, between((1, 5), (3, 7), PICTURE), between((1, 40), (3, 60), PICTURE), between((4, 5), (6, 9), CHART)].concat();
+    let mut viewer = Viewer::new().expect("a viewer");
+    viewer.load_xlsx(workbook(&(cells("H70") + setup), &anchors)).expect("a workbook");
+    let LoadedDoc::Sml(book) = &viewer.loaded else { panic!("a workbook") };
+    poll_ready(book.run_layout(&viewer.sml_pages, &Cell::new(0), &viewer.font_cache, |_| Ok(()))).expect("layout");
+    let drawn = |page: u32| viewer.record_page(page, None).expect("a page");
+    let plain = [0, 1].map(drawn);
+    let boxes = |cmds: &[DrawCmd], is: fn(&DrawCmd) -> bool| -> Vec<_> {
+        corners_of_each_rect(cmds).into_iter().filter(|(cmd, _)| is(cmd)).map(|(_, corners)| (corners[0], corners[2])).collect()
+    };
+    let pictures = [0, 1].map(|page: usize| boxes(&plain[page], |cmd| matches!(cmd, DrawCmd::DrawImage { .. })));
+    assert_eq!(pictures.each_ref().map(Vec::len), [2, 1]);
+
+    let hit = |page: usize, x: f64, y: f64| book.page_object_hit(page, &viewer.sml_pages, (x, y));
+    for (page, nth, index) in [(0, 0, 1), (0, 1, 2), (1, 0, 2)] {
+        let ((left, top), (right, bottom)) = pictures[page][nth];
+        // What the page has of it.
+        let y = if page == 0 { top + 5.0 } else { bottom - 5.0 };
+        let (sheet, ObjectHit { kind, key, index: found, rect }) = hit(page, left + 5.0, y).expect("a picture");
+        assert_eq!((sheet, kind, &*key, found), (0, "picture", "sml::0::rId1", index));
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        assert!(near(rect.x, left) && near(rect.y, top) && near(rect.x + rect.w, right) && near(rect.y + rect.h, bottom), "{rect:?}");
+        assert_eq!(hit(page, left - 5.0, y), None);
+
+        viewer.doc_set_selected_object_core(Some(SelectedObject { surface: sheet, key, index: found }));
+        // The chart has a frame of its own.
+        let lines = [0, 1].map(|page| {
+            let [with, without] = [&drawn(page), &plain[page as usize]].map(|cmds| boxes(cmds, |cmd| matches!(cmd, DrawCmd::StrokeRect { .. })));
+            with.into_iter().filter(|line| !without.contains(line)).collect::<Vec<_>>()
+        });
+        let around = |page: usize, nth: usize| vec![pictures[page][nth]];
+        assert_eq!(lines, if index == 1 { [around(0, 0), vec![]] } else { [around(0, 1), around(1, 0)] });
+        viewer.doc_set_selected_object_core(None);
+        assert_eq!([0, 1].map(drawn), plain);
     }
 }
 

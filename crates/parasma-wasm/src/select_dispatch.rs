@@ -16,11 +16,10 @@
 //!   0-based page (WML) / sheet (SML grid) / slide (PML). `scrollX`/`scrollY`
 //!   (BOTH present) address the SML grid's content space — they must cross the
 //!   boundary because frozen panes make viewport→content non-affine
-//!   (§18.3.1.66 quadrant mapping, `sml/pane.rs`). An SML doc IGNORES a
-//!   scroll-less loc (returns null/[]): the grid is the sole selectable SML
-//!   surface, which preserves the legacy behavior where WML-shaped probes
-//!   no-op'd on a spreadsheet. Only `docLinkAt` takes one, for a point of a page,
-//!   as the printed pages of a sheet have its links too. WML/PML ignore scroll offsets. `clamp`
+//!   (§18.3.1.66 quadrant mapping, `sml/pane.rs`). Without them `surface` is a
+//!   printed page of the workbook, which only `docHitTestObject` and `docLinkAt`
+//!   take: cells are selected in the grid alone, so the others return null/[].
+//!   WML/PML ignore scroll offsets. `clamp`
 //!   (`{targetKind, targetA, targetB}`) is the PML drag clamp — resolve within
 //!   that shape/cell (a drag never escapes its anchor target). `within`
 //!   (`{para, byte}`) is the WML one — resolve within the text that this position
@@ -40,7 +39,9 @@
 //!   kind ("inlineImage" | "anchoredImage" | "chart" | "picture") and `key` the
 //!   shared relId/chart-key namespace (`chartData` already treats WML relIds
 //!   and SML/PML keys as one map). A surface can show one picture several times,
-//!   and `index` says which of them it is.
+//!   and `index` says which of them it is. For a page of a workbook `surface` is
+//!   the sheet, whose object it is in the grid and on each of its pages, but
+//!   `rect` is on the paper of that page.
 //!
 //! Every read is a pure READ (layout/render byte-neutral); the two setters
 //! write the SAME state cells the legacy setters wrote (`None` ⇒ the paint
@@ -380,7 +381,7 @@ impl Viewer {
 impl Viewer {
     /// Unified hit-test across all three formats. Maps a `DocLoc`-addressed
     /// point to a `DocHit` (see the module doc for both wire shapes) or `null`
-    /// on a miss / an unaddressable loc / a scroll-less loc on a spreadsheet.
+    /// on a miss / an unaddressable loc / a loc without scroll offsets on a spreadsheet.
     /// A pure READ. SYNC (the worker dispatcher does not await).
     #[wasm_bindgen(js_name = docHitTest)]
     pub fn doc_hit_test(&self, loc: JsValue, x: f64, y: f64, granularity: &str) -> JsValue {
@@ -478,11 +479,11 @@ impl Viewer {
             }
             #[cfg(feature = "sml")]
             LoadedDoc::Sml(s) => {
-                let Some((sx, sy)) = loc.scroll else { return JsValue::NULL };
-                let Some(hit) = s.grid_object_hit(loc.surface, x, y, sx, sy, &self.font_cache) else {
-                    return JsValue::NULL;
+                let hit = match loc.scroll {
+                    Some((sx, sy)) => s.grid_object_hit(loc.surface, x, y, sx, sy, &self.font_cache).map(|hit| (loc.surface, hit)),
+                    None => s.page_object_hit(loc.surface, &self.sml_pages, (x, y)),
                 };
-                object_hit_js(loc.surface, &hit)
+                hit.map_or(JsValue::NULL, |(sheet, hit)| object_hit_js(sheet, &hit))
             }
             #[cfg(feature = "pml")]
             LoadedDoc::Pml(_) => {

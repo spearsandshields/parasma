@@ -183,6 +183,13 @@ impl SheetPage {
         (part, (x - left, y - top))
     }
 
+    /// The same for a point of the paper, `None` if it is beside the cells and their titles.
+    pub(crate) fn part_on_paper(&self, at: (f64, f64)) -> Option<(&SheetPage, (f64, f64))> {
+        let ((x, y), (left, top), (w, h)) = (self.on_paper.inside(at), gutter_dims(self), self.size());
+        let (x, y) = (x - left, y - top);
+        ((0.0..=w).contains(&x) && (0.0..=h).contains(&y)).then(|| self.part_at((x, y)))
+    }
+
     /// How wide and high it is with its titles.
     pub(crate) fn size(&self) -> (f64, f64) {
         (self.own_at.0 + self.content_w, self.own_at.1 + self.content_h)

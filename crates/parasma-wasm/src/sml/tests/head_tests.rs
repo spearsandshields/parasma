@@ -54,7 +54,7 @@ fn drawn(r: &SmlRenderer) -> Vec<Vec<DrawCmd>> {
     let (count, pages) = run_layout_native(r, &fc);
     let page = |page: u32| {
         let rec = RecordingPainter::new();
-        r.paint_page(&rec, page as usize, &pages, &fc, &Default::default(), None, None).expect("a page");
+        r.paint_page(&rec, page as usize, &pages, &fc, &Default::default(), None, None, None).expect("a page");
         rec.take()
     };
     (0..count).map(page).collect()

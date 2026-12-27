@@ -28,7 +28,7 @@ pub(crate) struct SelectedObject {
 }
 
 const OUTLINE_COLOR: &str = "#3B82F6";
-const OUTLINE_WIDTH_PX: f64 = 2.0;
+pub(crate) const OUTLINE_WIDTH_PX: f64 = 2.0;
 
 /// Draw the line around the selected object, which stands in `frame` and turns with `turn`.
 /// It is drawn after all else, and only for a selection.

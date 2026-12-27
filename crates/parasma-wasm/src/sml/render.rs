@@ -28,7 +28,7 @@ use crate::cull::Rect;
 use crate::engine::border::{stroke_styled, Edge, EdgeSide};
 use crate::engine::fonts::{self, FaceCache, FontCache};
 use crate::engine::paint::Painter;
-use crate::engine::selected::{outline, SelectedObject};
+use crate::engine::selected::{outline, SelectedObject, OUTLINE_WIDTH_PX};
 use crate::engine::transform::{Mat, Xywh};
 use crate::engine::units::pt_to_px;
 
@@ -45,7 +45,7 @@ use super::icons;
 use super::look::Looks;
 use super::merges::MergeRegion;
 use super::model::{CellValue, HAlign, SheetFont};
-use super::objects::{in_view, with_key, PageObject, Shape, Shown};
+use super::objects::{in_view, named, PageObject, Shape, Shown};
 use super::page_setup::OnPaper;
 use super::sign::{PlacedSign, Sign};
 use super::slant;
@@ -153,12 +153,13 @@ pub(crate) fn paint_sheet_page(
     let room = (origin_x, origin_y, page_w - 2.0 * origin_x, page_h - 2.0 * origin_y);
     let setup = super::page_setup::PageSetup { paper: (page_w, page_h), room, ..Default::default() };
     let on_paper = OnPaper::new(&setup.into());
-    paint_sheet_page_clipped(p, &SheetPage { on_paper, ..page.clone() }, font_cache, charts, None, search)
+    paint_sheet_page_clipped(p, &SheetPage { on_paper, ..page.clone() }, font_cache, charts, None, search, None)
 }
 
 /// Paint one sheet page onto `p`: all of it, or with a `clip` what shows in it.
 /// `charts` is the Viewer's shared chart-XML map (keyed by the
-/// sheet-namespaced chart key). `search` highlights the matching cells.
+/// sheet-namespaced chart key). `search` highlights the matching cells, and `selected`
+/// is the object of the sheet that has a line around it.
 ///
 /// Cells are culled by ROW BAND (whole rows whose y-band intersects the window
 /// survive), NOT per-cell — matching the proven `paint_grid_viewport` template:
@@ -169,6 +170,7 @@ pub(crate) fn paint_sheet_page(
 /// bounded by the print page, not the whole sheet). The window arrives in
 /// PAGE-LOGICAL px (canvas space); it is brought into grid-content space by the
 /// scale of the page and the same gutter origin shift the cells use.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_sheet_page_clipped(
     p: &dyn Painter,
     page: &SheetPage,
@@ -176,6 +178,7 @@ pub(crate) fn paint_sheet_page_clipped(
     charts: &ChartPaint,
     clip: Option<&Rect>,
     search: Option<&SearchHighlight>,
+    selected: Option<&SelectedObject>,
 ) -> Result<(), JsValue> {
     let OnPaper { setup, at, scale } = &page.on_paper;
     let (page_w, page_h) = setup.paper;
@@ -224,7 +227,7 @@ pub(crate) fn paint_sheet_page_clipped(
         let origin = (grid_origin_x + at.0, grid_origin_y + at.1);
         // What stands slanted can go on to the edge of the paper, or to the page's own cells.
         let far = if origin.0 < own_x { part.content_w } else { part.content_w.max(right - origin.0) };
-        paint_part(p, part, origin, far, font_cache, charts, clip, search)?;
+        paint_part(p, part, origin, far, font_cache, charts, clip, search, selected)?;
     }
     if is_scaled {
         p.restore();
@@ -245,6 +248,7 @@ fn paint_part(
     charts: &ChartPaint,
     clip: Option<&Rect>,
     search: Option<&SearchHighlight>,
+    selected: Option<&SelectedObject>,
 ) -> Result<(), JsValue> {
     // Cull by ROW BAND (not per-cell): keep WHOLE rows whose y-band
     // intersects the window, so `paint_cells`'s per-row spill/clip occupancy
@@ -284,6 +288,17 @@ fn paint_part(
         p.rect(origin_x, origin_y, page.content_w, page.content_h);
         p.clip();
         paint_objects(p, &objects, (origin_x, origin_y), charts);
+        p.restore();
+    }
+    if selected.is_some() {
+        // One that goes on on the next page is open here. The line is half outside of what it
+        // is around, which can end where the page's content does.
+        let half = OUTLINE_WIDTH_PX / 2.0;
+        p.save();
+        p.begin_path();
+        p.rect(origin_x - half, origin_y - half, page.content_w + 2.0 * half, page.content_h + 2.0 * half);
+        p.clip();
+        outline_selected(p, &page.objects, (origin_x, origin_y), selected);
         p.restore();
     }
 
@@ -1665,7 +1680,7 @@ const CHART_SHEET_GROUND: &str = "#d0d0d0";
 /// Outline the one of `objects` that is selected, on a sheet whose content begins at
 /// `origin`. Without one nothing is painted, so the render is byte-identical.
 fn outline_selected(p: &dyn Painter, objects: &[PageObject], origin: (f64, f64), selected: Option<&SelectedObject>) {
-    let object = selected.and_then(|selected| with_key(objects, &selected.key).nth(selected.index));
+    let object = selected.and_then(|selected| named(objects, &selected.key, selected.index));
     if let Some(PageObject { frame: (x, y, w, h), turn, .. }) = object {
         outline(p, (origin.0 + x, origin.1 + y, *w, *h), *turn);
     }

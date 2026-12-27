@@ -1,22 +1,24 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { Viewer, type DocumentInfo } from "@parasma/core";
+import { Viewer, type DocumentInfo, type ObjectRef } from "@parasma/core";
 import { mountViewer } from "../../snippet/src/mount";
 import { ParasmaViewerElement } from "../../snippet/src/element";
 import type { MountOptions, ViewerHandle } from "../../snippet/src/types";
 import { ParasmaViewer } from "./index";
 
 /**
- * A load that fails is told once, with the real kernel and the real viewer of
- * `@parasma/snippet` over a stand-in for the engine. They are tested here because the
- * tests of this package have a document, and those of the snippet have none.
+ * The real kernel and the real viewer of `@parasma/snippet` over a stand-in for the engine.
+ * They are tested here because the tests of this package have a document, and those of the
+ * snippet have none.
  */
 
 const info: DocumentInfo = { documentKind: "word", pageSize: { widthPx: 10, heightPx: 10 } };
+const picture: ObjectRef = { page: 0, kind: "picture", key: "rId1", index: 0 };
 /** It can read any bytes, but for none at all, which is what every URL has here. */
 const engine = {
   load: (bytes: Uint8Array) => (bytes.length ? Promise.resolve(info) : Promise.reject(new Error("no document"))),
+  hitTestObject: async () => ({ object: picture, rect: { x: 0, y: 0, w: 1, h: 1 } }),
   on: () => () => {},
   destroy() {},
 } as Partial<Viewer>;
@@ -101,4 +103,20 @@ it("the component tells a source once, its reader too, and the next one once aga
   await show(new Uint8Array());
   expect(errors).toHaveLength(2);
   await act(async () => root.unmount());
+});
+
+it("a picture has no line around it on paper, and cells stay selected", async () => {
+  const handle = await mountViewer(document.body, {});
+  const selected = async () => (await handle.kernel.exec("selection.get")).kind;
+  await handle.load(Uint8Array.of(1));
+  handle.kernel.bus.emit("fonts:status-changed", "ready"); // which a print waits for
+  await handle.kernel.exec("selection.begin", { loc: { surface: 0 }, x: 0, y: 0 });
+  expect(await selected()).toBe("object");
+  // The stand-in has no pages.
+  await expect(handle.print()).rejects.toThrow("no pages");
+  expect(await selected()).toBe("none");
+  await handle.kernel.exec("selection.selectCells", { sheet: 0, range: { r0: 1, c0: 1, r1: 2, c1: 2 } });
+  await expect(handle.print()).rejects.toThrow("no pages");
+  expect(await selected()).toBe("cells");
+  await handle.destroy();
 });

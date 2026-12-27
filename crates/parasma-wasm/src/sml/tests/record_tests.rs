@@ -61,6 +61,7 @@ fn a_page_records_what_a_canvas_draws() {
             &viewer.chart_paint(&viewer.chart_xml.borrow(), "").expect("a workbook"),
             None,
             Some(&highlight),
+            None,
         )
         .expect("the page paints");
         assert_eq!(recorded, canvas.take());

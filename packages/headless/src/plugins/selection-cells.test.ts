@@ -321,4 +321,20 @@ describe("plugin-selection — SML cells arm", () => {
     expect(wasm.selectedObjectCalls).toContain(null);
     expect(wasm.setCellCalls.some((c) => c !== null)).toBe(true);
   });
+
+  it("on a page of the sheet a click beside the object lets go of it, and cells stay selected", async () => {
+    const { kernel, viewer, wasm } = await boot();
+    await viewer.load(new TextEncoder().encode("PK\x03\x04xl/workbook.xml"));
+    wasm.docHitTest = () => null; // a page has no cells to select
+    const page = (x: number, y: number) => ({ loc: { surface: 0 }, x, y });
+    const kind = async () => ((await kernel.exec("selection.get")) as SelectionState).kind;
+    await kernel.exec("selection.begin", page(550, 10));
+    expect(await kind()).toBe("object");
+    await kernel.exec("selection.begin", page(2, 3));
+    expect(await kind()).toBe("none");
+    expect(wasm.selectedObjectCalls.at(-1)).toBe(null);
+    await kernel.exec("selection.selectCells", { sheet: 0, range: { r0: 1, c0: 1, r1: 2, c1: 2 } });
+    await kernel.exec("selection.begin", page(2, 3));
+    expect(await kind()).toBe("cells");
+  });
 });
