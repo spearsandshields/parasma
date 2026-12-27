@@ -60,6 +60,11 @@ pub(crate) trait Book {
     /// The serial number of the time now, if that is known.
     fn now(&self) -> Option<f64>;
 
+    /// The name of its file, empty if that is not known.
+    fn file_name(&self) -> &str {
+        ""
+    }
+
     /// Finds out what the sparklines of a sheet show, if that is not known yet.
     fn work_out_sparks(&self, sheet: usize);
 }

@@ -168,6 +168,8 @@ pub(crate) struct SmlRenderer {
     found: RefCell<HashMap<usize, reads::AllFound>>,
     /// The serial number of the time now, once the host has said what it is.
     now: Cell<Option<f64>>,
+    /// The name of the file, empty if nobody has said it.
+    file_name: String,
     /// Per-sheet lazy print plans (metadata-only page math), built as
     /// `run_layout` streams. Indexed by plan order (skipped sheets absent).
     plans: RefCell<Vec<PlanEntry>>,
@@ -391,6 +393,7 @@ impl SmlRenderer {
             ruled: RefCell::default(),
             found: RefCell::default(),
             now: Cell::new(None),
+            file_name: String::new(),
             plans: RefCell::new(Vec::new()),
             page_map: RefCell::new(Vec::new()),
             found_shapes: RefCell::default(),
@@ -403,6 +406,11 @@ impl SmlRenderer {
         let SmlRenderer { normal_font, formats, indexes, drawings, .. } = &renderer;
         renderer.font_families = font_families(normal_font, &styles, &formats.run_fonts, indexes, drawings);
         Ok(renderer)
+    }
+
+    /// Tell it the name of the file. No more of it is kept than of the name of a sheet.
+    pub(crate) fn set_file_name(&mut self, name: &str) {
+        self.file_name = crate::engine::raw_xml::first_chars(name, model::MAX_NAME).to_string();
     }
 
     /// Tell it the time, which formulas can ask for. It is that until it is told again.
@@ -1723,6 +1731,10 @@ impl reads::Book for SmlRenderer {
 
     fn now(&self) -> Option<f64> {
         self.now.get()
+    }
+
+    fn file_name(&self) -> &str {
+        &self.file_name
     }
 
     fn work_out_sparks(&self, sheet: usize) {

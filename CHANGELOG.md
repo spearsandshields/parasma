@@ -349,10 +349,11 @@ are held stable regardless.
   filled as if it had none, so that its last rows and columns ran off the paper and were on
   no page at all. A large sheet has more pages now.
 - Spreadsheets: the headers and footers of a sheet show in the Pages view, with the fonts,
-  sizes and colours of their file, the number of the page and of all pages, the name of the
-  sheet, and the date and the time at which the workbook was opened. The first page and the
-  even ones can have others, and pages can begin with another number than 1. Pictures in
-  them, such as watermarks, lie below the cells.
+  sizes and colours of their file, the number of the page and of all pages, the names of the
+  sheet and the file, and the date and the time at which the workbook was opened. The first
+  page and the even ones can have others, and pages can begin with another number than 1.
+  Pictures in them, such as watermarks, lie below the cells. An app that opens a workbook from
+  its bytes says the name of the file as the second argument of `load`.
 - Spreadsheets: coloured cells next to each other show no thin lines between
   them or along their edges, at any zoom and wherever the sheet is scrolled to.
   Gridlines, borders and the frames of merged cells are sharp there too, and

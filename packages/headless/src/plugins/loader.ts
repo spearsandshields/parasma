@@ -41,8 +41,9 @@ import type { LoaderViewer } from "./ports";
  */
 declare module "../commands" {
   interface CommandMap {
-    "loader.open": (bytes: Uint8Array) => Promise<DocumentInfo>;
-    "loader.openUrl": (url: string) => Promise<DocumentInfo>;
+    /** `name` is the name of the file, which the headers of a spreadsheet can show. */
+    "loader.open": (bytes: Uint8Array, name?: string) => Promise<DocumentInfo>;
+    "loader.openUrl": (url: string, name?: string) => Promise<DocumentInfo>;
     "loader.status": () => LoaderStatus;
   }
 }
@@ -264,8 +265,8 @@ export function loaderPlugin(viewer: LoaderViewer): Plugin {
       // returns the underlying viewer.load() DocumentInfo so callers can
       // destructure `{ pageSize, documentKind }` from the result.
       unsubs.push(
-        ctx.commands.register("loader.open", (bytes: Uint8Array) => open(bytes)),
-        ctx.commands.register("loader.openUrl", (url: string) => openUrl(url)),
+        ctx.commands.register("loader.open", (bytes: Uint8Array, name?: string) => open(bytes, name)),
+        ctx.commands.register("loader.openUrl", (url: string, name?: string) => openUrl(url, name)),
         ctx.commands.register("loader.status", () => status()),
       );
     },
@@ -286,12 +287,12 @@ export function loaderPlugin(viewer: LoaderViewer): Plugin {
    * (its serialized chain), so the caller gets the right DocumentInfo even when a
    * later open() supersedes this one's machine actor.
    */
-  function open(bytes: Uint8Array): Promise<DocumentInfo> {
+  function open(bytes: Uint8Array, name?: string): Promise<DocumentInfo> {
     // Start core's load ONCE (queues onto core's #loadChain). This single promise
     // is the caller's result AND the actor's input — the engine is loaded exactly
     // once per open, never doubly. `.catch(()=>{})` is intentionally absent: the
     // caller observes rejection; the machine observes it via onError.
-    const corePromise = viewer.load(bytes);
+    const corePromise = viewer.load(bytes, name);
     // Announce this open() BEFORE driving the machine — emitted ONCE per open
     // regardless of the machine's prior status (no status-edge dedup), so a 2nd
     // open while loading still re-plans fonts exactly once. This fires
@@ -325,7 +326,7 @@ export function loaderPlugin(viewer: LoaderViewer): Plugin {
    * `loading`, superseding the fetch-stage actor) whose actor settles from
    * core's serialized viewer.load() — exactly the byte-path lifecycle.
    */
-  function openUrl(url: string): Promise<DocumentInfo> {
+  function openUrl(url: string, name?: string): Promise<DocumentInfo> {
     const ticket = ++openCounter;
     // Announce the open NOW (not after the fetch) so plugin-fonts re-arms and
     // observers see the load begin with the user's click.
@@ -342,7 +343,7 @@ export function loaderPlugin(viewer: LoaderViewer): Plugin {
       if (openCounter !== ticket) {
         throw new DOMException(`[parasma:loader] open superseded mid-fetch: ${url}`, "AbortError");
       }
-      return open(buf);
+      return open(buf, name);
     })();
     // Drive the machine through the fetch stage too (loading during the fetch;
     // error on fetch failure). On success the nested open() re-enters loading

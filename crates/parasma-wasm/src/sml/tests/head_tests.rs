@@ -4,7 +4,7 @@
 use crate::engine::color::apply_excel_tint;
 use crate::engine::displaylist::{DrawCmd, RecordingPainter};
 use crate::sml::SmlRenderer;
-use crate::Viewer;
+use crate::{LoadedDoc, Viewer};
 
 use super::calibri_font_cache;
 use super::chart_sheet_tests::chart_sheet;
@@ -185,6 +185,14 @@ fn joined(all: &[Seen]) -> String {
     all.iter().map(|one| one.text.replace(' ', "")).collect()
 }
 
+/// The same in a file with a name.
+fn named(name: &str, texts: &str) -> Viewer {
+    let mut viewer = long("", "", texts);
+    let LoadedDoc::Sml(renderer) = &mut viewer.loaded else { panic!("a workbook") };
+    renderer.set_file_name(name);
+    viewer
+}
+
 /// The first page of it with the header `text`.
 fn header(text: &str) -> Vec<Seen> {
     seen(&long("", "", &format!("<oddHeader>{text}</oddHeader>")), 0)
@@ -225,6 +233,10 @@ fn the_codes_stand_for_what_the_page_is() {
     assert_eq!(shown("&amp;P+100|&amp;P-5 &amp;P+ &amp;P-x".replace('|', "/").as_str()), "101/-41+1-x");
     assert_eq!([shown("&amp;A"), shown("Smith &amp;&amp; Sons"), shown("&amp;")], ["S1", "Smith&Sons", ""]);
     assert_eq!(shown("a&amp;Fb&amp;Zc&amp;Gd&amp;qe&amp;"), "abcde", "nothing is known of these");
+    let viewer = named("Budget 2026.xlsx", "<oddHeader>&amp;Z&amp;F &amp;A</oddHeader>");
+    assert_eq!(joined(&seen(&viewer, 0)), "Budget2026.xlsxS1");
+    let viewer = named(&"é".repeat(100_000), "<oddHeader>&amp;F</oddHeader>");
+    assert_eq!(joined(&seen(&viewer, 0)).chars().count(), 255);
     assert_eq!(shown("on &amp;D"), "on", "nobody has said the time");
 }
 

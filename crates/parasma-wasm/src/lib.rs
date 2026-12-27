@@ -2495,13 +2495,24 @@ impl Viewer {
         Ok(())
     }
 
-    /// Parse an XLSX from raw bytes. Additive sibling of
+    /// Parse an XLSX from raw bytes. `name` is what its headers and footers show as the name of
+    /// the file (§18.3.1.46 `&F`), which is not in it.
+    #[cfg(feature = "sml")]
+    #[wasm_bindgen(js_name = loadXlsx)]
+    pub fn load_named_xlsx(&mut self, bytes: Vec<u8>, name: Option<String>) -> Result<(), JsValue> {
+        self.load_xlsx(bytes)?;
+        if let (LoadedDoc::Sml(renderer), Some(name)) = (&mut self.loaded, name) {
+            renderer.set_file_name(&name);
+        }
+        Ok(())
+    }
+
+    /// Additive sibling of
     /// `loadDocx`: clears shared state, builds an `SmlRenderer`, drains its picture
     /// media, sets
     /// `page_size`, installs `LoadedDoc::Sml`. Layout runs via `runLayout()`.
     #[cfg(feature = "sml")]
-    #[wasm_bindgen(js_name = loadXlsx)]
-    pub fn load_xlsx(&mut self, bytes: Vec<u8>) -> Result<(), JsValue> {
+    pub(crate) fn load_xlsx(&mut self, bytes: Vec<u8>) -> Result<(), JsValue> {
         let bytes = package_limits::within_limits(bytes, package_limits::Holds::Cells).map_err(|e| JsValue::from_str(&e.to_string()))?;
         // Clear shared engine state (matches loadDocx's prologue).
         self.pages.borrow_mut().clear();

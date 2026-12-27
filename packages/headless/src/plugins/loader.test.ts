@@ -31,8 +31,10 @@ class FakeWasm {
   loadDocx(_bytes: Uint8Array): void {
     this.log.push("loadDocx");
   }
-  loadXlsx(_bytes: Uint8Array): void {
+  names: (string | undefined)[] = [];
+  loadXlsx(_bytes: Uint8Array, name?: string): void {
     this.log.push("loadXlsx");
+    this.names.push(name);
   }
   loadPptx(_bytes: Uint8Array): void {
     this.log.push("loadPptx");
@@ -300,6 +302,16 @@ describe("plugin-loader", () => {
       expect(await kernel.exec("loader.status")).toBe("ready");
       expect(loaded[loaded.length - 1]).toMatchObject({ documentKind: "word" });
       expect(wasm.log).not.toContain("loadXlsx");
+    });
+
+    it("hands the engine the name of the file, from bytes and from a URL", async () => {
+      const wasm = new FakeWasm();
+      const kernel = await bootKernelWith(makeViewer(wasm));
+      (globalThis as Record<string, unknown>).fetch = vi.fn(async () => ({ ok: true, arrayBuffer: async () => xlsxBytes().buffer }));
+      await kernel.exec("loader.open", xlsxBytes(), "Budget.xlsx");
+      await kernel.exec("loader.openUrl", "https://x.test/a/Plan.xlsx", "Plan.xlsx");
+      await kernel.exec("loader.open", xlsxBytes());
+      expect(wasm.names).toEqual(["Budget.xlsx", "Plan.xlsx", undefined]);
     });
 
     it("(f) failing fetch → machine reaches 'error' and loader:error is emitted", async () => {

@@ -742,7 +742,7 @@ pub(crate) fn fill_plan_page<'a>(
         part
     };
     let mut page = part(band, (pp.r0, pp.r1), pp.y0, pp.content_h);
-    page.heads = plan.prints.heads.on_page(page_no, plan.pages.len(), &plan.name, book.now());
+    page.heads = plan.prints.heads.on_page(page_no, plan.pages.len(), &plan.name, book);
     let above = plan.title_rows(page_no).map(|rows| (rows, plan.heights.between(1, rows.0), plan.heights.between(rows.0, rows.1 + 1)));
     let above = above.filter(|(.., height)| *height > 0.0);
     let beside = band.titles.as_deref().filter(|titles| titles.content_w > 0.0);

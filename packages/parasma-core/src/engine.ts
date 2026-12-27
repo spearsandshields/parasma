@@ -156,7 +156,8 @@ export interface EngineFacade {
   // ── loads / layout / time / record (HOT — the Viewer calls the in-process
   //    arm inline for zero added microtask; the worker arm routes here) ──
   loadDocx(bytes: Uint8Array): Promise<void>;
-  loadXlsx(bytes: Uint8Array): Promise<void>;
+  /** `name` is what headers and footers show as the name of the file. */
+  loadXlsx(bytes: Uint8Array, name?: string): Promise<void>;
   loadPptx(bytes: Uint8Array): Promise<void>;
   setNow(now: number): Promise<void>;
   /** Per-page size (§17.6): resolves page `idx`'s section geometry. A doc
@@ -294,8 +295,8 @@ export class InProcessEngine implements EngineFacade, LocalPaintEngine {
   async loadDocx(bytes: Uint8Array): Promise<void> {
     this.#wasm.loadDocx(bytes);
   }
-  async loadXlsx(bytes: Uint8Array): Promise<void> {
-    this.#wasm.loadXlsx(bytes);
+  async loadXlsx(bytes: Uint8Array, name?: string): Promise<void> {
+    this.#wasm.loadXlsx(bytes, name);
   }
   async loadPptx(bytes: Uint8Array): Promise<void> {
     this.#wasm.loadPptx(bytes);
@@ -582,8 +583,8 @@ export class RemoteEngine implements EngineFacade {
   async loadDocx(bytes: Uint8Array): Promise<void> {
     await this.#t.request("loadDocx", [bytes]);
   }
-  async loadXlsx(bytes: Uint8Array): Promise<void> {
-    await this.#t.request("loadXlsx", [bytes]);
+  async loadXlsx(bytes: Uint8Array, name?: string): Promise<void> {
+    await this.#t.request("loadXlsx", [bytes, name]);
   }
   async loadPptx(bytes: Uint8Array): Promise<void> {
     await this.#t.request("loadPptx", [bytes]);

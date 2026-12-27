@@ -1695,13 +1695,13 @@ export class Viewer {
    * #loadChain turn, so the ensure's attach/detach is serialized with the load
    * like every other switch.
    */
-  async #routeThenLoad(isXlsx: boolean, isPptx: boolean, bytes: Uint8Array, gen: number): Promise<DocumentInfo> {
+  async #routeThenLoad(isXlsx: boolean, isPptx: boolean, bytes: Uint8Array, gen: number, name?: string): Promise<DocumentInfo> {
     // ALL formats render off-thread now — docx, pptx, AND xlsx (grid
     // overlays recorded in worker mode). Route every load to the worker.
     // isXlsx/isPptx no longer drive ROUTING — they only select the #doLoad* below.
     await this.#ensureEngineFor("worker");
     await this.#maybeRecycleWorker(); // the doc switch is the seam
-    return isXlsx ? this.#doLoadXlsx(bytes, gen) : isPptx ? this.#doLoadPptx(bytes, gen) : this.#doLoad(bytes, gen);
+    return isXlsx ? this.#doLoadXlsx(bytes, gen, name) : isPptx ? this.#doLoadPptx(bytes, gen) : this.#doLoad(bytes, gen);
   }
 
   /**
@@ -1713,9 +1713,12 @@ export class Viewer {
    * Accepts `ArrayBuffer` (from `fetch` / `<input type=file>`) or a
    * `Uint8Array`. The bytes are copied into WASM memory.
    *
+   * `name` is the name of the file. The headers and footers of a spreadsheet
+   * can show it, and it is not in the bytes.
+   *
    * `@public`
    */
-  async load(data: ArrayBuffer | Uint8Array): Promise<DocumentInfo> {
+  async load(data: ArrayBuffer | Uint8Array, name?: string): Promise<DocumentInfo> {
     this.#assertAlive();
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
 
@@ -1759,13 +1762,13 @@ export class Viewer {
     // callback, adding zero microtasks — the pinned load-timing contract.
     const dispatch = () =>
       isXlsx
-        ? this.#doLoadXlsx(loadBytes, gen)
+        ? this.#doLoadXlsx(loadBytes, gen, name)
         : isPptx
           ? this.#doLoadPptx(loadBytes, gen)
           : this.#doLoad(loadBytes, gen);
     const run = this.#loadChain.then(() =>
       this.#autoRoute
-        ? this.#routeThenLoad(isXlsx, isPptx, loadBytes, gen)
+        ? this.#routeThenLoad(isXlsx, isPptx, loadBytes, gen, name)
         : this.#remote
           ? this.#maybeRecycleWorker().then(dispatch)
           : this.#reviveRecipe
@@ -1782,7 +1785,7 @@ export class Viewer {
    * cell text shapes, and kick off streaming grid pagination. Mirrors `#doLoad`'s
    * abort/generation/streaming contract.
    */
-  async #doLoadXlsx(bytes: Uint8Array, gen: number): Promise<DocumentInfo> {
+  async #doLoadXlsx(bytes: Uint8Array, gen: number, name?: string): Promise<DocumentInfo> {
     this.#assertAlive();
 
     this.#releasePictures();
@@ -1798,8 +1801,8 @@ export class Viewer {
 
     // Route the workbook load through the facade so worker mode CAN load it
     // (kills the historical #wasm.loadXlsx bypass). In-process stays synchronous.
-    if (this.#engine.capabilities.inProcessDoc) this.#wasm.loadXlsx(bytes);
-    else await this.#engine.loadXlsx(bytes);
+    if (this.#engine.capabilities.inProcessDoc) this.#wasm.loadXlsx(bytes, name);
+    else await this.#engine.loadXlsx(bytes, name);
     // What the formulas of its rules take for the time now.
     const now = Date.now();
     if (this.#engine.capabilities.inProcessDoc) this.#wasm.setNow(now);

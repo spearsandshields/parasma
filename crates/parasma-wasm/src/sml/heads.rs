@@ -7,8 +7,8 @@
 //! - A date and a time are those at which the workbook was opened, as for `TODAY` in a cell. A
 //!   viewer prints at no time, and the one of the last printing is not in the file. They look as
 //!   in cells with the formats 14 and 18.
-//! - The name of the file and its path (`&F`, `&Z`) show nothing: only the bytes of a workbook
-//!   come here.
+//! - The path of the file (`&Z`) shows nothing, as a browser is not told it, and neither does its
+//!   name (`&F`) if the app does not say it.
 //! - Superscript, subscript, shadow and outline (`&X`, `&Y`, `&H`, `&O`) do not show, and a double
 //!   line below a text is a single one.
 //! - Of a font type only the words of the standard count: regular, bold and italic. Others, in the
@@ -33,6 +33,7 @@ use wasm_bindgen::JsValue;
 use super::format::CellFont;
 use super::model::MAX_NAME;
 use super::page_setup::{OnPaper, PER_INCH};
+use super::reads::Book;
 use super::runs::RunFonts;
 use super::shape_text::{Held, Holder, Piece, ShapeText};
 use super::text;
@@ -102,6 +103,7 @@ enum Shows {
     Pages,
     Date,
     Time,
+    File,
     Sheet,
     Picture,
 }
@@ -171,11 +173,11 @@ impl Heads {
     }
 
     /// Those of the page at the place `page_no`, from 0 on, of `count` pages of the sheet with the
-    /// name `sheet`. `now` is the serial number of the time.
-    pub(super) fn on_page(self: &Rc<Self>, page_no: usize, count: usize, sheet: &str, now: Option<f64>) -> PageHeads {
+    /// name `sheet`.
+    pub(super) fn on_page(self: &Rc<Self>, page_no: usize, count: usize, sheet: &str, book: &dyn Book) -> PageHeads {
         let number = self.first_number + page_no as i64;
         let pages = if page_no == 0 && self.is_first_other { 0 } else if number % 2 == 0 { 2 } else { 1 };
-        let time = |code: &str| now.map_or(String::new(), |now| text_of(&RawValue::Number(now), &NumberFormat::parse(code)));
+        let time = |code: &str| book.now().map_or(String::new(), |now| text_of(&RawValue::Number(now), &NumberFormat::parse(code)));
         let texts = self.of[pages].iter().map(|head| {
             let mut left = MOST_LETTERS;
             let shown = head.parts.iter().map(|(shows, font)| {
@@ -185,6 +187,7 @@ impl Heads {
                     Shows::Pages => count.to_string(),
                     Shows::Date => time("m/d/yyyy"),
                     Shows::Time => time("h:mm AM/PM"),
+                    Shows::File => book.file_name().to_string(),
                     Shows::Sheet => sheet.to_string(),
                     Shows::Picture => String::new(),
                 };
@@ -322,6 +325,7 @@ fn sections(text: &str, fonts: &RunFonts) -> [Vec<(Shows, Rc<CellFont>)>; 3] {
             'N' => section.show(Shows::Pages),
             'D' => section.show(Shows::Date),
             'T' => section.show(Shows::Time),
+            'F' => section.show(Shows::File),
             'A' => section.show(Shows::Sheet),
             'G' => section.show(Shows::Picture),
             'B' => section.change(|font| font.bold ^= true),

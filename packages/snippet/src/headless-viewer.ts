@@ -370,7 +370,7 @@ export async function createHeadlessViewer(
     hooks.markLoadStart();
     hooks.log("FETCH", name ? `load(${name})` : "load()", "info");
     const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    const info = (await kernel.exec("loader.open", u8))!;
+    const info = (await kernel.exec("loader.open", u8, name))!;
     onLoaded(info, name ?? null);
   }
 
@@ -378,7 +378,7 @@ export async function createHeadlessViewer(
     const name = nameFromUrl(url);
     hooks.markLoadStart();
     hooks.log("FETCH", url, "info");
-    const info = (await kernel.exec("loader.openUrl", url))!;
+    const info = (await kernel.exec("loader.openUrl", url, name ?? undefined))!;
     onLoaded(info, name);
   }
 
