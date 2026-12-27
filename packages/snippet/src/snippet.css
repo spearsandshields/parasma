@@ -1155,8 +1155,11 @@
 /* Shown via .ps-stage[data-error="1"] on loader:error; cleared on the next
  * load-started. Without it a corrupt file leaves a blank dark stage (the 11px
  * corner status token is invisible at dev:false). Non-modal: pointer-events
- * none, the chrome/explorer stay usable to pick another document. */
+ * none, the chrome/explorer stay usable to pick another document. It has the
+ * ground of the stage: over a page or the grid, which are paper, its text has
+ * the colour of the paper in the dark theme. */
 .ps-error {
+  background: var(--ps-stage);
   position: absolute;
   inset: 0;
   display: none;

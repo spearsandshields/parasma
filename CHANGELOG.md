@@ -270,7 +270,8 @@ reader notices first:
   an old binary format (`.doc`, `.xls`, `.ppt`). Of a file in no format that it
   knows the viewer says so, or that the file is damaged. It called them all a
   broken ZIP, and the Vue and React adapters left the page empty. It still asks
-  for no password.
+  for no password. The message can be read in the dark theme over a workbook
+  too.
 - **The comments panel** can be used with the keyboard: Tab goes to a comment
   and Enter to its place. The comment that was chosen last has a frame, and a
   panel with thousands of comments opens at once.
