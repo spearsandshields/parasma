@@ -6,13 +6,14 @@
 //! - Without `pageMargins` the margins are those of a new workbook in Excel: the standard has
 //!   none for that. So they are if the ones of the file leave nothing.
 //! - Paper with a side of less than 2 or more than 100 inches is Letter. The standard has no
-//!   limit, and so a file could ask for a page of any size.
+//!   limit, and so a file could ask for a page of any size. So is paper whose number has no size
+//!   in the standard: that of the printer (above 118), and some Japanese envelopes.
 //! - A `scale` outside of the 10 to 400 percent that the standard allows is 100.
 //! - Of the breaks (§18.3.1.3) only those count that a user or a pivot table made. The others are
 //!   where the program that wrote the file ended a page, by its own fonts and printer. Which part
 //!   of a row or a column a break is for (`@min`, `@max`) is not looked at.
-//! - So is paper whose number has no size in the standard: that of the printer (above 118), and
-//!   some Japanese envelopes.
+//! - The rows and columns are as large on paper as on the screen. They may be a little larger in
+//!   print: most fitted sheets have a scale saved that is smaller than the one found here.
 
 use std::ops::RangeInclusive;
 use std::rc::Rc;

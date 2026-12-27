@@ -95,9 +95,9 @@ Error taxonomy (three classes, three surfaces):
   document length) into a hidden iframe and opens the dialog; your app needs
   no `@media print` CSS. `p.printProgress` streams exact `{done, total}` for
   a determinate bar. Prefer page ranges for very long documents — the
-  browser's own print spooler is the bottleneck near 1k pages. Spreadsheets
-  reject for now. Download needs no API: you own the bytes you passed to
-  `load()` — Blob-URL them.
+  browser's own print spooler is the bottleneck near 1k pages. Of a sheet, more
+  than that many in one run reject. Download needs no API: you own the bytes you
+  passed to `load()` — Blob-URL them.
 - **Search**: `p.commands.search(q)` / `searchNext()` / `searchPrev()`;
   `p.search` streams `{ query, total, activeIdx, status, scope }`. `search(q)`
   marks the matches and does not scroll. The first `searchNext()` goes to the
