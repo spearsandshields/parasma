@@ -693,6 +693,10 @@ reader notices first:
   says "Copied the picture" or "Copied the chart". It said "Copied 0 chars".
   In worker mode a copy of a chart has only its numbers, and it says so. A
   drag that ends on a link no longer follows it.
+- **For apps, errors**: a file that fails to load is told once, by `error` and
+  by `parasma-error` of the element. It was told twice where it came from
+  `src` or from the explorer, and also when the reader had opened another file
+  in the meantime.
 - **Speed and memory**: a long document takes about a third of the memory that
   it took, and its pages come sooner. Large files open faster in Chrome, the
   more so the more memory they need. The viewer is at rest while nobody uses

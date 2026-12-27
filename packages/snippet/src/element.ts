@@ -316,7 +316,8 @@ export class ParasmaViewerElement extends Base {
       case "src":
         // Removal is a documented no-op: options.src is a mount-time src, not
         // a live reload trigger.
-        if (newV) void this.handle.loadUrl(newV);
+        // A load that fails is told by `parasma-error`.
+        if (newV) void this.handle.loadUrl(newV).catch(() => {});
         break;
       case "theme": {
         // Removal (or an explicit "auto") falls back to a CONCRETE

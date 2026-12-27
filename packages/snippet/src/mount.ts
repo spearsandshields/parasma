@@ -423,15 +423,21 @@ export async function mountViewer(
   // Resolve an explorer entry through the host's open() — string ⇒ URL, else bytes.
   async function openEntry(id: string): Promise<void> {
     if (!options.explorer) return;
+    let resolved: Awaited<ReturnType<typeof options.explorer.open>>;
     try {
-      const resolved = await options.explorer.open(id);
-      if (typeof resolved === "string") await core.loadUrl(resolved);
-      else await core.load(resolved);
-      explorer?.markActive(id);
+      resolved = await options.explorer.open(id);
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") return;
       devShell?.log("FETCH", String((e as Error)?.message ?? e), "err");
       core.emit("error", e);
+      return;
+    }
+    try {
+      if (typeof resolved === "string") await core.loadUrl(resolved);
+      else await core.load(resolved);
+      explorer?.markActive(id);
+    } catch {
+      // The core has emitted `error` for a load that failed.
     }
   }
 
@@ -453,10 +459,8 @@ export async function mountViewer(
     // subscribes after mountViewer resolves, so awaiting the src load here
     // would silently drop the initial parasma-load (pinned by element.test.ts
     // "(16) initial-load ordering").
-    void core.loadUrl(options.src).catch((e) => {
-      devShell?.log("FETCH", String((e as Error)?.message ?? e), "err");
-      core.emit("error", e);
-    });
+    // The core has emitted `error` for a load that failed.
+    void core.loadUrl(options.src).catch(() => {});
   }
 
   // ── Handle ─────────────────────────────────────────────────────────────────────
