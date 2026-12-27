@@ -99,7 +99,7 @@ export interface ParasmaCommands {
 /** Everything a generic BYO toolbar renders, as one immutable value. */
 export interface ViewerSnapshot {
   readonly status: ParasmaStatus;
-  /** The load()/unload() rejection, if status === "error". */
+  /** Why the file does not show, if status === "error". */
   readonly error: unknown;
   readonly documentKind: DocumentKind | null;
   /**
@@ -207,6 +207,10 @@ export function createViewerSession(options: ViewerSessionOptions = {}): ViewerS
   /** Supersede token for load tails, so a superseded load()'s status flips
    *  never land. */
   let loadSeq = 0;
+  /** Whether the file that the viewer has is one that load() gave it. `starting` is true
+   *  while it does so: the viewer tells the start of a load at once. */
+  let own = false;
+  let starting = false;
 
   let resolveReady!: (h: HeadlessViewerHandle) => void;
   let rejectReady!: (e: unknown) => void;
@@ -249,6 +253,11 @@ export function createViewerSession(options: ViewerSessionOptions = {}): ViewerS
           pageCount: h.state.pageCount,
           zoom: h.state.zoom,
         });
+      }),
+      h.kernel.bus.subscribe("loader:load-started", () => (own = starting)),
+      // A file that can be read may fail later: its layout does, or gives no page.
+      h.on("error", (error) => {
+        if (own) set({ error, status: "error" });
       }),
       h.on("pageChange", (n) => set({ currentPage: n })),
       h.on("zoomChange", (z) => set({ zoom: z })),
@@ -330,8 +339,12 @@ export function createViewerSession(options: ViewerSessionOptions = {}): ViewerS
     const seq = ++loadSeq;
     set({ status: "loading", error: null, truncatedAt: null });
     try {
-      await h.load(bytes, name);
+      own = starting = true;
+      const loaded = h.load(bytes, name);
+      starting = false;
+      await loaded;
       if (seq !== loadSeq) return; // superseded or disconnected: no stale tail
+      if (snap.status === "error") return; // it had no page, and the viewer has told so
       set({ status: "ready" });
       if (options.initialViewState) applyViewState(options.initialViewState);
     } catch (e) {

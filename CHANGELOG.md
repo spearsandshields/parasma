@@ -704,7 +704,9 @@ reader notices first:
 - **For apps, errors**: a file that fails to load is told once, by `error` and
   by `parasma-error` of the element. It was told twice where it came from
   `src` or from the explorer, and also when the reader had opened another file
-  in the meantime.
+  in the meantime. A file that can be read and then has nothing to show, or
+  cannot be laid out, has the status `error` in the Vue and React adapters too.
+  It was `ready` there, and a layout that failed was told nowhere.
 - **Speed and memory**: a long document takes about a third of the memory that
   it took, and its pages come sooner. Large files open faster in Chrome, the
   more so the more memory they need. The viewer is at rest while nobody uses

@@ -85,6 +85,13 @@ class EmptyLayoutWasm extends FakeWasm {
   }
 }
 
+/** The document can be read, and its layout fails. */
+class FailingLayoutWasm extends FakeWasm {
+  override runLayout(): Promise<number> {
+    return Promise.reject(new Error("no room"));
+  }
+}
+
 /** Effective-failure control — a valid 2-page layout: MUST reach `ready`, never escalate. */
 class TwoPageWasm extends FakeWasm {
   override async runLayout(cb: (idx: number) => void): Promise<number> {
@@ -420,6 +427,17 @@ describe("plugin-loader", () => {
     expect(errors).toHaveLength(1);
     expect(errors[0]).toBeInstanceOf(Error);
     expect((errors[0] as Error).message).toBe("This document has no viewable content");
+  });
+
+  it("tells once of a layout that fails after the document was read", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const kernel = await bootKernelWith(makeViewer(new FailingLayoutWasm()));
+    const errors: unknown[] = [];
+    kernel.bus.subscribe("loader:error", (e) => errors.push((e as Error).message));
+    await kernel.exec("loader.open", new Uint8Array([1]));
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    expect(await kernel.exec("loader.status")).toBe("error");
+    expect(errors).toEqual(["no room"]);
   });
 
   it("(h) effective failure: a valid ≥1-page load reaches ready with NO escalation (no false positive)", async () => {

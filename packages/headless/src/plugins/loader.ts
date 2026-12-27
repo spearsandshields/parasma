@@ -62,7 +62,9 @@ type LoaderEvent =
   // (parse OK) but layout completed with ZERO renderable pages (0 sheets / 0
   // slides). Drives `ready → error` so the SAME terminal the parse-error path
   // uses fires, instead of a silent `ready` over a stale render.
-  | { type: "EMPTY" };
+  | { type: "EMPTY" }
+  // A layout that failed after the document was read, in the same two states.
+  | { type: "FAIL"; error: unknown };
 
 /**
  * The load actor: AWAITS an already-started `viewer.load()` promise (core's
@@ -94,6 +96,9 @@ function makeMachine() {
       // meaningful message (never a silent `ready` over a stale render).
       escalateEmpty: assign({
         error: () => new Error("This document has no viewable content"),
+      }),
+      escalateFailure: assign({
+        error: ({ context, event }) => (event.type === "FAIL" ? event.error : context.error),
       }),
     },
   }).createMachine({
@@ -152,6 +157,7 @@ function makeMachine() {
           // loadComplete emit, so ONLY the current load's completion reaches the
           // bridge — a superseded load never emits, never sends EMPTY.
           EMPTY: { target: "error", actions: "escalateEmpty" },
+          FAIL: { target: "error", actions: "escalateFailure" },
         },
       },
       ready: {
@@ -163,6 +169,7 @@ function makeMachine() {
           // in both `ready` and `loading` because the 0-page loadComplete can
           // land in either state depending on layout speed (see `loading` above).
           EMPTY: { target: "error", actions: "escalateEmpty" },
+          FAIL: { target: "error", actions: "escalateFailure" },
           LOAD: { target: "loading", reenter: true },
         },
       },
@@ -254,6 +261,8 @@ export function loaderPlugin(viewer: LoaderViewer): Plugin {
           // stale failure.
           if (total === 0) actor?.send({ type: "EMPTY" });
         }),
+        // Told of the current load alone, as `loadComplete` is.
+        viewer.on("loadError", (error) => actor?.send({ type: "FAIL", error })),
         // Late image decode → the kernel bus. plugin-viewport drives the single
         // invalidate-visible channel off this (same path as a late font face),
         // so a slow-decoding image appears without a zoom/scroll nudge.

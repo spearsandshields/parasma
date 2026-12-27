@@ -76,6 +76,32 @@ describe("createViewerSession", () => {
     expect(asked).toEqual([[bytes, "x.bin"]]);
   });
 
+  it("says of a file that fails after it was read that it failed, whenever that is", async () => {
+    const s = createViewerSession();
+    const f = fakeHandle();
+    const failed = new Error("no page");
+    s.connect(f.h, el);
+    Object.assign(f.h, { load: async () => f.emit("error", failed) });
+    await s.load(Uint8Array.of(1));
+    expect(s.getSnapshot()).toMatchObject({ status: "error", error: failed });
+    Object.assign(f.h, { load: async () => {} });
+    await s.load(Uint8Array.of(2));
+    expect(s.getSnapshot()).toMatchObject({ status: "ready", error: null });
+    f.emit("error", failed);
+    expect(s.getSnapshot()).toMatchObject({ status: "error", error: failed });
+  });
+
+  it("does not take the failure of a file that the app gave to the viewer itself", async () => {
+    const s = createViewerSession();
+    const f = fakeHandle();
+    s.connect(f.h, el);
+    Object.assign(f.h, { load: async () => f.busEmit("loader:load-started", 1) });
+    await s.load(Uint8Array.of(1));
+    f.busEmit("loader:load-started", 2);
+    f.emit("error", new Error("another file"));
+    expect(s.getSnapshot()).toMatchObject({ status: "ready", error: null });
+  });
+
   it("hands on what a tab strip needs of each sheet, the hidden ones too", () => {
     const s = createViewerSession();
     const f = fakeHandle();

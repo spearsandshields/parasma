@@ -59,7 +59,7 @@ export interface UseParasmaOptions
 export interface UseParasmaReturn {
   // ── machine-grade lifecycle ──
   status: Ref<ParasmaStatus>;
-  /** The load()/unload() rejection, if status === "error". */
+  /** Why the file does not show, if status === "error". */
   error: ShallowRef<unknown>;
   load(bytes: ArrayBuffer | Uint8Array, name?: string): Promise<void>;
   unload(): Promise<void>;
