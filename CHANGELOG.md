@@ -8,7 +8,8 @@ are held stable regardless.
 
 ## [0.2.0] — 2026-12-28
 
-**Excel comes alive, PowerPoint looks right, Word lays out like Word**
+**Workbooks with their styles and charts, slides with their templates, Word pages
+closer to Word**
 
 Parasma now shows far more of what's in your files. Workbooks have their styles,
 charts and pivot tables, slides follow their templates, and Word pages break much
@@ -64,36 +65,42 @@ closer to where Word breaks them.
 
 - **Richer charts.** Titles, data labels, second axes, trend lines and error bars,
   in all three formats.
-- **Sharp old artwork.** EMF and WMF logos, clip art and equations stay crisp as
-  you zoom, and you can copy them as a PNG.
+- **Old artwork.** WMF pictures are drawn, EMF pictures show in workbooks too, and
+  you can copy either as a PNG.
 - **Picture effects.** Recolouring, glows, soft edges, reflections and inner
   shadows show.
 
 ### Fixes
 
-- **Opening files.** Strict Open XML, files from other programs and slightly
-  damaged files open. Password-protected files say so.
+- **Opening files.** Strict Open XML files open, and so do more files from other
+  programs and many slightly damaged ones. Password-protected files say so.
 - **Search.** The first Enter goes to the first match, not the second, and search
   moves between sheets.
 - **Selection.** The highlight matches what you copy, also in tables, columns and
   notes.
 - **Zoom and print.** "Fit" stays a fit when the window changes, and printing waits
   for every picture.
-- **Memory.** Two long Word documents we measured use 40% and 51% less.
-- **Security.** Limits now stop small files built to exhaust memory or crash the
-  page. **We recommend upgrading.**
+- **Memory.** A 180-page Word document we measured in Chrome takes 86 MB, down
+  from 130.
+- **Security.** New limits guard against small files built to exhaust memory or
+  crash the page. **We recommend upgrading.**
 
 ### Upgrading
 
 - **Notes and comments are visible.** Decks with speaker notes have a **Notes**
   button, and the comments panel covers workbooks and slides. Use
-  `speakerNotes: false` to hide the button. The notes stay in the file.
+  `speakerNotes: false` in `mountViewer()` to hide the button. The notes stay in
+  the file.
 - **Workbooks open on the sheet they were saved on.** Hidden sheets have no tab.
+  If you draw your own tabs from `sheets`, use `sheetTabs()` or leave out those
+  whose `state` is not `"visible"`.
 - **Page counts can change.** Word documents and printed sheets now follow the
   file more closely.
 - **Sheet numbers can change.** Chart sheets count as sheets now.
 - **The download grows.** The WebAssembly engine is 2.08 MB gzipped, about 0.19 MB
   more.
+- **Some workbooks use more memory.** Two we measured in Chrome take 29 MB instead
+  of 19, and 66 MB instead of 35.
 
 ### Not yet
 
@@ -108,9 +115,10 @@ languages, and search in headers and footers.
 - **`createSheetTabs()`** no longer takes `onSheetChange`. Listen to `sheetChange`,
   which now fires for every change of sheet, not only for clicks on a tab.
 - **`createCommentsPanel()`** takes `reveal` instead of `scrollToAnchor`.
-- **Viewer stand-ins in tests** need `linkAt()` for `linksPlugin` and
-  `cursorPlugin`, `gridCommentAt()` for `commentsPlugin`, and `pictureAsShown()`
-  for `clipboardPlugin`.
+- **Viewer stand-ins in tests** need `linkAt()` for `linksPlugin`, `linkAt()` and
+  `gridCellAt()` for `cursorPlugin`, `gridCommentAt()` for `commentsPlugin`, and
+  `pictureAsShown()` for `clipboardPlugin`. A typed `sheetInfo()` needs `kind`,
+  `state` and `tabColor` for each sheet.
 - **`search.next` and `searchNext()`** start at the first match. "Previous" starts
   at the last. Results end at 100,000, and `search:changed` then says `truncated`.
 - **`searchReveal: "manual"`** gives a `grid` target for a match that is on no page.
@@ -148,12 +156,12 @@ languages, and search in headers and footers.
 ### Security
 
 Small files could use up a computer's memory, freeze the browser or crash the page
-when opened, searched or copied. These limits now stop them. They are far beyond
-ordinary files.
+when opened, searched or copied. These limits guard against that. They are far
+beyond ordinary files.
 
 - **Every file.** Elements nested more than 256 deep are left out, and equations
   more than 64 deep. Documents and presentations open with up to 8 million elements
-  and 256 MB of XML, and workbooks with up to 40 million cell elements. Larger files
+  and 256 MiB of XML, and workbooks with up to 40 million cell elements. Larger files
   say that they can't be opened.
 - **Pictures.** A picture above 268 megapixels shows as a grey box. Above 536
   megapixels in one file, the largest are shown at lower resolution. EMF and WMF
@@ -167,8 +175,8 @@ ordinary files.
 - **Presentations.** A deck has up to 20,000 slides and 200,000 objects, and a slide
   262,144 letters.
 
-Without a worker, a file built to do harm can still keep the page busy for several
-seconds.
+Without a worker, a file built to do harm can still keep the page busy for ten
+seconds or more.
 
 ## [0.1.3] — 2026-12-07
 

@@ -88,7 +88,7 @@ npm install @parasma/snippet
 | `@parasma/vue` | Vue 3: `useParasma` and `<ParasmaViewer>`. |
 | `@parasma/headless`, `@parasma/core` | The plugin kernel and the engine handle, installed with the above. |
 
-The engine is about 1.8 MB of WebAssembly (gzipped) and is fetched when the
+The engine is about 2.08 MB of WebAssembly (gzipped) and is fetched when the
 first viewer starts. Fonts are fetched on demand; see [Privacy](#privacy).
 
 **Vite:** add `optimizeDeps: { exclude: ["@parasma/core"] }` to your Vite
