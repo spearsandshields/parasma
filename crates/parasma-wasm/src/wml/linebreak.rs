@@ -1888,7 +1888,7 @@ impl LineFit {
     /// hang past the text extent instead of wrapping; the engine behaves as val="0"
     /// for ALL paragraphs. Honoring it means loosening this test for
     /// punct-terminated boundary words, which would move every punct-terminated
-    /// boundary line in the Word-calibrated 500kB / C1 fits — revisit only with
+    /// boundary line of the documents measured against Word — revisit only with
     /// Word-side evidence of a diverging line.
     ///
     /// [`FIT_SLACK`] absorbs rounding in the summed advances and nothing more.
