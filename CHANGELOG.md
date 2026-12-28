@@ -61,6 +61,11 @@ it, with what still differs from Office.
   `anchorX` and `anchorY`. An answer has the comment that it `answers`. The
   command `comments.ofCell` has those of a cell at a point of the grid. The
   box beside the cell is `createCommentBox` of `@parasma/snippet/chrome`.
+- **For apps, what readers see now**: the default toolbar has a button for the
+  speaker notes of a deck, and the comments panel has the comments of workbooks
+  and slides, with their authors. Both were always in the file, but not on the
+  screen. `speakerNotes: false` leaves the button out. The notes stay in the
+  file, so take them out of a deck that readers should not have them from.
 - **For apps, slides**: in `@parasma/core`, `slideNotes()` has the speaker
   notes of a slide, as a text and as paragraphs, `hasSlideNotes()` says
   whether there are any, and `load()` gives the hidden slides as

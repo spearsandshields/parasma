@@ -178,7 +178,9 @@ export async function mountViewer(
   toolbar.root.insertBefore(toolSeg, toolbar.root.querySelector(".ps-spacer"));
 
   commentsPanel.onCountChange((n) => toolbar.setCommentCount(n));
-  notesPanel.onAvailableChange((available) => toolbar.setNotesAvailable(available));
+  if (options.speakerNotes !== false) {
+    notesPanel.onAvailableChange((available) => toolbar.setNotesAvailable(available));
+  }
   // Both drawers are in one place, so one of them is open at a time.
   commentsPanel.onOpenChange((open) => {
     toolbar.setCommentsOpen(open);

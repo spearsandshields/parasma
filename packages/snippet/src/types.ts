@@ -133,10 +133,17 @@ export interface MountOptions {
   /**
    * Default true. False removes the toolbar's Page N/N nav cluster — pair it
    * with a BYO navigator (e.g. `slots.viewportOverlay`) so the two never
-   * duplicate the same affordance. Deliberately the ONLY per-control toolbar
-   * flag (a bounded exception, not the start of per-control config).
+   * duplicate the same affordance. This and {@link MountOptions.speakerNotes}
+   * are deliberately the only per-control toolbar flags (bounded exceptions,
+   * not the start of per-control config).
    */
   toolbarPageNav?: boolean;
+  /**
+   * Default true: a deck with speaker notes has the button "Notes", which opens
+   * them. False leaves the button out. That protects nothing: the notes stay in
+   * the file that the reader's browser loads. No custom-element attribute.
+   */
+  speakerNotes?: boolean;
   /**
    * Full-text search tuning. `debounceMs` overrides the plugin's keystroke-
    * silence debounce before a search loop starts (default 150ms).
