@@ -217,10 +217,9 @@ async function buildExplorer(): Promise<void> {
     format: u.format,
     group: "Uploads",
   }));
-  // A sensible opening doc: first rich preference present, else the first entry.
+  // A sensible opening doc: first preference present, else the first entry.
   const prefs = [
-    "fixtures/image/image-anchored.docx",
-    "fixtures/text/imprint.docx",
+    "fixtures/welcome/welcome.docx",
     "fixtures/comment/comment-basic.docx",
   ];
   defaultSrc = prefs.find((p) => fixtureEntries.some((e) => e.id === p)) ?? fixtureEntries[0]?.id ?? "";

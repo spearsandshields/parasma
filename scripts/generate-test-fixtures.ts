@@ -13,10 +13,10 @@ import { zipSync, strToU8, zlibSync } from "fflate";
 const DEST = join(import.meta.dir, "../fixtures");
 
 // ─── PNG builder (deterministic) ───────────────────────────────────────────────
-// Emit a valid solid-colour RGB PNG without an image library: an IHDR + a
-// zlib-deflated raw image (one filter byte 0 per scanline) + IEND, each chunk
-// CRC-32'd. Used by the pictures fixture so a real image/png media part
-// flows through the slide picture pipeline (no binary asset committed to git).
+// Emit a valid RGB PNG without an image library: an IHDR + a zlib-deflated raw
+// image (one filter byte 0 per scanline) + IEND, each chunk CRC-32'd. The
+// picture fixtures use it so a real image/png media part flows through the
+// picture pipeline (no binary asset committed to git).
 function pngCrc32(bytes: Uint8Array): number {
   let crc = 0xffffffff;
   for (let i = 0; i < bytes.length; i++) {
@@ -41,7 +41,14 @@ function pngChunk(type: string, data: Uint8Array): Uint8Array {
   return out;
 }
 
+type Rgb = readonly [number, number, number];
+
 function makeSolidPng(w: number, h: number, r: number, g: number, b: number): Uint8Array {
+  return makePng(w, h, () => [r, g, b]);
+}
+
+/** An RGB PNG whose pixel at (x, y) is `pixel(x, y)`. */
+function makePng(w: number, h: number, pixel: (x: number, y: number) => Rgb): Uint8Array {
   const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
   const ihdr = new Uint8Array(13);
   const dv = new DataView(ihdr.buffer);
@@ -56,6 +63,7 @@ function makeSolidPng(w: number, h: number, r: number, g: number, b: number): Ui
   for (let y = 0; y < h; y++) {
     raw[p++] = 0;
     for (let x = 0; x < w; x++) {
+      const [r, g, b] = pixel(x, y);
       raw[p++] = r;
       raw[p++] = g;
       raw[p++] = b;
@@ -891,6 +899,170 @@ function makeInlineImageDistDocx(): Uint8Array {
 
 const inlineImageFixtures: { path: string; docx: Uint8Array }[] = [
   { path: "shapes/inline-image-dist.docx", docx: makeInlineImageDistDocx() },
+];
+
+// ─── Picture samples (§20.4.2.8 inline, §20.4.2.3 anchor) and the opening page ─
+//
+// The parser fork ships image/image-inline and image/image-anchored with a
+// single white pixel for a picture, which on a white page looks like nothing
+// was drawn. These replace them (this script runs after the copy) with a
+// picture that can be seen and text around it, so the two placements differ on
+// screen. Native tests read both: each holds exactly one picture, `rId1`.
+
+/** A small landscape: sky, sun and two hills. */
+const LANDSCAPE_PNG = makePng(480, 300, (x, y) => {
+  if (y > 215 + 28 * Math.sin(x / 70)) return [0x2f, 0x6b, 0x4f];
+  if (y > 175 + 40 * Math.sin(x / 95 + 2)) return [0x5f, 0x9e, 0x78];
+  if ((x - 350) ** 2 + (y - 85) ** 2 < 38 ** 2) return [0xff, 0xd1, 0x66];
+  const t = y / 300;
+  return [Math.round(0x6f + 0x80 * t), Math.round(0xb4 + 0x38 * t), 0xf0];
+});
+const LANDSCAPE_CX = 2286000; // 2.5in
+const LANDSCAPE_CY = 1428750; // the picture's own 8:5
+const LANDSCAPE_ALT = "A yellow sun over green hills";
+
+function landscapeRun(placement: "inline" | "right"): string {
+  const graphic =
+    `<wp:docPr id="1" name="Picture 1" descr="${LANDSCAPE_ALT}"/>` +
+    `<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">` +
+    `<pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="Picture 1"/><pic:cNvPicPr/></pic:nvPicPr>` +
+    `<pic:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>` +
+    `<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${LANDSCAPE_CX}" cy="${LANDSCAPE_CY}"/></a:xfrm>` +
+    `<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>`;
+  const extent = `<wp:extent cx="${LANDSCAPE_CX}" cy="${LANDSCAPE_CY}"/>`;
+  const placed =
+    placement === "inline"
+      ? `<wp:inline distT="0" distB="0" distL="0" distR="0">${extent}${graphic}</wp:inline>`
+      : `<wp:anchor distT="0" distB="0" distL="182880" distR="182880" simplePos="0" relativeHeight="251658240" ` +
+        `behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>` +
+        `<wp:positionH relativeFrom="column"><wp:align>right</wp:align></wp:positionH>` +
+        `<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
+        `${extent}<wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapSquare wrapText="bothSides"/>${graphic}</wp:anchor>`;
+  return (
+    `<w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ` +
+    `xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ` +
+    `xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">${placed}</w:drawing></w:r>`
+  );
+}
+
+const PICTURE_STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:docDefaults>
+    <w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/><w:sz w:val="22"/></w:rPr></w:rPrDefault>
+    <w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault>
+  </w:docDefaults>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/>
+    <w:pPr><w:keepNext/><w:spacing w:after="120"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:color w:val="1F4E46"/><w:sz w:val="48"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/>
+    <w:pPr><w:keepNext/><w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:color w:val="2F6B4F"/><w:sz w:val="28"/></w:rPr></w:style>
+</w:styles>`;
+
+const PICTURE_NUMBERING = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="\u2022"/><w:lvlJc w:val="left"/>
+    <w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>
+  <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+</w:numbering>`;
+
+/** A package with the landscape as `rId1`, heading styles and a bullet list. */
+function makePictureDocx(body: string): Uint8Array {
+  const rel = (id: number, type: string, target: string) =>
+    `<Relationship Id="rId${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}" Target="${target}"/>`;
+  const part = (name: string) =>
+    `<Override PartName="/word/${name}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${name === "document" ? "document.main" : name}+xml"/>`;
+  const sectPr =
+    `<w:sectPr><w:pgSz w:w="12240" w:h="15840"/>` +
+    `<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
+  return zipSync({
+    "word/document.xml": strToU8(docXml(body + sectPr)),
+    "word/styles.xml": strToU8(PICTURE_STYLES),
+    "word/numbering.xml": strToU8(PICTURE_NUMBERING),
+    "word/media/image1.png": LANDSCAPE_PNG,
+    "_rels/.rels": strToU8(RELS),
+    "word/_rels/document.xml.rels": strToU8(
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+        rel(1, "image", "media/image1.png") +
+        rel(2, "styles", "styles.xml") +
+        rel(3, "numbering", "numbering.xml") +
+        `</Relationships>`,
+    ),
+    "[Content_Types].xml": strToU8(
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+        `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+        `<Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/>` +
+        ["document", "styles", "numbering"].map(part).join("") +
+        `</Types>`,
+    ),
+  });
+}
+
+const heading = (level: 1 | 2, text: string) => p(r(text), `<w:pStyle w:val="Heading${level}"/>`);
+
+function makeWelcomeDocx(): Uint8Array {
+  const bullet = (content: string) =>
+    p(content, `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:spacing w:after="60"/>`);
+  const bold = (text: string) => r(text, `<w:b/>`);
+  const row = (cells: string[], header = false) =>
+    `<w:tr>${cells
+      .map(
+        (c) =>
+          `<w:tc><w:tcPr><w:tcW w:w="3120" w:type="dxa"/>${header ? `<w:shd w:val="clear" w:color="auto" w:fill="2F6B4F"/>` : ""}</w:tcPr>` +
+          p(header ? r(c, `<w:b/><w:color w:val="FFFFFF"/>`) : r(c), `<w:spacing w:before="60" w:after="60"/>`) +
+          `</w:tc>`,
+      )
+      .join("")}</w:tr>`;
+  const edge = (side: string) => `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="A9C7B8"/>`;
+  const table =
+    `<w:tbl><w:tblPr><w:tblW w:w="9360" w:type="dxa"/>` +
+    `<w:tblBorders>${["top", "left", "bottom", "right", "insideH", "insideV"].map(edge).join("")}</w:tblBorders></w:tblPr>` +
+    `<w:tblGrid>${`<w:gridCol w:w="3120"/>`.repeat(3)}</w:tblGrid>` +
+    row(["Kind of file", "Extension", "Samples to open"], true) +
+    row(["Word document", ".docx", "image, table, math"]) +
+    row(["Excel workbook", ".xlsx", "spreadsheet"]) +
+    row(["PowerPoint deck", ".pptx", "ppt"]) +
+    `</w:tbl>`;
+  return makePictureDocx(
+    heading(1, "Welcome to Parasma") +
+      p(
+        landscapeRun("right") +
+          r("Parasma shows Word, Excel and PowerPoint files in the browser. This page is a Word document: the ") +
+          bold("text") + r(", the ") + bold("picture") + r(" and the ") + bold("table") +
+          r(" are laid out from the file and painted on a canvas."),
+      ) +
+      p(r("The picture floats at the right margin, and the lines beside it wrap around it. Below the picture they use the full width of the page again.")) +
+      heading(2, "Things to try") +
+      bullet(bold("Open a sample") + r(" from the list on the left.")) +
+      bullet(bold("Open your own file") + r(" with the button at the top. It is read in your browser and is not uploaded.")) +
+      bullet(bold("Select text") + r(", copy it, and paste it into another app.")) +
+      heading(2, "What it opens") +
+      table,
+  );
+}
+
+const pictureFixtures: { path: string; docx: Uint8Array }[] = [
+  {
+    path: "image/image-inline.docx",
+    docx: makePictureDocx(
+      heading(1, "Inline picture") +
+        p(r("An inline picture sits in the line like a very large letter. This line has one here: ") + landscapeRun("inline") + r(" and the text goes on after it.")) +
+        p(r("The next paragraph starts below the picture.")),
+    ),
+  },
+  {
+    path: "image/image-anchored.docx",
+    docx: makePictureDocx(
+      heading(1, "Anchored picture") +
+        p(
+          landscapeRun("right") +
+            r("An anchored picture floats beside the text. This one is placed at the right margin, level with the top of this paragraph, and the lines wrap around it. ").repeat(4),
+        ) +
+        p(r("Text that reaches below the picture uses the full width of the page again. ").repeat(4)),
+    ),
+  },
+  { path: "welcome/welcome.docx", docx: makeWelcomeDocx() },
 ];
 
 // ─── Hyperlinks (§17.16.22): one external (r:id → relationship), one internal
@@ -2072,7 +2244,7 @@ for (const f of toggleFixtures) {
   count++;
 }
 
-for (const f of inlineImageFixtures) {
+for (const f of [...inlineImageFixtures, ...pictureFixtures]) {
   const fullPath = join(DEST, f.path);
   mkdirSync(join(fullPath, ".."), { recursive: true });
   writeFileSync(fullPath, f.docx);

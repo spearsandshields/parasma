@@ -1,10 +1,10 @@
 //! Regression tests for embedded-image extraction (the "blank image" report).
 //!
 //! These pin the namespace-agnostic image extraction for BOTH the inline
-//! (`wp:inline`) and anchored (`wp:anchor`) drawing markup shapes — the two
-//! fixtures whose rendered output (a 1×1 PNG stretched to 96×96px) looks blank
-//! on visual inspection, which once led to a mistaken "extraction yields
-//! nothing" diagnosis. The extraction works end-to-end; these tests guard that.
+//! (`wp:inline`) and anchored (`wp:anchor`) drawing markup shapes. The two
+//! fixtures are written by `scripts/generate-test-fixtures.ts`; they once held a
+//! white pixel, whose blank page led to a mistaken "extraction yields nothing"
+//! diagnosis. The extraction works end-to-end; these tests guard that.
 //!
 //! Kept in a SEPARATE file (rather than inline in `lib.rs`) so adding/removing
 //! cases never shifts `lib.rs` source line numbers — those line numbers are
@@ -19,7 +19,7 @@ use std::io::Cursor;
 /// `all_image_rel_ids()` surfaces exactly `rId1`:
 ///   (a) the doc carries an image rel `rId1 → media/image1.png`,
 ///   (b) the body drawing's `all_image_rel_ids()` == `["rId1"]`, and
-///   (c) `get_image_data("rId1")` returns the 69-byte `image/png` payload.
+///   (c) `get_image_data("rId1")` returns a whole `image/png` payload.
 /// `all_image_rel_ids` is namespace-agnostic (`local_name_of`), so this covers
 /// both root-declared and element-local namespace styles.
 fn assert_image_fixture(path: &str) {
@@ -51,10 +51,11 @@ fn assert_image_fixture(path: &str) {
     }
     assert_eq!(rel_ids, vec!["rId1".to_string()], "{path}: drawing image rel ids");
 
-    // (c) bytes resolve to a 69-byte image/png
+    // (c) bytes resolve to a whole PNG: its signature first, its IEND chunk last
     let img = doc.get_image_data("rId1").expect("image data present");
     assert_eq!(img.content_type, "image/png", "{path}: content type");
-    assert_eq!(img.data.len(), 69, "{path}: byte length");
+    assert!(img.data.starts_with(b"\x89PNG\r\n\x1a\n"), "{path}: PNG signature");
+    assert!(img.data.ends_with(b"IEND\xAE\x42\x60\x82"), "{path}: PNG end");
 }
 
 #[test]
