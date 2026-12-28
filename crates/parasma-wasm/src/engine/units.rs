@@ -20,6 +20,12 @@ pub(crate) fn parse_twips_signed(s: &str) -> Option<i64> {
     s.parse::<i64>().ok()
 }
 
+/// A number to count from (`ST_DecimalNumber`, §17.18.10). It has no spec bound, so
+/// a file can give one that the next page or note would carry past an `i64`.
+pub(crate) fn count_start(n: i64) -> i64 {
+    n.clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+}
+
 pub(crate) fn pt_to_px(pt: f64) -> f64 {
     pt * 4.0 / 3.0
 }

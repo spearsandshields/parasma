@@ -110,7 +110,7 @@ impl NoteProps {
             self.style = crate::wml::numbering::counter_style(&f.value, f.format.as_deref());
         }
         if let Some(s) = num_start {
-            self.start = s.value;
+            self.start = crate::engine::units::count_start(s.value);
         }
         if let Some(r) = num_restart {
             self.restart = r.value;

@@ -1199,3 +1199,9 @@ fn a_chart_has_a_limit_of_trend_lines() {
     let s = ser(0, 0, "", "", &[(0, "1"), (1, "2")], 2).replace("<c:val>", &(trend("linear", "").repeat(40) + "<c:val>"));
     assert_eq!(group(&model(&chart_xml(&bar("col", "clustered", &s.repeat(20), ""), ""))).trends().count(), 100);
 }
+
+#[test]
+fn a_series_with_the_largest_index_has_a_name() {
+    let plot = format!(r#"<c:barChart><c:barDir val="col"/>{}</c:barChart>"#, ser(u32::MAX, 0, "", "", &[(0, "1")], 1));
+    assert_eq!(group(&model(&chart_xml(&plot, ""))).series[0].name, "Series4294967295");
+}

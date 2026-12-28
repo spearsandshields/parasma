@@ -980,7 +980,7 @@ impl Series {
         } else if xs.is_empty() {
             xs = (1..=count).map(|n| Some(n as f64)).collect();
         }
-        let name = series_name(raw.tx).unwrap_or_else(|| format!("Series{}", raw.idx + 1));
+        let name = series_name(raw.tx).unwrap_or_else(|| format!("Series{}", raw.idx.saturating_add(1)));
         let trends = if raw.trends.is_empty() || reading.fitted.get() < LEAST_FITTED {
             Vec::new()
         } else {
@@ -1588,7 +1588,7 @@ fn point_count(val: Option<&dml::NumericDataSource>) -> usize {
 
 fn count_of(data: &dml::NumericData) -> usize {
     data.pt_count.as_ref().map(|c| c.value as usize)
-        .unwrap_or_else(|| data.pt.iter().map(|p| p.idx as usize + 1).max().unwrap_or(0))
+        .unwrap_or_else(|| data.pt.iter().map(|p| (p.idx as usize).saturating_add(1)).max().unwrap_or(0))
 }
 
 /// A series' values by point index (§21.2.2.150 `pt@idx`): a cache omits

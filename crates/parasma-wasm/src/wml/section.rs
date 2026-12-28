@@ -56,7 +56,7 @@ impl PageNumbering {
     pub(crate) fn of(sect_pr: &ooxml_wml::types::SectionProperties) -> Self {
         let Some(pg) = sect_pr.pg_num_type.as_deref() else { return Self::default() };
         Self {
-            start: pg.start,
+            start: pg.start.map(crate::engine::units::count_start),
             style: pg.fmt.as_ref().map_or(crate::engine::counter::CounterStyle::Decimal, |f| {
                 crate::wml::numbering::counter_style(f, None)
             }),
@@ -196,7 +196,8 @@ impl PageGeometry {
         let gutter = margin(|m| &m.gutter, parse_twips, 0);
         let rtl_gutter = sect_pr.rtl_gutter.as_deref()
             .is_some_and(|g| g.value.as_deref().is_none_or(crate::on_off));
-        if rtl_gutter { right += gutter } else { left += gutter }
+        let bound = if rtl_gutter { &mut right } else { &mut left };
+        *bound = bound.saturating_add(gutter);
         let header = margin(|m| &m.header, parse_twips, DEFAULT_HEADER_MARGIN_TWIPS);
         let footer = margin(|m| &m.footer, parse_twips, DEFAULT_FOOTER_MARGIN_TWIPS);
         let margin_left_px = twips_to_px(left);
@@ -463,9 +464,9 @@ fn note_columns(
 
 #[cfg(test)]
 mod tests {
-    use super::{columns_from_sect_pr, equal_width_columns, PageGeometry, MAX_COLUMNS, MAX_PAGE_DIMENSION_TWIPS};
+    use super::{columns_from_sect_pr, equal_width_columns, PageGeometry, PageNumbering, MAX_COLUMNS, MAX_PAGE_DIMENSION_TWIPS};
     use crate::engine::units::twips_to_px;
-    use ooxml_wml::types::{Columns, PageSize, SectionProperties};
+    use ooxml_wml::types::{Columns, PageMargins, CTPageNumber, PageSize, SectionProperties};
 
     /// US Letter with 1" margins: 12240 − 2×1440 twips = 624 px of content.
     const LETTER_CONTENT_PX: f64 = 624.0;
@@ -609,5 +610,33 @@ mod tests {
         // Degenerate page geometry refuses rather than producing NaN columns.
         assert_eq!(equal_width_columns(2, 48.0, f64::NAN), None);
         assert_eq!(equal_width_columns(2, 48.0, -10.0), None);
+    }
+
+    /// §17.6.11: a margin and a gutter have no spec maximum, and a file can ask
+    /// for more than their sum can hold.
+    #[test]
+    fn a_margin_and_a_gutter_past_the_largest_number_do_not_overflow() {
+        let most = i64::MAX.to_string();
+        let sect_pr = SectionProperties {
+            pg_mar: Some(Box::new(PageMargins { left: most.clone(), gutter: most, ..Default::default() })),
+            ..Default::default()
+        };
+        let g = PageGeometry::from_sect_pr(&sect_pr, &crate::engine::fonts::ThemeFonts::empty());
+        assert_eq!(g.columns.len(), 1);
+    }
+
+    /// §17.6.12: the number a section starts at has no spec bound, and the pages
+    /// before and after it are counted from it.
+    #[test]
+    fn a_page_number_to_start_at_leaves_room_to_count() {
+        for n in [i64::MIN, i64::MAX] {
+            let pg = CTPageNumber { start: Some(n), ..Default::default() };
+            let sect_pr = SectionProperties { pg_num_type: Some(Box::new(pg)), ..Default::default() };
+            let start = PageNumbering::of(&sect_pr).start.unwrap();
+            assert!(start.checked_sub(1).is_some() && start.checked_add(1).is_some(), "w:start={n}");
+        }
+        let pg = CTPageNumber { start: Some(7), ..Default::default() };
+        let sect_pr = SectionProperties { pg_num_type: Some(Box::new(pg)), ..Default::default() };
+        assert_eq!(PageNumbering::of(&sect_pr).start, Some(7));
     }
 }
