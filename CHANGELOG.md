@@ -6,7 +6,7 @@ Notable changes to the published packages. The format follows
 change the API; [docs/stability.md](docs/stability.md) lists the surfaces that
 are held stable regardless.
 
-## [Unreleased]
+## [0.2.0] — 2026-12-28
 
 **Excel comes alive, PowerPoint looks right, Word lays out like Word**
 
