@@ -82,8 +82,6 @@ closer to where Word breaks them.
   for every picture.
 - **Memory.** A 180-page Word document we measured in Chrome takes 86 MB, down
   from 130.
-- **Security.** New limits guard against small files built to exhaust memory or
-  crash the page. **We recommend upgrading.**
 
 ### Upgrading
 
@@ -155,28 +153,9 @@ languages, and search in headers and footers.
 
 ### Security
 
-Small files could use up a computer's memory, freeze the browser or crash the page
-when opened, searched or copied. These limits guard against that. They are far
-beyond ordinary files.
-
-- **Every file.** Elements nested more than 256 deep are left out, and equations
-  more than 64 deep. Documents and presentations open with up to 8 million elements
-  and 256 MiB of XML, and workbooks with up to 40 million cell elements. Larger files
-  say that they can't be opened.
-- **Pictures.** A picture above 268 megapixels shows as a grey box. Above 536
-  megapixels in one file, the largest are shown at lower resolution. EMF and WMF
-  pictures share 1 GB. A gradient has up to 256 colours.
-- **Charts.** A series has up to 1,048,576 points, and a chart four times that.
-- **Documents.** One too large for the memory shows its first pages and says so. A
-  paragraph has up to 524,288 words, 4 MB of text and 256 tab stops, a table 1,024
-  columns, a section 100 columns, and a link 8,192 characters.
-- **Workbooks.** A cell has up to 32,767 characters, as in Excel. One copy takes up
-  to a million cells, 50,000 rows and 8 MB. The layout has up to 500,000 pages.
-- **Presentations.** A deck has up to 20,000 slides and 200,000 objects, and a slide
-  262,144 letters.
-
-Without a worker, a file built to do harm can still keep the page busy for ten
-seconds or more.
+This release adds protection against files built to freeze or crash the page.
+**We recommend upgrading**, especially if you show files from people you don't
+know. Keep the worker on, as it is by default.
 
 ## [0.1.3] — 2026-12-07
 
