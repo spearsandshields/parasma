@@ -8,209 +8,167 @@ are held stable regardless.
 
 ## [Unreleased]
 
-Much more of a file shows now, and many files that did not open do. The short
-version is here. [docs/release-details.md](docs/release-details.md) has all of
-it, with what still differs from Office.
+**Excel comes alive, PowerPoint looks right, Word lays out like Word**
 
-### Added
+Parasma now shows far more of what's in your files. Workbooks have their styles,
+charts and pivot tables, slides follow their templates, and Word pages break much
+closer to where Word breaks them.
 
-- **Word (`.docx`)**: shapes, groups, drawing canvases and the legacy (VML)
-  drawings of older files are drawn. So are floating tables, text frames, drop
-  caps, form fields, picture bullets and turned text, and text goes on from one
-  linked text box to the next.
-- **Excel (`.xlsx`)**: table styles, pivot tables, conditional formatting,
-  sparklines, shapes, form controls, notes and comments, links and chart
-  sheets show. A sheet can be printed, on pages that follow its page setup.
-- **PowerPoint (`.pptx`)**: a slide shows what its layout and its master draw,
-  and the groups, embedded objects and picture fills that were missing. Speaker
-  notes and comments can be read, links work, and hidden slides are marked.
-- **Charts, in all three**: titles, data labels, all groups of a chart, second
-  axes, trend lines, error bars and data tables.
-- **Pictures, in all three**: EMF and WMF pictures are drawn sharp at any zoom,
-  and can be copied as a PNG. Recoloured pictures, glows, soft edges,
-  reflections and inner shadows show. Every preset shape has the outline of the
-  standard.
-- **Files that cannot be shown** say why: a password, rights management, an old
-  binary format, or damage.
-- **For apps, sheets**: `sheetInfo()` says of each sheet whether the workbook
-  hides it (`state`), the colour of its tab (`tabColor`) and whether it is a
-  sheet of cells or a chart sheet (`kind`). `sheets.list`, `sheets:changed`
-  and the `sheets` of the Vue and React adapters say so as well. What a load
-  gives has the sheet that the workbook opens on (`activeSheet`). An app that
-  draws its own tabs takes those of `sheetTabs()` from `@parasma/headless`:
-  the visible sheets, and the active one even if it is hidden. `sheetChange`
-  comes for each change of the sheet, also by a link, a search or
-  `selectSheet()`. It came for a click on a tab alone. `createSheetTabs()` has
-  no `onSheetChange` any more: the viewer tells the event itself.
-- **For apps, links**: `linkActivate` comes for a click on a link in
-  spreadsheets and presentations too. An `anchor` that leads to cells says
-  which ones and where they are (`sheet`), and one that leads to a slide is
-  called `slide:2`. In `@parasma/core`, `linkAt()` has the link at a point of
-  any document, where `linkRects()` lists those of a Word page, and
-  `bookmarkPosition()` finds such places as well. Cells that are on no page,
-  as outside the print area, have `offPages`, and a link or a comment that
-  leads to them shows them in the grid. `selection.selectCells`
-  selects cells by their numbers.
-- **For apps, comments**: the new event `commentHover` tells which notes and
-  comments the cell under the pointer, or under a tap, has and where that cell
-  is. The Vue adapter has it as `@comment-hover`, the React adapter as
-  `onCommentHover` and `<parasma-viewer>` as `parasma-comment-hover`.
-  `goToComment()` brings the cell or the line of a comment into view. In
-  `@parasma/core`, `comments()` has those of a workbook, each with its `cell`,
-  and those on slides, with the slide as their `page` and their place on it as
-  `anchorX` and `anchorY`. An answer has the comment that it `answers`. The
-  command `comments.ofCell` has those of a cell at a point of the grid. The
-  box beside the cell is `createCommentBox` of `@parasma/snippet/chrome`.
-- **For apps, what readers see now**: the default toolbar has a button for the
-  speaker notes of a deck, and the comments panel has the comments of workbooks
-  and slides, with their authors. Both were always in the file, but not on the
-  screen. `speakerNotes: false` leaves the button out. The notes stay in the
-  file, so take them out of a deck that readers should not have them from.
-- **For apps, slides**: in `@parasma/core`, `slideNotes()` has the speaker
-  notes of a slide, as a text and as paragraphs, `hasSlideNotes()` says
-  whether there are any, and `load()` gives the hidden slides as
-  `hiddenSlides`. `@parasma/headless` has a `notesPlugin` with the commands
-  `notes.of` and `notes.available` and the event `notes:changed`, and
-  `links.resolve` for a link in such a text. For an interface of its own, an
-  app has the panel as `createNotesPanel` of `@parasma/snippet/chrome`, and
-  `follow()` of the DOM binding for its links.
-- **For apps, pictures**: `pictureAsShown()` of `@parasma/core` draws a
-  picture that its own bytes do not show: an EMF or WMF picture, or one that
-  the file gives other colours. A flavor for the clipboard has it as
-  `shown()`, and gets the kind `sml-object-image` for a picture on a sheet.
-  `picturesSettled()` waits for the pictures that are being decoded or drawn,
-  and says how many have come so far. An app that paints a page only once, to
-  print or to save it, asks before and after, and paints the page again if the
-  number is another one.
-- **For apps, loading**: for a file that the viewer cannot show, `load()`
-  rejects with an `UnsupportedFormatError`, whose new `reason` is
-  `"password-protected"`, `"rights-managed"` or `"legacy-binary"`, and
-  `"unrecognized"` for a file in no format that it knows, which a damaged one can
-  be too: its `cause` is what the parser said. In `@parasma/core`,
-  `sniffCompoundFile()` has the reason without a load. The second argument of
-  `load` is the name of the file, which the headers of a sheet can show. The
-  command `loader.open` takes it too.
+### Highlights
 
-- **For apps, print**: `print()` works for the sheet that shows, where it
-  refused workbooks. More than 1,000 pages are printed in parts only, by the
-  options `from` and `to`. `renderPage()` with `marks: false` draws a page
-  without what is selected and what a search has marked.
+- **See workbooks as they were designed.** Table styles, pivot tables, conditional
+  formatting, sparklines, shapes and notes all show.
+- **Print spreadsheets.** Print the sheet you're on. Pages follow the file's
+  paper, margins, print areas, headers and footers.
+- **Read speaker notes and comments.** Open them beside the slides, and click a
+  comment to go to its place.
+- **Get complete slides.** Logos, backgrounds, theme colours and fonts come from
+  the slide's own template.
+- **Open older Word files.** Legacy drawings, text boxes and watermarks appear
+  where they belong.
 
-### Changed
+### Word
 
-- A stand-in for the viewer that a test gives to a plugin needs new methods:
-  `linkAt()` for `linksPlugin` and `cursorPlugin`, `gridCommentAt()` for
-  `commentsPlugin`, and `pictureAsShown()` for `clipboardPlugin`.
-- `createCommentsPanel` takes a `reveal` function in place of
-  `scrollToAnchor`.
-- The `index` of an `ObjectRef` says which one it is where a page shows the
-  same picture several times. It was always 0.
-- `zoom:changed` says in `fitMode` whether the zoom is a fit, and comes also
-  when only that has changed.
-- Spreadsheets: a workbook opens on the sheet that it was saved on, not on the
-  first one, and stays on its sheet when fonts arrive late. A sheet that the
-  author has hidden has no tab, and a search of the whole workbook leaves it
-  out. An app can still open it. Hidden sheets stay in the lists of sheets, so
-  the numbers of the others do not change. Chart sheets are in these lists
-  now, so the sheets after one have higher numbers than before.
-- Spreadsheets: the grid and the pages begin at A1, as in Excel. They began at
-  the first row and the first column that the file writes. A sheet has another
-  number of pages than before, as these follow its page setup. A workbook is
-  laid out on at most 500,000 pages.
-- Search: the first Enter, or the first click on "next", goes to the first
-  match. It went to the second. "Previous" as the first step goes to the last,
-  and typing alone does not scroll. `search.next`, and `searchNext()` of the
-  Vue and React adapters, do the same.
-- An app that reveals matches itself (`searchReveal: "manual"`) gets a `grid`
-  target for a match on a sheet that is on no page. It got the top of the
-  sheet's first page.
-- Search ends at 100,000 matches. The search box then shows a `+` after the
-  number, and `search:changed` says `truncated`.
-- The WebAssembly engine grows by about 0.19 MB gzipped, to 2.08 MB.
+- **Shapes and drawings.** Arrows, callouts, groups and canvases are drawn, with
+  their gradients and shadows.
+- **Tables.** Columns size to their content, merged cells flow across pages, and
+  floating tables have text around them.
+- **Footnotes and endnotes.** They sit where Word puts them, and you can search
+  and copy them.
+- **Equations.** Fractions, roots and matrices are properly spaced, and long
+  equations wrap.
+- **Text frames, drop caps and form fields.** They show in their place, and check
+  boxes and drop-downs show their saved state.
+- **Hebrew and Arabic.** Text, punctuation and lists read in the right order.
 
-### Fixed
+### Excel
 
-- **Files from other programs** open in many more cases: Strict Open XML, parts
-  with unusual names, other text encodings, and files with a damaged or missing
-  part.
-- **Word**: tables, rows over page breaks, columns, spacing, tabs, footnotes and
-  endnotes follow Word more closely, so a document can have another number of
-  pages than before. Equations are set by the measures of their math font, and
-  Hebrew and Arabic text reads in its right order.
-- **Excel**: numbers and dates show as their format asks. Cells have their
-  borders, patterns, wrapped, turned and mixed text, and rows and columns their
-  sizes. A number too wide for its cell no longer loses digits.
-- **PowerPoint**: each slide has the colours and fonts of its own theme, objects
-  lie over each other in the right order, and tables and text have their styles.
-- **Selection, search, zoom and print**: what is selected is what is
-  highlighted and copied, also in tables, columns and notes. A search goes to
-  matches on other sheets, a fit stays a fit, and print waits for pictures.
-- **Memory**: long documents take much less, 40 and 51 percent less in the two
-  that were measured.
-- **For apps, errors**: a file that fails to load is told once, by `error` and
-  by `parasma-error` of the element. It was told twice where it came from
-  `src` or from the explorer, and also when the reader had opened another file
-  in the meantime. A file that can be read and then has nothing to show, or
-  cannot be laid out, has the status `error` in the Vue and React adapters too.
-  It was `ready` there, and a layout that failed was told nowhere.
+- **Numbers and dates.** Currency, accounting, fractions and custom formats show
+  as intended. A number too wide for its cell no longer loses digits.
+- **Cells.** Wrapped, turned and mixed-format text, borders, patterns and merged
+  titles all display.
+- **Links and form controls.** Links work, and check boxes, buttons and lists show
+  their saved state.
+- **Chart sheets.** They have their own tab.
+
+### PowerPoint
+
+- **Tables and text.** Both follow the deck's styles, with the right bullets,
+  spacing and row heights.
+- **Groups and embedded objects.** Pictures, lines and tables in groups show, and
+  so do the previews of embedded files.
+- **Links.** Jump to another slide or open a web page.
+- **Hidden slides.** They're marked and shown paler.
+
+### Charts and pictures
+
+- **Richer charts.** Titles, data labels, second axes, trend lines and error bars,
+  in all three formats.
+- **Sharp old artwork.** EMF and WMF logos, clip art and equations stay crisp as
+  you zoom, and you can copy them as a PNG.
+- **Picture effects.** Recolouring, glows, soft edges, reflections and inner
+  shadows show.
+
+### Fixes
+
+- **Opening files.** Strict Open XML, files from other programs and slightly
+  damaged files open. Password-protected files say so.
+- **Search.** The first Enter goes to the first match, not the second, and search
+  moves between sheets.
+- **Selection.** The highlight matches what you copy, also in tables, columns and
+  notes.
+- **Zoom and print.** "Fit" stays a fit when the window changes, and printing waits
+  for every picture.
+- **Memory.** Two long Word documents we measured use 40% and 51% less.
+- **Security.** Limits now stop small files built to exhaust memory or crash the
+  page. **We recommend upgrading.**
+
+### Upgrading
+
+- **Notes and comments are visible.** Decks with speaker notes have a **Notes**
+  button, and the comments panel covers workbooks and slides. Use
+  `speakerNotes: false` to hide the button. The notes stay in the file.
+- **Workbooks open on the sheet they were saved on.** Hidden sheets have no tab.
+- **Page counts can change.** Word documents and printed sheets now follow the
+  file more closely.
+- **Sheet numbers can change.** Chart sheets count as sheets now.
+- **The download grows.** The WebAssembly engine is 2.08 MB gzipped, about 0.19 MB
+  more.
 
 ### Not yet
 
-- Chart labels that take their text from a cell, surface charts, and the newer
-  kinds of charts, such as sunburst and waterfall.
-- Warped WordArt, and freeform shapes in legacy drawings.
-- Search in headers and footers, and in what a slide has from its layout or its
-  master, whose links do not work either.
-- Sheets that run from right to left: their first column is at the left.
-- Month and day names in another language than English, in workbooks.
-- The numbers of slide lists in Thai, Hebrew, Arabic, Hindi, East Asian and
-  circled forms, which show as 1, 2, 3.
-- Some of PowerPoint's built-in table styles, where the deck does not define
-  them.
-- "Shrink to fit" for the text of shapes in documents and sheets, and tooltips
-  of links in sheets.
-- A sign on the page for what was left out: a sheet that cannot be read is
-  missing without a word, and parts of a page only the console tells of.
-- Slicers and timelines in workbooks, and effects on letters.
-- Without a worker, a file that is made to do harm can still keep the page busy
-  for many seconds.
+Warped WordArt, surface charts and the newest chart kinds, chart labels that take
+their text from a cell, slicers, right-to-left sheets, month names in other
+languages, and search in headers and footers.
+
+### For developers
+
+#### Changed
+
+- **`createSheetTabs()`** no longer takes `onSheetChange`. Listen to `sheetChange`,
+  which now fires for every change of sheet, not only for clicks on a tab.
+- **`createCommentsPanel()`** takes `reveal` instead of `scrollToAnchor`.
+- **Viewer stand-ins in tests** need `linkAt()` for `linksPlugin` and
+  `cursorPlugin`, `gridCommentAt()` for `commentsPlugin`, and `pictureAsShown()`
+  for `clipboardPlugin`.
+- **`search.next` and `searchNext()`** start at the first match. "Previous" starts
+  at the last. Results end at 100,000, and `search:changed` then says `truncated`.
+- **`searchReveal: "manual"`** gives a `grid` target for a match that is on no page.
+- **`ObjectRef.index`** tells apart copies of one picture on a page. It was always 0.
+- **`zoom:changed`** has `fitMode`, and also fires when only that changes.
+- **The grid and its pages** begin at A1, not at the first used cell.
+- **A file that fails to load** gives one `error`, not two. In the Vue and React
+  adapters a failed layout sets the status `error`.
+
+#### Added
+
+- **Loading.** `UnsupportedFormatError` has a `reason`: `"password-protected"`,
+  `"rights-managed"`, `"legacy-binary"` or `"unrecognized"`. `sniffCompoundFile()`
+  gives it without loading. Pass the file's name as the second argument of `load`
+  to show it in sheet headers.
+- **Sheets.** `sheetInfo()` has `state`, `tabColor` and `kind`, `load()` gives
+  `activeSheet`, and `sheetTabs()` lists the sheets to show as tabs.
+- **Links.** `linkActivate` fires in workbooks and slides too. `linkAt()` finds the
+  link at a point of any document, and `selection.selectCells` selects cells by
+  number. Places on no page have `offPages`.
+- **Comments.** `comments()` covers workbooks (`cell`) and slides (`page`,
+  `anchorX`, `anchorY`), with `answers` for replies. `commentHover` fires over a
+  cell with notes: `@comment-hover` in Vue, `onCommentHover` in React and
+  `parasma-comment-hover` on the element. `goToComment()`, `comments.ofCell` and
+  `createCommentBox` are new.
+- **Slides.** `slideNotes()`, `hasSlideNotes()`, `notesPlugin` (`notes.of`,
+  `notes.available`, `notes:changed`), `links.resolve` and `createNotesPanel` give
+  you the notes. `load()` gives `hiddenSlides`.
+- **Pictures.** `pictureAsShown()` draws a picture as the page shows it, and
+  `picturesSettled()` waits for those still being drawn. Clipboard flavors have
+  `shown()` and the kind `sml-object-image`.
+- **Printing.** `print()` works for workbooks. Above 1,000 pages, pass `from` and
+  `to`. `renderPage()` with `marks: false` leaves out selection and search marks.
 
 ### Security
 
-- A small file could use up the memory of the browser, and of the whole
-  computer, freeze it, or crash the page, when it was opened, searched or
-  copied from. What many places in a file refer to is now kept once, and a
-  number in a file asks for no more than a page can show. The limits that come
-  with it are far beyond what an ordinary file has.
-- Every file: elements nested more than 256 deep are left out, and so is an
-  equation nested more than 64 deep. A document or a presentation opens with
-  at most 8 million elements and 256 MB of XML, and a workbook with at most 40
-  million elements of cells, or 8 million others. A larger one does not open,
-  and says so.
-- Pictures: one of more than 268 megapixels shows as a grey box. Where the
-  pictures of a file come to more than 536 megapixels, the largest are shown
-  at a lower resolution. All EMF and WMF pictures together take 1 GB at most,
-  and where one page alone has more, the last ones are not sharp. A gradient
-  has at most 256 colours, and one of a theme 32, as many as a line of a theme
-  has dashes.
-- Charts: a series has at most 1,048,576 points, one for each row of a sheet,
-  and the series of a chart together four times that.
-- Documents: one that is too large for the memory shows its first pages, and
-  says so, where it could show one page or none. A paragraph has at most
-  524,288 words and 4 MB of text, and a document ends with one that is longer.
-  A paragraph has at most 256 tab stops, a table shows its first 1,024
-  columns, a section with more than 100 columns has one, and text in more than
-  64 comments at once is shaded for 64. A list counts in digits, not letters,
-  past its 2,600th item, and the text of a number has at most 255 characters.
-  A link's address has at most 8,192 characters.
-- Spreadsheets: a cell shows, finds and copies its first 32,767 characters,
-  the most that Excel lets one hold. One copy takes at most a million cells,
-  besides its limits of 50,000 rows and 8 MB, and a row that would go past
-  them is left out whole.
-- Presentations: a deck shows its first 20,000 slides and 200,000 objects, and
-  one that lists the same slide thousands of times shows it blank once 8 MB of
-  it were read again. A slide shows the first 262,144 letters of its texts,
-  and its layout and its master as many.
+Small files could use up a computer's memory, freeze the browser or crash the page
+when opened, searched or copied. These limits now stop them. They are far beyond
+ordinary files.
+
+- **Every file.** Elements nested more than 256 deep are left out, and equations
+  more than 64 deep. Documents and presentations open with up to 8 million elements
+  and 256 MB of XML, and workbooks with up to 40 million cell elements. Larger files
+  say that they can't be opened.
+- **Pictures.** A picture above 268 megapixels shows as a grey box. Above 536
+  megapixels in one file, the largest are shown at lower resolution. EMF and WMF
+  pictures share 1 GB. A gradient has up to 256 colours.
+- **Charts.** A series has up to 1,048,576 points, and a chart four times that.
+- **Documents.** One too large for the memory shows its first pages and says so. A
+  paragraph has up to 524,288 words, 4 MB of text and 256 tab stops, a table 1,024
+  columns, a section 100 columns, and a link 8,192 characters.
+- **Workbooks.** A cell has up to 32,767 characters, as in Excel. One copy takes up
+  to a million cells, 50,000 rows and 8 MB. The layout has up to 500,000 pages.
+- **Presentations.** A deck has up to 20,000 slides and 200,000 objects, and a slide
+  262,144 letters.
+
+Without a worker, a file built to do harm can still keep the page busy for several
+seconds.
 
 ## [0.1.3] — 2026-12-07
 
