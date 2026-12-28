@@ -10,8 +10,7 @@
  *
  * RED (the leaks this gate guards against):
  *   - viewport: a post-destroy scheduleFlush rAF fires into the viewer.
- *   - grid: the gridCanvasEl pointer and click listeners survive destroy; the
- *     zoom-anchor timer is not cleared.
+ *   - grid: the gridCanvasEl pointer and click listeners survive destroy.
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
@@ -153,19 +152,6 @@ describe("DomGridAdapter teardown", () => {
     expect(gridviewEl.live()).toBe(0);
     expect(g.liveObservers()).toBe(0);
     expect(kernel.liveSubs()).toBe(0);
-  });
-
-  it("clears the zoom-anchor timer on destroy", () => {
-    const { adapter, gridCanvasEl } = make();
-    kernel.emitBus("grid:mode-changed", { mode: "grid" });
-    // Schedule the 200ms zoom-anchor debounce.
-    adapter.setZoomAnchor(10, 10);
-    void gridCanvasEl; // (anchor reads gridCanvasEl rect; keep it referenced)
-    expect(scope.pendingTimers()).toBe(1);
-
-    adapter.destroy();
-    // RED without the fix: destroy() does not clear zoomAnchorTimer.
-    expect(scope.pendingTimers()).toBe(0);
   });
 
   it("post-destroy scroll rAF is a no-op (reference guard held)", () => {

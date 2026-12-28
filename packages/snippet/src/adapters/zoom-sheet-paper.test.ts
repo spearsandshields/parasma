@@ -21,12 +21,8 @@ import type { Viewer } from "@parasma/core";
 let g: InstalledGlobals;
 beforeEach(() => {
   g = installGlobals();
-  vi.stubGlobal("getComputedStyle", () => ({ paddingTop: "0px" }));
 });
-afterEach(() => {
-  vi.unstubAllGlobals();
-  g.restore();
-});
+afterEach(() => g.restore());
 
 describe("a zoom of a sheet on wider paper than the first one", () => {
   it("goes by the paper of the pages that show", async () => {
@@ -37,7 +33,7 @@ describe("a zoom of a sheet on wider paper than the first one", () => {
     const container = structuralElement();
     const viewerEl = structuralElement();
     const scrolled: number[] = [];
-    Object.assign(viewerEl, { scrollTo: (to: { left: number }) => scrolled.push(to.left) });
+    Object.assign(viewerEl, { scrollLeft: 0, scrollTop: 0, scrollTo: (to: { left: number }) => scrolled.push(to.left) });
     const viewer = fakeViewer();
     viewer.pageSize = vi.fn(async (idx: number) => ({ widthPx: idx === 0 ? 816 : 1632, heightPx: 1056 }));
     const adapter = new DomViewportAdapter({
@@ -50,11 +46,11 @@ describe("a zoom of a sheet on wider paper than the first one", () => {
     const pages = await primeViewportPages(kernel, g.raf, container, 2);
     Object.assign(container, { querySelectorAll: () => pages });
     pages[0].style.display = "none";
-    Object.assign(pages[1], { getBoundingClientRect: () => ({ left: -700, top: 0, width: 1632, height: 1056 }) });
+    Object.assign(pages[1], { getBoundingClientRect: () => ({ left: -700, top: 0, width: Number.parseFloat(String(pages[1].style.width)), height: 1056 }) });
     adapter.setScale(2, false);
     expect(pages.map((page) => Number.parseFloat(String(page.style.width)))).toEqual([1632, 3264]);
     // What was in the middle of the window, 408 pixels from its edge, is there still.
-    expect(scrolled).toEqual([(700 + 408) * 2 - 408]);
+    expect(scrolled).toEqual([-700 + (700 + 408) * 2 - 408]);
     expect(adapter.sizeOf(1)).toEqual({ widthPx: 1632, heightPx: 1056 });
   });
 });

@@ -578,8 +578,8 @@
    * start-alignment when it OVERFLOWS (a plain `center` makes the start-side
    * overflow unreachable by scrolling). This is the page's X position at EVERY
    * scale — the single-tier zoom (setScale) only resizes the `.page` boxes and
-   * sets scrollLeft from the `off`-baked camera; centring stays CSS LAYOUT. fits →
-   * camera scroll 0 and CSS centres; overflows → camera scroll anchors the cursor
+   * scrolls the point under the cursor back to it; centring stays CSS LAYOUT. fits →
+   * no room to scroll and CSS centres; overflows → the scroll anchors the cursor
    * against CSS start. One layout, so the page-fits crossover is seamless both
    * ways and nothing snaps at any scale. */
   align-items: safe center;

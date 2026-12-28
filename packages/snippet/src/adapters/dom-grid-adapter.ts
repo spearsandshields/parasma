@@ -217,7 +217,8 @@ export class DomGridAdapter {
    */
   private pendingZoomAnchor: { cx: number; cy: number; contentX: number; contentY: number } | null =
     null;
-  private zoomAnchorTimer = 0;
+  /** The gesture is over, and the `setup()` of its last scale is to drop the anchor. */
+  private zoomAnchorDone = false;
 
   /**
    * Capture a zoom-to-cursor anchor. LOCKED on the FIRST wheel tick of a gesture
@@ -226,8 +227,9 @@ export class DomGridAdapter {
    * consumed per tick. (Per-tick capture+consume races: zoom-driven `setup()` is
    * async, so a burst of ticks queues several setups; only the first would see
    * the anchor and the rest would restore the remembered scroll, dropping the
-   * pin.) A settle timer clears it ~200ms after the last tick, so the next
-   * gesture re-locks and a sheet-switch's remembered-scroll restore resumes.
+   * pin.) The end of the gesture drops it, once the last `setup()` has used it, so
+   * the next gesture re-locks and a sheet-switch's remembered-scroll restore
+   * resumes. Not a timer: slow frames make a zoom outlast any that is set here.
    * `clientX`/`clientY` are page px; the content point uses the click hit-test
    * model (`cx / zoom + scroll`).
    */
@@ -239,10 +241,7 @@ export class DomGridAdapter {
       const { sx, sy } = this.contentScroll();
       this.pendingZoomAnchor = { cx, cy, contentX: cx / this.zoom + sx, contentY: cy / this.zoom + sy };
     }
-    this.scope.win.clearTimeout(this.zoomAnchorTimer);
-    this.zoomAnchorTimer = this.scope.win.setTimeout(() => {
-      this.pendingZoomAnchor = null;
-    }, 200);
+    this.zoomAnchorDone = false;
   }
 
   /**
@@ -366,6 +365,7 @@ export class DomGridAdapter {
         if (this.mode !== "grid") {
           this.zoom = scale;
           this.gestureBaseScale = 0;
+          this.pendingZoomAnchor = null;
           return;
         }
         if (gesturing) {
@@ -394,9 +394,13 @@ export class DomGridAdapter {
         // gesture tick (otherwise the grid would stay at the soft gesture bitmap).
         const wasGesturing = this.gestureBaseScale !== 0;
         this.gestureBaseScale = 0;
-        if (scale === this.zoom && !wasGesturing) return;
+        if (scale === this.zoom && !wasGesturing && !this.pendingZoomAnchor) return;
         this.zoom = scale;
-        void this.setup(this.sheet);
+        this.zoomAnchorDone = this.pendingZoomAnchor !== null;
+        void this.setup(this.sheet).finally(() => {
+          // A gesture that began meanwhile goes on with the same point.
+          if (this.zoomAnchorDone) this.pendingZoomAnchor = null;
+        });
       }),
     );
 
@@ -599,7 +603,6 @@ export class DomGridAdapter {
     this.repaintQueued = false;
     this.gestureBaseScale = 0;
     this.pendingZoomAnchor = null;
-    this.scope.win.clearTimeout(this.zoomAnchorTimer);
     this.sheet = 0;
     this.goTo = null;
     this.place = null;
@@ -896,9 +899,9 @@ export class DomGridAdapter {
       // Zoom-to-cursor: re-pin the LOCKED content point under the cursor at the
       // NEW scale. content scroll sx' = contentX − cx/zoom; DOM scroll = sx'·zoom/
       // scaleX = (contentX·zoom − cx)/scaleX. The browser clamps to range (an edge
-      // anchor near 0/max just pins to the edge). NOT consumed here — the settle
-      // timer in setZoomAnchor clears it, so every setup in the gesture re-pins
-      // the SAME point (a burst of async setups all stay anchored).
+      // anchor near 0/max just pins to the edge). NOT consumed here — the end of
+      // the gesture drops it, so every setup in the gesture re-pins the SAME
+      // point (a burst of async setups all stay anchored).
       const a = this.pendingZoomAnchor;
       this.gridviewEl.scrollTo(
         (a.contentX * z - a.cx) / this.scaleX,
@@ -933,7 +936,5 @@ export class DomGridAdapter {
     this.gridCanvasEl.removeEventListener("click", this.onCanvasClick);
     this.gridCanvasEl.removeEventListener("pointerleave", this.onCanvasLeave);
     this.hover.cancel();
-    // The 200ms zoom-anchor debounce (clear() drops it too).
-    this.scope.win.clearTimeout(this.zoomAnchorTimer);
   }
 }

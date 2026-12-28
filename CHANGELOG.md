@@ -6,6 +6,14 @@ Notable changes to the published packages. The format follows
 change the API; [docs/stability.md](docs/stability.md) lists the surfaces that
 are held stable regardless.
 
+## [Unreleased]
+
+### Fixes
+
+- **Zoom stays at your cursor.** What's under the cursor when you pinch stays under
+  it. Before, it slipped a little for every page above the one you were on, slipped
+  sideways when pages had different sizes, and could jump in a large workbook.
+
 ## [0.2.0] — 2026-12-28
 
 **Workbooks with their styles and charts, slides with their templates, Word pages

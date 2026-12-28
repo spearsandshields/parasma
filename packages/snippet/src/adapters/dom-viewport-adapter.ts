@@ -184,19 +184,22 @@ export class DomViewportAdapter {
    */
   private zoomAnchor: { x: number; y: number } | null = null;
   /**
-   * The anchor LOCKED at the start of a zoom burst (cursor client point), used by
-   * latchZoom() so every eased frame anchors the SAME point as the scale changes.
+   * The cursor and the place on a page under it, latched ONCE per zoom burst (first
+   * tick), so every eased frame anchors the SAME point as the scale changes. The
+   * place is a part of the page's own box (`fx`, `fy`), which grows with the zoom,
+   * plus what the cursor lies outside of it (`restX`, `restY`, px): the gap between
+   * two pages, their labels and the padding stay as large as they are. Null ⇒ no
+   * burst in flight (also the "zooming" flag onScroll checks). See latchZoom().
    */
-  private gestureAnchor: { x: number; y: number } | null = null;
-  /**
-   * The cursor's content point + client position, latched ONCE per zoom burst
-   * (first tick). The `off`-baked camera reads this + LIVE viewport geometry to
-   * compute the scroll each frame — there is no transform, so live geometry is
-   * always accurate. Null ⇒ no burst in flight (also the "zooming" flag onScroll
-   * checks). contentX = (cursorX − page.left)/baseScale; contentY likewise from the
-   * container's visible top. See latchZoom() + cameraAxis().
-   */
-  private zoomLatch: { cursorX: number; cursorY: number; contentX: number; contentY: number; page: number } | null = null;
+  private zoomLatch: {
+    cursorX: number;
+    cursorY: number;
+    page: HTMLElement;
+    fx: number;
+    fy: number;
+    restX: number;
+    restY: number;
+  } | null = null;
   /** Coalescing guard for the per-frame crisp windowed repaint (grid pattern):
    * at most one in-flight batch + one trailing batch, whatever the tick rate. */
   private zoomPainting = false;
@@ -242,9 +245,6 @@ export class DomViewportAdapter {
    * device snaps mid-gesture (scale smoothly) and snap once on the settle frame.
    */
   private gesturing = false;
-  /** Cached `.ps-viewer` top padding (var(--ps-s5)); the container sits this far below
-   * the viewer top, so the Y camera origin must include it. */
-  private viewerPadTop = -1;
 
   /** rAF guard for the resize-driven device-grid re-snap (coalesced). */
   private resizeRafPending = false;
@@ -992,7 +992,7 @@ export class DomViewportAdapter {
   /**
    * Single-tier zoom (driven by plugin-zoom's `zoom:changed`, eased per-frame by
    * attach-dom). There is ONE layout at every scale: resize the real `.page` boxes,
-   * position via scroll from the `off`-baked camera, and crisp-repaint the visible
+   * scroll the latched point back under the cursor, and crisp-repaint the visible
    * pages — coalesced during a burst, run to completion at the final settle.
    *
    * There is NO container transform. The inter-page gap, `.ps-viewer` padding,
@@ -1011,7 +1011,7 @@ export class DomViewportAdapter {
       // No page has a size yet: the document is new, or a spreadsheet that shows its grid. The
       // pages take the scale when they are laid out. It is not told again, as it has not changed.
       this.currentScale = scale;
-      this.zoomLatch = this.zoomAnchor = this.gestureAnchor = null;
+      this.zoomLatch = this.zoomAnchor = null;
       return;
     }
     // Latch the cursor's content point ONCE per burst (first tick), so the anchor
@@ -1056,16 +1056,10 @@ export class DomViewportAdapter {
         }
       }
     }
-    // Position via the off-baked camera (now scroll-only). The layout is REAL at
-    // every frame, so the browser's scroll-overflow is correct every frame — no
-    // clamp to fight, no scrollLeft pin. `behavior:"instant"` is LOAD-BEARING:
-    // `.ps-viewer` has `scroll-behavior: smooth` (TOC/comment nav) which would
-    // otherwise animate this into a glide.
-    this.viewerEl.scrollTo({
-      left: Math.max(0, this.cameraAxis(scale, "x")),
-      top: Math.max(0, this.cameraAxis(scale, "y")),
-      behavior: "instant",
-    });
+    // The layout is REAL at every frame, so the browser's scroll-overflow is correct
+    // every frame: what it does not let scroll (a page that fits, which CSS centres,
+    // or an end of the document) stays where the layout has it.
+    this.scrollToLatch();
     // Crisp windowed repaint of the visible pages, coalesced so a fast eased burst
     // never queues N concurrent paints. Geometry above is synchronous, so the view
     // tracks at 60fps even if crisp pixels lag a frame (ps-base covers the gap).
@@ -1073,34 +1067,59 @@ export class DomViewportAdapter {
     // the final crisp pixels are the device-SNAPPED ones even if the settle scale
     // equals the last eased value.
     if (!same || !gesturing) this.requestZoomPaint();
-    if (!gesturing) this.zoomLatch = this.zoomAnchor = this.gestureAnchor = null;
+    if (!gesturing) this.zoomLatch = this.zoomAnchor = null;
   }
 
   /**
-   * Latch the zoom anchor for a burst: the cursor's client point + the unzoomed
-   * content coord under it (X from the page's left edge, Y from the container's
-   * visible top), at the current scale. Measured in live untransformed geometry.
-   * The page is the first that shows: the ones before it are those of other sheets
-   * of a workbook, whose paper can have another size.
+   * Latch the zoom anchor for a burst: the cursor (or the middle of the window) and
+   * the place on the nearest page under it, measured in live geometry before the
+   * pages are resized. The page is the one at the cursor, not the first one: pages
+   * can differ in size (§17.6), and every gap above it is of a fixed height.
    */
   private latchZoom(): void {
-    this.gestureAnchor = this.zoomAnchor;
-    const a = this.gestureAnchor;
     const vRect = this.viewerEl.getBoundingClientRect();
-    const cursorX = a ? a.x : vRect.left + vRect.width / 2;
-    const cursorY = a ? a.y : vRect.top + vRect.height / 2;
-    const pages = Array.from(this.pagesContainer.querySelectorAll<HTMLElement>(".page"));
-    const pEl = pages.find((page) => page.style.display !== "none");
-    const pRect = (pEl ?? this.pagesContainer).getBoundingClientRect();
-    const cTop = this.pagesContainer.getBoundingClientRect().top;
-    const base = this.currentScale || 1;
+    const cursorX = this.zoomAnchor?.x ?? vRect.left + vRect.width / 2;
+    const cursorY = this.zoomAnchor?.y ?? vRect.top + vRect.height / 2;
+    let nearest: { page: HTMLElement; rect: DOMRect; away: number } | null = null;
+    for (const page of this.pagesContainer.querySelectorAll<HTMLElement>(".page")) {
+      if (page.style.display === "none") continue; // of another sheet of a workbook
+      const rect = page.getBoundingClientRect();
+      const away = Math.max(rect.top - cursorY, cursorY - (rect.top + rect.height), 0);
+      if (!nearest || away < nearest.away) nearest = { page, rect, away };
+      if (away === 0) break;
+    }
+    if (!nearest) return;
+    const { page, rect } = nearest;
+    const part = (at: number, size: number): number => (size > 0 ? Math.min(1, Math.max(0, at / size)) : 0);
+    const fx = part(cursorX - rect.left, rect.width);
+    const fy = part(cursorY - rect.top, rect.height);
     this.zoomLatch = {
       cursorX,
       cursorY,
-      contentX: (cursorX - pRect.left) / base,
-      contentY: (cursorY - cTop) / base,
-      page: Number(pEl?.dataset.page ?? 0),
+      page,
+      fx,
+      fy,
+      restX: cursorX - rect.left - fx * rect.width,
+      restY: cursorY - rect.top - fy * rect.height,
     };
+  }
+
+  /**
+   * Scroll so that the latched place is under the cursor again, now that the pages
+   * have their new size. It goes by where the layout put the page, so nothing has to
+   * be known here of gaps, padding or centring. `behavior:"instant"` is LOAD-BEARING:
+   * `.ps-viewer` has `scroll-behavior: smooth` (TOC/comment nav), which would
+   * otherwise animate this into a glide.
+   */
+  private scrollToLatch(): void {
+    const latch = this.zoomLatch;
+    if (!latch?.page.isConnected) return;
+    const rect = latch.page.getBoundingClientRect();
+    this.viewerEl.scrollTo({
+      left: Math.max(0, this.viewerEl.scrollLeft + rect.left + latch.fx * rect.width + latch.restX - latch.cursorX),
+      top: Math.max(0, this.viewerEl.scrollTop + rect.top + latch.fy * rect.height + latch.restY - latch.cursorY),
+      behavior: "instant",
+    });
   }
 
   /** Request a crisp repaint of the visible pages; coalesced (grid pattern). */
@@ -1147,44 +1166,6 @@ export class DomViewportAdapter {
         void this.zoomPaint();
       }
     }
-  }
-
-  /**
-   * Scroll for one axis — the continuous `off`-baked camera form, the single
-   * positioning model (it once fed a transform too; now it only feeds scrollTo).
-   * Reads the latched cursor/content point + LIVE viewport geometry (accurate
-   * because there is no transform). For target `scale`:
-   *   len       = content extent (page width·scale on X; the REAL stack height,
-   *               gaps included, from scrollHeight, on Y — exact, no approximation)
-   *   off       = max(0, (V − len)/2) on X (CSS `safe center` realises it); 0 on Y
-   *   maxScroll = max(0, len − (V − 2·pad))   // pad = viewer padding on this axis
-   *   scroll    = clamp(content·scale + off − (cursor − viewerStart), 0, maxScroll)
-   * As content fills the viewport both off and maxScroll → 0, so scroll → 0 from
-   * either side: the anchor↔fit crossover is C0 (no kick). Wide → zoom-to-cursor;
-   * fits → scroll pins to 0 and CSS centres (X) / top-aligns (Y).
-   */
-  private cameraAxis(scale: number, axis: "x" | "y"): number {
-    const latch = this.zoomLatch;
-    if (!latch) return axis === "x" ? this.viewerEl.scrollLeft : this.viewerEl.scrollTop;
-    const x = axis === "x";
-    const size = this.sizeOf(latch.page) ?? this.cachedPageSize;
-    const vRect = this.viewerEl.getBoundingClientRect();
-    if (this.viewerPadTop < 0) {
-      this.viewerPadTop = parseFloat(getComputedStyle(this.viewerEl).paddingTop) || 0;
-    }
-    const len = x
-      ? size
-        ? size.widthPx * scale
-        : Number.POSITIVE_INFINITY
-      : this.pagesContainer.scrollHeight; // real height incl. fixed gaps (post-resize)
-    const V = x ? this.viewerEl.clientWidth : this.viewerEl.clientHeight;
-    const pad = x ? 0 : this.viewerPadTop;
-    const viewerStart = x ? vRect.left : vRect.top + pad;
-    const cursor = x ? latch.cursorX : latch.cursorY;
-    const content = x ? latch.contentX : latch.contentY;
-    const off = x && len < V ? (V - len) / 2 : 0;
-    const maxScroll = Math.max(0, len - (V - 2 * pad));
-    return Math.min(maxScroll, Math.max(0, content * scale + off - (cursor - viewerStart)));
   }
 
   /**
@@ -1247,6 +1228,7 @@ export class DomViewportAdapter {
     this.pagesContainer.innerHTML = "";
     this.pageEls.clear();
     this.hiddenPages.clear();
+    this.zoomLatch = null; // its page is gone
     this.visibleSet.clear();
     this.sliceCoverage.clear();
     // innerHTML="" took every ps-base with it (they are children of `.page`).
