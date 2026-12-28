@@ -34,32 +34,10 @@ CLONE = {
 
 SYSTEM_DIRS = ["/System/Library/Fonts", "/Library/Fonts",
                os.path.expanduser("~/Library/Fonts")]
-# Office bundles cloud fonts (Segoe UI, Aptos, …) OUTSIDE the OS font dirs, with
-# HASHED filenames — exactly the faces Word substitutes to (Open Sans → Segoe UI).
-# These need name-table matching, not filename matching.
-import glob as _glob
-OFFICE_DIRS = _glob.glob(os.path.expanduser(
-    "~/Library/Group Containers/*.Office/FontCache"))
 STYLE_NORM = {"regular": "", "bold": "bold", "italic": "italic", "boldItalic": "bolditalic"}
 
-def _name_table_match(path, want, want_bold, want_italic):
-    """True if the font at `path` is family `want` (normalized) in the requested
-    bold/italic style, per its OpenType name/OS2 tables. For hashed Office files."""
-    try:
-        from fontTools.ttLib import TTFont
-        t = TTFont(path, lazy=True, fontNumber=0)
-        fam = re.sub(r"[^a-z0-9]", "", (t["name"].getDebugName(1) or "").lower())
-        sub = (t["name"].getDebugName(2) or "").lower()
-        fs = t["OS/2"].fsSelection if "OS/2" in t else 0
-        is_bold = bool(fs & 0x20) or "bold" in sub
-        is_italic = bool(fs & 0x01) or "italic" in sub or "oblique" in sub
-        return fam == want and is_bold == want_bold and is_italic == want_italic
-    except Exception:
-        return False
-
 def find_system_font(family, style):
-    """Find a locally-installed face by family+style (the EXACT fonts the OS/Word
-    use). OS dirs match by filename; Office dirs match by name table (hashed names)."""
+    """Find a face that the OS has installed, by family and style, from its file name."""
     want = re.sub(r"[^a-z0-9]", "", family.lower())
     target = want + STYLE_NORM[style]
     for d in SYSTEM_DIRS:
@@ -72,19 +50,6 @@ def find_system_font(family, style):
                 base = re.sub(r"\.(ttf|otf)$", "", fn, flags=re.I)
                 if re.sub(r"[^a-z0-9]", "", base.lower()) == target:
                     return os.path.join(root, fn)
-    # Office cloud fonts: hashed filenames, so match the name table instead.
-    want_bold = "bold" in style.lower()
-    want_italic = "italic" in style.lower()
-    for d in OFFICE_DIRS:
-        if not os.path.isdir(d):
-            continue
-        for root, _, files in os.walk(d):
-            for fn in files:
-                if not fn.lower().endswith((".ttf", ".otf")):
-                    continue
-                p = os.path.join(root, fn)
-                if _name_table_match(p, want, want_bold, want_italic):
-                    return p
     return None
 
 def load_font_urls():
@@ -206,7 +171,7 @@ def main():
     ap.add_argument("--remap", action="append", default=[],
                     help='substitution test: render family A with face B, e.g. --remap "DejaVu Sans=Open Sans" (repeatable)')
     ap.add_argument("--system", action="store_true",
-                    help="prefer locally-installed system fonts (the EXACT faces Word/the OS used)")
+                    help="prefer the fonts that the OS has installed")
     ap.add_argument("--url", action="append", default=[],
                     help='explicit source for any font: --url "Verdana=https://...ttf" (repeatable)')
     ap.add_argument("--out", default=OUT)

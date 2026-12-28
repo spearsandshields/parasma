@@ -546,7 +546,7 @@ export function createDevShell(deps: DevShellDeps): DevShellHandle {
     fontsPane.append(
       el("div", { class: "ps-row" }, [
         el("span", { class: "ps-msg" }, [
-          "*installed? = CSS-visible system fonts (canvas probe); Office FontCache faces (e.g. Segoe UI on mac) read no here but ARE reachable via the dev local-font route. coverage = local-font coverage classification (catalog-fed when permission is granted; a trailing * marks the canvas-probe fallback).",
+          "*installed? = CSS-visible system fonts (canvas probe). coverage = local-font coverage classification (catalog-fed when permission is granted; a trailing * marks the canvas-probe fallback).",
         ]),
       ]),
     );

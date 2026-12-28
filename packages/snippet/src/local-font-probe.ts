@@ -4,9 +4,8 @@
  * same width AND at least one differs from its bare fallback. NOTE:
  * document.fonts.check() is NON-discriminating in Chrome (true for fake
  * families — empirically refuted 2026-07-10) — do not swap this for it.
- * Sees CSS-visible fonts only: Office FontCache faces (Segoe UI, Calibri on
- * mac) read false here even though the dev /__local-fonts route finds them —
- * a known, accepted false-negative (it only gates the one-click affordance).
+ * Sees CSS-visible fonts only: one that a single program keeps for itself reads
+ * false (it only gates the one-click affordance).
  *
  * Shared by the dev FONTS tab (the "installed?" column / no-catalog coverage
  * fallback) and the one-click affordance's visibility rule in mount.ts.

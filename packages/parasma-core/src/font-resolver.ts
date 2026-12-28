@@ -458,8 +458,7 @@ const WORD_SUBSTITUTIONS: Record<string, string> = {
   // via `pdffonts` on Word's PDF of file-sample_500kB: no Open Sans embedded, the
   // body text is SegoeUI). Segoe UI's hhea (1.3301em) is ~2.4% tighter than real
   // Open Sans (1.3618em), which is the whole p3 line-height residual — NOT a
-  // line-height-model bug. Segoe UI ships inside Office (FontCache/CloudFonts),
-  // which the dev /__local-fonts route now finds via name-table matching.
+  // line-height-model bug.
   opensans: "Segoe UI",
 };
 

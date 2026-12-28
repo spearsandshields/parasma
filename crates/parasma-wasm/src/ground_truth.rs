@@ -268,8 +268,8 @@ const MANIFEST: &[Entry] = &[
             "2026-07-19: Word's 4→5 break falls at \"Cras id eros sed enim…\". On the bundled \
              substitutes Parasma breaks at \"blandit sit amet tristique…\"; loading Segoe UI \
              (as Open Sans) + Verdana (as DejaVu Sans) reproduces Word's break exactly. That \
-             observation is environment-bound — Segoe UI ships inside Office (CloudFonts) and \
-             cannot be vendored, so this is permanently unreachable natively.",
+             observation is environment-bound — neither face can be vendored, so this is \
+             permanently unreachable natively.",
         ],
     },
     Entry {
@@ -336,8 +336,7 @@ const MANIFEST: &[Entry] = &[
                   Sans now load (load_substitute_fonts) and the windows moved to 1 near + 2 \
                   missed: closer, not closed. Class FontCeiling: per the 2026-06-26 font list of \
                   Word's own PDF export, Word actually rendered this document in VERDANA and SEGOE UI (its \
-                  substitutions for the declared faces), neither vendorable — Segoe UI ships \
-                  only inside Office. Word's exact line widths are permanently unreachable \
+                  substitutions for the declared faces), neither vendorable. Word's exact line widths are permanently unreachable \
                   natively AND in the shipping browser, which loads the same real faces this \
                   harness now does. Reclassify only if a metric-compatible Verdana/Segoe \
                   clone appears.",
