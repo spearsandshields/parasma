@@ -302,17 +302,16 @@ type Family = (fn(&str) -> String, &'static [(&'static str, &'static str)]);
 /// mostly names one and defines none.
 ///
 /// Each family is as PowerPoint wrote it into decks, where the members that were seen differ only
-/// in their colour, and "No Style, Table Grid" as the standard prints it (§21.1.3.11). Guessed:
-/// the members with no accent, which have the colour of the text in its place, and the ids of all
-/// that were not seen. Those are remembered; a wrong one would leave a table plain, or give it
-/// another accent.
+/// in their colour, and "No Style, Table Grid" as the standard prints it (§21.1.3.11). The ids are
+/// those that Microsoft lists in "Programmatically Working with Table Styles in PowerPoint 2010".
+/// Assumed: the members with no accent have the colour of the text in its place.
 ///
 /// Declared: tables of the other built-in styles (Light 1 and 3, Medium 1, 3 and 4, Dark 1 and 2)
 /// are plain, as no definition of those was seen.
 const BUILT_IN: [Family; 5] = [
     (medium_2, &[
         ("{073A0DAA-6AF3-43AB-8588-CEC1D06C72B9}", "dk1"),
-        ("{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}", "accent1"), // seen
+        ("{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}", "accent1"),
         ("{21E4AEA4-8DFA-4A89-87EB-49C32662AFE0}", "accent2"),
         ("{F5AB1C69-6EDB-4FF4-983F-18BD219EF322}", "accent3"),
         ("{00A15C55-8517-42AA-B614-E9B94910E393}", "accent4"),
@@ -321,7 +320,7 @@ const BUILT_IN: [Family; 5] = [
     ]),
     (light_2, &[
         ("{7E9639D4-E3E2-4D34-9284-5A2195B3D0D7}", "tx1"),
-        ("{69012ECD-51FC-41F1-AA8D-1B2483CD663E}", "accent1"), // seen
+        ("{69012ECD-51FC-41F1-AA8D-1B2483CD663E}", "accent1"),
         ("{72833802-FEF1-4C79-8D5D-14CF1EAF98D9}", "accent2"),
         ("{F2DE63D5-997A-4646-A377-4702673A728D}", "accent3"),
         ("{17292A2E-F333-43FB-9621-5CBBE7FDCDCB}", "accent4"),
@@ -329,11 +328,11 @@ const BUILT_IN: [Family; 5] = [
         ("{912C8C85-51F0-491E-9774-3900AFEF0FD7}", "accent6"),
     ]),
     (themed_1, &[
-        ("{3C2FFA5D-87B4-456A-9821-1D502468CF0F}", "accent1"), // seen
+        ("{3C2FFA5D-87B4-456A-9821-1D502468CF0F}", "accent1"),
         ("{284E427A-3D55-4303-BF80-6455036E1DE7}", "accent2"),
-        ("{69C7853C-536D-4A76-A0AE-DD22124D55A5}", "accent3"), // seen
+        ("{69C7853C-536D-4A76-A0AE-DD22124D55A5}", "accent3"),
         ("{775DCB02-9BB8-47FD-8907-85C794F793BA}", "accent4"),
-        ("{35758FB7-9AC5-4552-8A53-C91805E547FA}", "accent5"), // seen
+        ("{35758FB7-9AC5-4552-8A53-C91805E547FA}", "accent5"),
         ("{08FB837D-C827-4EFA-A057-4D05807E0F7C}", "accent6"),
     ]),
     (themed_2, &[
@@ -341,10 +340,10 @@ const BUILT_IN: [Family; 5] = [
         ("{18603FDC-E32A-4AB5-989C-0864C3EAD2B8}", "accent2"),
         ("{306799F8-075E-4A3A-A7F6-7FBC6576F1A4}", "accent3"),
         ("{E269D01E-BC32-4049-B463-5C60D7B0CCD2}", "accent4"),
-        ("{327F97BB-C833-4FB7-BDE5-3F7075034690}", "accent5"), // seen
+        ("{327F97BB-C833-4FB7-BDE5-3F7075034690}", "accent5"),
         ("{638B1855-1B75-4FBE-930C-398BA8C253C6}", "accent6"),
     ]),
-    (grid, &[("{5940675A-B579-460E-94D1-54222C63F5DA}", "tx1")]), // seen
+    (grid, &[("{5940675A-B579-460E-94D1-54222C63F5DA}", "tx1")]),
 ];
 
 /// They as the part of a deck that defines them all.

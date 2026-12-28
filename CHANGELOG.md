@@ -159,7 +159,18 @@ it, with what still differs from Office.
 - Chart labels that take their text from a cell, surface charts, and the newer
   kinds of charts, such as sunburst and waterfall.
 - Warped WordArt, and freeform shapes in legacy drawings.
-- Search in headers and footers.
+- Search in headers and footers, and in what a slide has from its layout or its
+  master, whose links do not work either.
+- Sheets that run from right to left: their first column is at the left.
+- Month and day names in another language than English, in workbooks.
+- The numbers of slide lists in Thai, Hebrew, Arabic, Hindi, East Asian and
+  circled forms, which show as 1, 2, 3.
+- Some of PowerPoint's built-in table styles, where the deck does not define
+  them.
+- "Shrink to fit" for the text of shapes in documents and sheets, and tooltips
+  of links in sheets.
+- A sign on the page for what was left out: a sheet that cannot be read is
+  missing without a word, and parts of a page only the console tells of.
 - Slicers and timelines in workbooks, and effects on letters.
 - Without a worker, a file that is made to do harm can still keep the page busy
   for many seconds.
