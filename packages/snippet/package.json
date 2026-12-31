@@ -10,7 +10,7 @@
   "bugs": {
     "url": "https://github.com/spearsandshields/parasma/issues"
   },
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Word, Excel and PowerPoint viewer for the browser. Shows .docx, .xlsx, .pptx and CSV files page by page on a canvas, without a server. Includes the <parasma-viewer> element.",
   "keywords": [
     "web-component",

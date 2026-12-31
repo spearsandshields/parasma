@@ -6,7 +6,7 @@ Notable changes to the published packages. The format follows
 change the API; [docs/stability.md](docs/stability.md) lists the surfaces that
 are held stable regardless.
 
-## [Unreleased]
+## [0.2.1] — 2026-12-31
 
 ### The viewer
 
@@ -20,7 +20,8 @@ are held stable regardless.
   your order. Without groups, files are listed by format. Groups you open stay open.
 - **Your toolbar buttons sit at the far right.** Content in the `toolbarTrailing` slot
   now comes after the viewer's own buttons. The toolbar no longer says "ready"; it
-  shows a status only while loading, after an error, or to confirm a copy.
+  shows a status only while a file or its fonts load, after an error, to confirm a
+  copy, or when only the first pages of a very long document are shown.
 
 ### Fixes
 
@@ -34,6 +35,31 @@ are held stable regardless.
 - **Zoom stays at your cursor.** What's under the cursor when you pinch stays under
   it. Before, it slipped a little for every page above the one you were on, slipped
   sideways when pages had different sizes, and could jump in a large workbook.
+
+### For developers
+
+No exported name, event or option is gone. If you style the viewer or test its
+interface, read this before you update:
+
+- **Class names.** `.ps-spacer` and `.is-group` are gone. `.ps-fit` no longer wraps a
+  "Fit" button; the button that opens the zoom menu is `.ps-zoompick`. The toolbar
+  is now `.ps-lead`, `.ps-middle` and `.ps-trail`.
+- **Colours and sizes.** `--ps-inset` is now the ground of fields and grouped
+  controls. It, `--ps-hairline`, `--ps-text-muted`, `--ps-text-faint` and
+  `--ps-accent-soft` have new defaults, and so has `--ps-accent` in the light theme.
+  `--ps-toolbar-h` is 48px, not 46px. `--ps-raised`, `--ps-radius` and
+  `--ps-radius-s` are new.
+- **Narrow toolbars** hide buttons instead of scrolling. At 760px and less, print,
+  full screen and theme are in a menu. At 520px and less, the buttons for the
+  previous and next page and for zoom in and out are hidden too.
+- **`ExplorerEntry.group`** is now a heading of its own, not a group inside a format.
+  Entries without one are under "Other". A group of more than 8 entries starts
+  closed, unless it is the first.
+- **Keyboard.** The pages can be reached with Tab. On slides, the viewer handles the
+  left and right arrows, Page Up and Page Down while it has the focus.
+- **Opening zoom.** The new width for wide Word pages also applies to
+  `createHeadlessViewer` and the Vue and React adapters.
+- **Stand-ins for `DomBinding`** need `openAtWidth()`.
 
 ## [0.2.0] — 2026-12-28
 

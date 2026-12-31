@@ -10,7 +10,7 @@
   "bugs": {
     "url": "https://github.com/spearsandshields/parasma/issues"
   },
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Vue 3 component and composable that show Word, Excel, PowerPoint and CSV files (.docx, .xlsx, .pptx) in the browser, without a server.",
   "keywords": [
     "vue",
