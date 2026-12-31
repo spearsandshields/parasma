@@ -7,6 +7,7 @@
 import type { Kernel } from "@parasma/headless";
 import type { Comment } from "@parasma/core";
 import { el } from "../dom";
+import { icon } from "./icons";
 import { commentCard } from "./comment-card";
 
 /**
@@ -45,7 +46,7 @@ export function createCommentsPanel(deps: CommentsPanelDeps): CommentsPanelHandl
   const { kernel } = deps;
 
   const countEl = el("span", { class: "ps-badge" }, ["0"]);
-  const closeBtn = el("button", { class: "ps-btn ps-btn--ps-icon", "aria-label": "close comments" }, ["×"]);
+  const closeBtn = el("button", { class: "ps-btn ps-btn--ps-icon", "aria-label": "close comments" }, [icon("x")]);
   const head = el("div", { class: "ps-comments-head" }, [
     el("span", {}, ["Comments · ", countEl]),
     closeBtn,

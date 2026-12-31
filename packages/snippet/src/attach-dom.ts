@@ -52,7 +52,8 @@ export function attachDom(
   const hooks = opts.hooks ?? NOOP_HOOKS;
 
   // ── Stage DOM ───────────────────────────────────────────────────────────────
-  const viewerEl = el("div", { class: "ps-viewer" });
+  // In the tab order, so that the keys which scroll it reach it.
+  const viewerEl = el("div", { class: "ps-viewer", tabindex: "0", role: "region", "aria-label": "Document pages" });
   const pagesContainer = el("div", { class: "ps-pages" });
   viewerEl.append(pagesContainer);
 
@@ -143,7 +144,8 @@ export function attachDom(
     const sheet = gridMode === "pages" ? currentSheets[activeSheet] : undefined;
     const size = (sheet && viewportAdapter.sizeOf(sheet.firstPage)) ?? lastPageSize;
     if (!size) return currentScale;
-    const stageW = viewerEl.clientWidth - 48;
+    // On a phone the room at the sides is worth more to the text.
+    const stageW = viewerEl.clientWidth - (viewerEl.clientWidth < 600 ? 16 : 48);
     const stageH = stage.clientHeight - 48;
     if (mode === "width") return Math.max(0.1, stageW / size.widthPx);
     return Math.max(0.1, Math.min(stageW / size.widthPx, stageH / size.heightPx));
@@ -267,12 +269,25 @@ export function attachDom(
     kernel.bus.subscribe("zoom:changed", (zoom) => {
       currentScale = zoom.scale;
       fitMode = zoom.fitMode;
+      opening = settingOpening;
       viewportAdapter.setScale(zoom.scale, zoom.gesturing);
       // Zoom belt: a zoom-about-anchor at scrollTop=0 can change the topmost
       // page with NO scroll event — re-sense.
       sensor.schedule();
     }),
   );
+  /** Full size, or the width of the window where a page is wider. It stays so in a window that
+   *  changes, or beside a drawer that opens, until the reader chooses a zoom. */
+  let opening = false;
+  let settingOpening = false;
+  function openAtWidth(): void {
+    const width = computeFit("width");
+    settingOpening = true;
+    void kernel.exec("zoom.setGesturing", false);
+    if (width < 1) void kernel.exec("zoom.fit", { scale: width, mode: "width" });
+    else void kernel.exec("zoom.set", 1);
+    settingOpening = false;
+  }
   const ZOOM_K_PINCH = 0.01;
   const ZOOM_K_WHEEL = 0.0025;
   const ZOOM_MAX_STEP = 1.25;
@@ -327,6 +342,21 @@ export function attachDom(
   viewerEl.addEventListener("wheel", onViewerWheel, { passive: false });
   gridviewEl.addEventListener("wheel", onGridWheel, { passive: false });
 
+  // ── Keys that turn slides ───────────────────────────────────────────────────
+  const SLIDE_KEYS: Record<string, number> = { ArrowRight: 1, PageDown: 1, ArrowLeft: -1, PageUp: -1 };
+  const onSlideKey = (e: KeyboardEvent): void => {
+    const step = SLIDE_KEYS[e.key];
+    if (step === undefined || currentKind !== "ppt" || e.defaultPrevented) return;
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    // Only from the slides: in a field or a drawer these keys have work of their own.
+    const from = e.target as HTMLElement | null;
+    if (from !== viewerEl && !from?.hasAttribute?.("data-clipboard-sink")) return;
+    e.preventDefault();
+    void kernel.exec("viewport.goToPage", Math.max(0, Math.min(lastPageCount - 1, sensor.current() + step)));
+  };
+  const keyRoot = scope.root as HTMLElement;
+  keyRoot.addEventListener("keydown", onSlideKey);
+
   // ── Refit on resize, and for a sheet on other paper ─────────────────────────
   let refitRaf = 0;
   const refitObserver = new ResizeObserver(() => {
@@ -344,9 +374,10 @@ export function attachDom(
   /** Works out a chosen fit again. A zoom that the reader set by hand stays. The grid has no
    *  paper to fit to, and the pages behind it have no room. */
   function refit(): void {
-    if (fitMode === "none" || gridMode === "grid") return;
+    if ((fitMode === "none" && !opening) || gridMode === "grid") return;
     const putBack = holdPage();
-    void kernel.exec("zoom.fit", { scale: computeFit(fitMode), mode: fitMode });
+    if (opening) openAtWidth();
+    else if (fitMode !== "none") void kernel.exec("zoom.fit", { scale: computeFit(fitMode), mode: fitMode });
     putBack();
   }
   /** Gives what brings the page in view back to its place in the window, once that and the
@@ -707,6 +738,7 @@ export function attachDom(
       contextMenu: contextMenuAdapter,
     },
     computeFit,
+    openAtWidth,
     scrollToAnchorPos,
     goToComment,
     follow,
@@ -740,6 +772,7 @@ export function attachDom(
     },
     destroy() {
       viewerEl.removeEventListener("wheel", onViewerWheel);
+      keyRoot.removeEventListener("keydown", onSlideKey);
       gridviewEl.removeEventListener("wheel", onGridWheel);
       if (zoomRaf) cancelAnimationFrame(zoomRaf);
       refitObserver.disconnect();

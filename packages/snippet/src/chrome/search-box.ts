@@ -96,7 +96,7 @@ export function createSearchBox(deps: SearchBoxDeps): SearchBoxHandle {
     class: "ps-btn ps-btn--ps-icon ps-search-close",
     "aria-label": "Close search",
     title: "Close (Esc)",
-  }, ["×"]) as HTMLButtonElement;
+  }, [icon("x")]) as HTMLButtonElement;
 
   // Sheet/Workbook scope segment (xlsx only). Sheet is the default (Excel's
   // Within:Sheet); the active segment carries the accent press.

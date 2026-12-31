@@ -5,8 +5,7 @@
  * headless tier where the consumer owns ALL chrome):
  *
  *   - `toolbarTrailing`: extra toolbar content, mounted as its OWN `.ps-group`
- *     right before the status group (the status token stays terminal). Invisible
- *     in chromeless mode (`controls:false` hides the whole toolbar).
+ *     at the end of the toolbar. Invisible in chromeless mode (`controls:false` hides the whole toolbar).
  *   - `viewportOverlay`: a full-stage pass-through layer (`pointer-events:none`;
  *     direct children re-enable) for floating chrome — the canonical use is a
  *     bottom-floating page navigator built on the public kernel-truth API
@@ -76,10 +75,8 @@ export function installSlots(deps: InstallSlotsDeps): InstalledSlots {
     const node = resolveSlot("toolbarTrailing", slots.toolbarTrailing, handle);
     if (node) {
       const wrap = el("div", { class: "ps-group ps-slot ps-slot--toolbar" }, [node]);
-      // Before the status group so the status token stays the terminal element;
-      // the `.ps-status` lookup is our own toolbar DOM (same package, stable).
-      const statusGroup = toolbarRoot.querySelector(".ps-status")?.parentElement ?? null;
-      toolbarRoot.insertBefore(wrap, statusGroup);
+      // At the end of the toolbar. The `.ps-trail` lookup is our own toolbar DOM (same package, stable).
+      (toolbarRoot.querySelector(".ps-trail") ?? toolbarRoot).append(wrap);
       out.toolbarSlot = wrap;
     }
   }

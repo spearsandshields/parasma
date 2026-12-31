@@ -2,7 +2,7 @@
  * Toolbar — the format-aware top chrome ("a control exists iff its data exists").
  *
  * Composes the headless plugins' commands/events into the polished default UI:
- *   - wordmark + mono format tag
+ *   - wordmark, format tag, the name of the document, and the status while there is something to say
  *   - NAV cluster (DOCX page / PPTX slide): a PURE CONSUMER of the kernel-truth
  *     current page — live N via the `viewport:page-changed` bus sub,
  *     typed-N/prev/next jumps via `kernel.exec("viewport.goToPage")`. The DOM
@@ -10,7 +10,8 @@
  *     attach-dom); the toolbar holds NO observer machinery.
  *   - ZOOM cluster: a hairline-segmented [− | editable% | +] pill + Fit▾ menu
  *   - fullscreen + theme toggle (net-new)
- *   - comments badge and speaker notes (present-only) + the clean-tier status token
+ *   - find, comments badge and speaker notes (the last two present-only)
+ *   - More▾: what a narrow toolbar has no room for. The stylesheet decides which of the two shows.
  *
  * It owns ONLY toolbar DOM; document paint stays in DomViewportAdapter. The dev
  * toggle is deliberately NOT on the default face (a developer concern) —
@@ -49,6 +50,8 @@ export interface ToolbarDeps {
   onToggleNotes?(): void;
   /** Print button click (word/pptx only — the button hides for spreadsheets). */
   onPrint(): void;
+  /** Find button click. Without it there is no button. */
+  onFind?(): void;
   onToggleTheme(): void;
   onToggleFullscreen(): void;
 }
@@ -102,10 +105,7 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
 
   // ── Wordmark + format tag ─────────────────────────────────────────────────
   const fmtTag = el("span", { class: "ps-fmt" });
-  const brand = el("div", { class: "ps-group", style: "--ps-d:0ms" }, [
-    el("span", { class: "ps-wordmark" }, ["PARASMA"]),
-    fmtTag,
-  ]);
+  const docName = el("span", { class: "ps-docname" });
 
   // ── Nav cluster (DOCX page / PPTX slide) ──────────────────────────────────
   const noun = el("span", { class: "ps-noun" }, ["Page"]);
@@ -123,8 +123,8 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
     el("span", { class: "ps-sep" }, ["/"]),
     totalEl,
   ]);
-  const prevBtn = el("button", { class: "ps-btn ps-btn--ps-icon", "aria-label": "previous page" }, [icon("chevron-left")]);
-  const nextBtn = el("button", { class: "ps-btn ps-btn--ps-icon", "aria-label": "next page" }, [icon("chevron-right")]);
+  const prevBtn = el("button", { class: "ps-btn ps-btn--ps-icon", "aria-label": "previous page", title: "Previous" }, [icon("chevron-left")]);
+  const nextBtn = el("button", { class: "ps-btn ps-btn--ps-icon", "aria-label": "next page", title: "Next" }, [icon("chevron-right")]);
   const navGroup = el("div", { class: "ps-group ps-nav", style: "--ps-d:40ms" }, [
     prevBtn,
     readout,
@@ -135,7 +135,7 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
   if (!pageNavOn) navGroup.style.display = "none";
 
   // ── Zoom cluster ──────────────────────────────────────────────────────────
-  const zoomOut = el("button", { class: "ps-btn ps-btn--ps-icon", "aria-label": "zoom out" }, [icon("minus")]);
+  const zoomOut = el("button", { class: "ps-btn ps-btn--ps-icon", "aria-label": "zoom out", title: "Zoom out" }, [icon("minus")]);
   const zoomVal = el("input", {
     class: "ps-zoomval",
     type: "text",
@@ -143,30 +143,46 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
     value: "100%",
     "aria-label": "zoom level",
   });
-  const zoomIn = el("button", { class: "ps-btn ps-btn--ps-icon", "aria-label": "zoom in" }, [icon("plus")]);
-  const zoomSeg = el("div", { class: "ps-seg" }, [zoomOut, zoomVal, zoomIn]);
+  const zoomIn = el("button", { class: "ps-btn ps-btn--ps-icon", "aria-label": "zoom in", title: "Zoom in" }, [icon("plus")]);
+  const fitBtn = el("button", { class: "ps-btn ps-zoompick", "aria-label": "zoom choices", "aria-haspopup": "true", "aria-expanded": "false", title: "Fit, and other sizes" }, [icon("chevron-down", 14)]);
+  const zoomSeg = el("div", { class: "ps-seg" }, [zoomOut, zoomVal, fitBtn, zoomIn]);
 
+  const zoomItem = (fit: string, label: string) => el("button", { class: "ps-btn", "data-fit": fit }, [label]);
+  const fits = [zoomItem("width", "Fit width"), zoomItem("page", "Fit page")];
   const fitMenu = el("div", { class: "ps-menu" }, [
-    el("button", { class: "ps-btn", "data-fit": "width" }, ["Fit width"]),
-    el("button", { class: "ps-btn", "data-fit": "page" }, ["Fit page"]),
-    el("button", { class: "ps-btn", "data-fit": "100" }, ["100%"]),
+    ...fits,
+    ...["50", "75", "100", "150", "200"].map((pct) => zoomItem(pct, `${pct}%`)),
   ]);
-  const fitBtn = el("button", { class: "ps-btn", "aria-haspopup": "true" }, ["Fit", icon("chevron-down", 14)]);
-  const fitWrap = el("div", { class: "ps-fit" }, [fitBtn, fitMenu]);
-  const zoomGroup = el("div", { class: "ps-group", style: "--ps-d:80ms" }, [zoomSeg, fitWrap]);
+  const zoomGroup = el("div", { class: "ps-group ps-fit", style: "--ps-d:80ms" }, [zoomSeg, fitMenu]);
 
   // ── Right cluster: print, fullscreen, theme, comments, status ─────────────
-  const printBtn = el("button", { class: "ps-btn ps-btn--ps-icon", "aria-label": "print", title: "Print" }, [icon("printer")]) as HTMLButtonElement;
+  const printBtn = el("button", { class: "ps-btn ps-btn--ps-icon ps-doc-only", "aria-label": "print", title: "Print" }, [icon("printer")]) as HTMLButtonElement;
   const fullBtn = el("button", { class: "ps-btn ps-btn--ps-icon", "aria-label": "fullscreen", title: "Fullscreen" }, [icon("maximize")]);
   // Shows the TARGET mode, i.e. what a click does: sun = switch to light,
   // moon = switch to dark. setTheme keeps it in sync (default theme is dark →
   // the button offers the sun).
   const themeBtn = el("button", { class: "ps-btn ps-btn--ps-icon", "aria-label": "toggle theme", title: "Toggle theme" }, [icon("sun")]);
-  const rightGroup = el("div", { class: "ps-group", style: "--ps-d:120ms" }, [printBtn, fullBtn, themeBtn]);
+  const rightGroup = el("div", { class: "ps-group ps-wide", style: "--ps-d:120ms" }, [printBtn, fullBtn, themeBtn]);
+
+  const findBtn = el("button", { class: "ps-btn ps-btn--ps-icon", "aria-label": "find in document", title: "Find in document (Ctrl+F or ⌘F)" }, [icon("search")]);
+  const findGroup = el("div", { class: "ps-group ps-doc-only", style: "--ps-d:120ms" }, [findBtn]);
+  if (!deps.onFind) findGroup.style.display = "none";
+
+  // The same actions once more, for a toolbar that has no room for their buttons.
+  const moreItem = (act: string, label: string, cls = "") =>
+    el("button", { class: `ps-btn ${cls}`.trim(), "data-act": act }, [label]) as HTMLButtonElement;
+  const morePrint = moreItem("print", "Print", "ps-doc-only");
+  const moreMenu = el("div", { class: "ps-menu ps-menu--end" }, [
+    morePrint,
+    moreItem("full", "Full screen"),
+    moreItem("theme", "Light or dark"),
+  ]);
+  const moreBtn = el("button", { class: "ps-btn ps-btn--ps-icon", "aria-label": "more", "aria-haspopup": "true", "aria-expanded": "false", title: "More" }, [icon("ellipsis")]);
+  const moreGroup = el("div", { class: "ps-group ps-narrow ps-fit" }, [moreBtn, moreMenu]);
 
   const commentsBadge = el("span", { class: "ps-badge" }, ["0"]);
-  const commentsBtn = el("button", { class: "ps-btn", "aria-pressed": "false", title: "Comments" }, [
-    "Comments ",
+  const commentsBtn = el("button", { class: "ps-btn", "aria-label": "comments", "aria-pressed": "false", title: "Comments" }, [
+    icon("message-square"),
     commentsBadge,
   ]);
   const commentsGroup = el("div", { class: "ps-group", style: "--ps-d:120ms" }, [commentsBtn]);
@@ -180,18 +196,22 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
   // revealed only while fonts load (data-fonts="loading"); the dot hides then.
   const statusSpinner = el("span", { class: "ps-spinner", "aria-hidden": "true" });
   const statusText = el("span", { class: "ps-status-text" }, ["ready"]);
-  const status = el("div", { class: "ps-status", "data-state": "idle", style: "--ps-d:160ms" }, [statusDot, statusSpinner, statusText]);
-  const statusGroup = el("div", { class: "ps-group", style: "--ps-d:160ms" }, [status]);
+  const status = el("div", { class: "ps-status", "data-state": "idle", "data-quiet": "1", role: "status", style: "--ps-d:160ms" }, [statusDot, statusSpinner, statusText]);
 
-  const root = el("div", { class: "ps-toolbar", role: "toolbar" }, [
+  // Two sides that share what the middle leaves, so the middle stays in the middle.
+  const brand = el("div", { class: "ps-group ps-lead", style: "--ps-d:0ms" }, [
+    el("span", { class: "ps-wordmark" }, ["Parasma"]),
+    fmtTag,
+    docName,
+    status,
+  ]);
+  const middle = el("div", { class: "ps-middle ps-doc-only" }, [navGroup, zoomGroup]);
+  const trail = el("div", { class: "ps-trail" }, [findGroup, commentsGroup, notesGroup, rightGroup, moreGroup]);
+  // data-doc: "0" while there is no document, so that no control offers what it cannot do.
+  const root = el("div", { class: "ps-toolbar", role: "toolbar", "aria-label": "Document", "data-doc": "0" }, [
     brand,
-    navGroup,
-    zoomGroup,
-    el("div", { class: "ps-spacer" }),
-    commentsGroup,
-    notesGroup,
-    rightGroup,
-    statusGroup,
+    middle,
+    trail,
   ]);
 
   // ── State ─────────────────────────────────────────────────────────────────
@@ -271,27 +291,51 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
     if (e.key === "Enter") commitZoom();
   });
 
-  const closeMenu = () => fitMenu.removeAttribute("data-open");
-  fitBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    if (fitMenu.getAttribute("data-open") === "1") closeMenu();
-    else fitMenu.setAttribute("data-open", "1");
-  });
+  const menus = [[fitBtn, fitMenu], [moreBtn, moreMenu]] as const;
+  const closeMenu = () => {
+    for (const [btn, menu] of menus) {
+      menu.removeAttribute("data-open");
+      btn.setAttribute("aria-expanded", "false");
+    }
+  };
+  for (const [btn, menu] of menus) {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const wasOpen = menu.getAttribute("data-open") === "1";
+      closeMenu();
+      if (wasOpen) return;
+      menu.setAttribute("data-open", "1");
+      btn.setAttribute("aria-expanded", "true");
+    });
+  }
+  const onMenuKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") closeMenu();
+  };
+  scope.doc.addEventListener("keydown", onMenuKey);
+  const fitTo = (mode: "width" | "page") => {
+    void kernel.exec("zoom.setGesturing", false);
+    void kernel.exec("zoom.fit", { scale: deps.computeFit(mode), mode });
+  };
   fitMenu.addEventListener("click", (e) => {
     const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-fit]");
     if (!btn) return;
     const f = btn.dataset.fit!;
-    if (f === "100") {
-      void kernel.exec("zoom.setGesturing", false);
-      void kernel.exec("zoom.set", 1);
+    if (f === "width" || f === "page") {
+      fitTo(f);
     } else {
-      const mode = f as "width" | "page";
-      const scale = deps.computeFit(mode);
       void kernel.exec("zoom.setGesturing", false);
-      void kernel.exec("zoom.fit", { scale, mode });
+      void kernel.exec("zoom.set", Number(f) / 100);
     }
     closeMenu();
   });
+  moreMenu.addEventListener("click", (e) => {
+    const act = (e.target as HTMLElement).closest<HTMLElement>("[data-act]")?.dataset.act;
+    if (act === "print") deps.onPrint();
+    else if (act === "full") deps.onToggleFullscreen();
+    else if (act === "theme") deps.onToggleTheme();
+    closeMenu();
+  });
+  findBtn.addEventListener("click", () => deps.onFind?.());
   scope.doc.addEventListener("click", closeMenu);
 
   fullBtn.addEventListener("click", () => deps.onToggleFullscreen());
@@ -301,6 +345,7 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
   const showPrint = (): void => {
     const tooMany = sheetPages > MOST_SHEET_PAGES;
     printBtn.disabled = printProgress !== null || tooMany;
+    morePrint.disabled = printBtn.disabled;
     printBtn.title = printProgress ? `Printing… ${printProgress.done}/${printProgress.total}` : tooMany ? `Too many pages to print (${sheetPages})` : "Print";
   };
   // Calls back at once if there is a workbook already.
@@ -315,6 +360,10 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
   commentsBtn.addEventListener("click", () => deps.onToggleComments());
   notesBtn.addEventListener("click", () => deps.onToggleNotes?.());
 
+  const showFit = (on: boolean): void => {
+    for (const node of fits) node.style.display = on ? "" : "none";
+  };
+
   return {
     root,
     get currentPage() {
@@ -326,13 +375,17 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
       currentPage = 1;
       fmtTag.textContent = fmtLabel;
       fmtTag.title = name ?? "";
+      fmtTag.setAttribute("data-fmt", fmtLabel.toLowerCase());
+      docName.textContent = name ?? "";
+      docName.title = name ?? "";
+      root.setAttribute("data-doc", "1");
       // Format-aware: nav shown for word/ppt (paged); xlsx hides it (sheets
       // nav) — and pageNav:false (BYO navigator) keeps it off for every kind.
       const isExcel = k === "excel";
       navGroup.style.display = isExcel || !pageNavOn ? "none" : "";
       // Belt: a stale grid-mode Fit hiding must never survive into a non-excel
       // doc (plugin-grid re-emits 'pages' on reset, but keep the invariant local).
-      if (!isExcel) fitWrap.style.display = "";
+      if (!isExcel) showFit(true);
       noun.textContent = k === "ppt" ? "Slide" : "Page";
       nInput.value = "1";
       totalEl.textContent = String(pageCount);
@@ -360,7 +413,7 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
     setGridMode(grid) {
       // Grid zoom is real: keep the [− % +] pill; hide only the Fit
       // menu (print-page fit math doesn't apply to the continuous grid).
-      fitWrap.style.display = grid ? "none" : "";
+      showFit(!grid);
     },
     setCommentsOpen(open) {
       commentsBtn.setAttribute("aria-pressed", open ? "true" : "false");
@@ -391,6 +444,13 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
       // restores it. While the font overlay is up it owns the visible text.
       lastStatusState = state;
       lastStatusText = text;
+      // A document that is there needs no word for it: the token shows only what is news.
+      status.setAttribute("data-quiet", state === "idle" || (state === "ready" && text === "ready") ? "1" : "0");
+      if (state === "error") {
+        root.setAttribute("data-doc", "0");
+        fmtTag.textContent = "";
+        docName.textContent = "";
+      }
       if (status.getAttribute("data-fonts") === "loading") return;
       status.setAttribute("data-state", state);
       statusText.textContent = text;
@@ -417,6 +477,7 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
       unsubPage();
       unsubSheets();
       scope.doc.removeEventListener("click", closeMenu);
+      scope.doc.removeEventListener("keydown", onMenuKey);
     },
   };
 }

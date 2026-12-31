@@ -8,8 +8,26 @@ are held stable regardless.
 
 ## [Unreleased]
 
+### The viewer
+
+- **A calmer toolbar.** It shows the file's name and kind, and keeps page and zoom
+  controls in the middle. Sizes and fits are in one menu beside the zoom level.
+- **A search button.** Ctrl+F and ⌘F still work too.
+- **Works on a phone.** The toolbar fits any width and moves the rest into a menu.
+  The file list opens over the document and closes when you pick a file.
+- **Turn slides with the arrow keys.** Page Up and Page Down work as well.
+- **A simpler file list.** Give your entries a `group` and those are the headings, in
+  your order. Without groups, files are listed by format. Groups you open stay open.
+
 ### Fixes
 
+- **Wide pages open whole.** A Word page wider than the window opens at the window's
+  width instead of being cut off.
+- **Comments no longer cover the page.** Word pages make room for them, as sheets and
+  slides already did.
+- **No controls for a file that didn't open.** The page number, zoom and print
+  buttons are gone until there is a document.
+- **Readable in the light theme.** Amber text on white is darker.
 - **Zoom stays at your cursor.** What's under the cursor when you pinch stays under
   it. Before, it slipped a little for every page above the one you were on, slipped
   sideways when pages had different sizes, and could jump in a large workbook.

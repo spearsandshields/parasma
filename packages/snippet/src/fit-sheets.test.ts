@@ -1,6 +1,6 @@
 /**
- * A chosen "fit width" or "fit page" in the pages of a workbook whose sheets are printed on
- * paper of different sizes (node env, the whole stage on stand-ins for the elements).
+ * The keys that turn slides, and a chosen "fit width" or "fit page" in the pages of a workbook
+ * whose sheets are printed on paper of different sizes (node env, the whole stage on stand-ins for the elements).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { asDynamic, createKernel, zoomPlugin, type Kernel, type SheetInfo } from "@parasma/headless";
@@ -46,6 +46,7 @@ let g: InstalledGlobals;
 let kernel: Kernel;
 let dom: DomBinding;
 let resized: () => void;
+let keydown: (e: unknown) => void;
 beforeEach(async () => {
   g = installGlobals();
   vi.stubGlobal("ResizeObserver", class {
@@ -56,7 +57,10 @@ beforeEach(async () => {
     disconnect() {}
   });
   vi.stubGlobal("getComputedStyle", () => ({ paddingTop: "0px" }));
-  const scope = countingScope({ root: element("div") as unknown as HTMLElement });
+  const root = Object.assign(element("div"), {
+    addEventListener: (type: string, cb: (e: unknown) => void) => void (type === "keydown" && (keydown = cb)),
+  });
+  const scope = countingScope({ root: root as unknown as HTMLElement });
   Object.assign(scope.doc, { createElement: element, createElementNS: (_: string, tag: string) => element(tag) });
   vi.stubGlobal("document", scope.doc);
 
@@ -90,6 +94,37 @@ afterEach(() => {
 const show = (active: number) => kernel.bus.emit("sheets:changed", { active, sheets: SHEETS });
 const view = (mode: "grid" | "pages") => kernel.bus.emit("grid:mode-changed", { mode });
 const fit = (mode: "width" | "page") => void kernel.exec("zoom.fit", { scale: dom.computeFit(mode), mode });
+
+describe("the keys that turn slides", () => {
+  const press = (key: string, more: object = {}) => {
+    const e = { key, target: dom.viewerEl, preventDefault: vi.fn(), ...more };
+    keydown(e);
+    return e.preventDefault.mock.calls.length;
+  };
+  it("take the reader one on or back, and only in a presentation", () => {
+    expect(press("ArrowRight")).toBe(0);
+    dom.setLoaded({ documentKind: "ppt", pageSize: LETTER, pageCount: 3 } as DocumentInfo, "a.pptx");
+    expect([press("ArrowRight"), press("PageUp"), press("a"), press("ArrowRight", { metaKey: true })]).toEqual([1, 1, 0, 0]);
+    expect(press("PageDown", { target: element("input") })).toBe(0);
+  });
+});
+
+describe("the zoom that a page opens with", () => {
+  const resizeTo = (width: number) => {
+    Object.assign(dom.viewerEl, { clientWidth: width });
+    resized();
+    g.raf.flush();
+    return dom.getScale();
+  };
+  it("follows the window until the reader chooses one", () => {
+    dom.openAtWidth();
+    expect(dom.getScale()).toBe(1);
+    expect(resizeTo(648)).toBeCloseTo(600 / 816);
+    expect(resizeTo(1448)).toBe(1);
+    void kernel.exec("zoom.set", 1.25);
+    expect(resizeTo(648)).toBe(1.25);
+  });
+});
 
 describe("a fit chosen for the pages of one sheet", () => {
   it("is worked out again for the paper of the next one, both ways", () => {

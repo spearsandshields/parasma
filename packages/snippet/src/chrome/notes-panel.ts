@@ -6,6 +6,7 @@
 import type { Kernel, LinkDecision } from "@parasma/headless";
 import type { FragRun, NotesPara, SlideNotes } from "@parasma/core";
 import { el } from "../dom";
+import { icon } from "./icons";
 
 /**
  * @advanced Tier-C seam (`@parasma/snippet/chrome`). Wired by mount.ts as:
@@ -36,7 +37,7 @@ export function createNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
   const { kernel } = deps;
 
   const slideEl = el("span", {}, []);
-  const closeBtn = el("button", { class: "ps-btn ps-btn--ps-icon", "aria-label": "close notes" }, ["×"]);
+  const closeBtn = el("button", { class: "ps-btn ps-btn--ps-icon", "aria-label": "close notes" }, [icon("x")]);
   const head = el("div", { class: "ps-notes-head" }, [el("span", {}, ["Notes · ", slideEl]), closeBtn]);
   // In the order of Tab, so that the arrow keys scroll it.
   const text = el("div", { class: "ps-notes-text", tabindex: "0", role: "region", "aria-label": "Notes of the slide" });

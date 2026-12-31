@@ -36,7 +36,7 @@ export interface ExplorerEntry {
   id: string;
   /** Leaf label. */
   name: string;
-  /** Optional 2nd-tier sub-group within a format. */
+  /** Heading in the panel, in the order of the entries. With none anywhere, the formats are the headings. */
   group?: string;
   /** Overrides the extension-derived format of `name`. */
   format?: ExplorerFormat;
@@ -121,7 +121,7 @@ export interface MountOptions {
    * custom-element attribute), same as {@link MountOptions.contextMenu}.
    */
   slots?: {
-    /** Extra toolbar content — its own group, inserted before the status token.
+    /** Extra toolbar content — its own group, at the end of the toolbar.
      *  Hidden with the rest of the toolbar under `controls:false`. */
     toolbarTrailing?: HTMLElement | ((handle: ViewerHandle) => HTMLElement);
     /** A full-stage pass-through overlay (`pointer-events:none`; your direct
@@ -362,6 +362,8 @@ export interface DomBinding {
   };
   /** Sync fit computation off the cached page size (a chrome zoom-fit consumes it). */
   computeFit(mode: "width" | "page"): number;
+  /** The zoom for a page that has just opened: full size, or the width of the window where it is wider. */
+  openAtWidth(): void;
   /** Smooth-scroll a page/y (+optional x) into view (search/comments/links reveal). */
   scrollToAnchorPos(page: number, y: number, x?: number): void;
   /**

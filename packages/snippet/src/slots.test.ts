@@ -75,19 +75,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** A toolbar shaped like createToolbar's: groups, with the status group LAST. */
-function makeToolbar(): { root: FakeEl; statusGroup: FakeEl } {
+/** A toolbar shaped like createToolbar's: the brand first, the side with the buttons last. */
+function makeToolbar(): { root: FakeEl; trail: FakeEl } {
   const root = new FakeEl("div");
   root.className = "ps-toolbar";
   const brand = new FakeEl("div");
   brand.className = "ps-group";
-  const statusGroup = new FakeEl("div");
-  statusGroup.className = "ps-group";
-  const status = new FakeEl("div");
-  status.className = "ps-status";
-  statusGroup.append(status);
-  root.append(brand, statusGroup);
-  return { root, statusGroup };
+  const trail = new FakeEl("div");
+  trail.className = "ps-trail";
+  trail.append(new FakeEl("button"));
+  root.append(brand, trail);
+  return { root, trail };
 }
 
 function fakeHandle(): ViewerHandle {
@@ -110,8 +108,8 @@ describe("installSlots (tier B)", () => {
     expect(stage.children.length).toBe(0);
   });
 
-  it("toolbarTrailing (plain element) mounts as a .ps-slot group BEFORE the status group", () => {
-    const { root, statusGroup } = makeToolbar();
+  it("toolbarTrailing (plain element) mounts as a .ps-slot group at the end of the toolbar", () => {
+    const { root, trail } = makeToolbar();
     const stage = new FakeEl("div");
     const mine = new FakeEl("button");
     const out = installSlots({
@@ -124,9 +122,7 @@ describe("installSlots (tier B)", () => {
     expect(wrap.className).toContain("ps-slot");
     expect(wrap.className).toContain("ps-group");
     expect(wrap.children[0]).toBe(mine);
-    // Inserted before the status group (status token stays terminal).
-    const idx = root.children.indexOf(wrap);
-    expect(idx).toBe(root.children.indexOf(statusGroup) - 1);
+    expect(trail.children.indexOf(wrap)).toBe(trail.children.length - 1);
   });
 
   it("viewportOverlay (factory) receives the LIVE handle and mounts a pass-through layer on the stage", () => {

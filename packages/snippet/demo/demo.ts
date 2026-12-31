@@ -1,13 +1,15 @@
+/// <reference types="vite/client" />
 /**
- * Demo harness — proves docx/xlsx/pptx render with the polished chrome, and now
- * the OPT-IN explorer panel. This is the snippet in dev mode (the repo's
- * default dev surface):
- * the demo supplies the fixture entries + an open() resolver, and enables BOTH
- * { explorer, dev } — but the two flags are independent (Toggle dev turns dev off
- * while the explorer stays; "Clean viewer" remounts with NO explorer to prove
- * default-OFF = clean viewer).
+ * The demo, and the repo's default dev surface. One viewer fills the page. What the demo adds of
+ * its own goes through the public slot at the end of the toolbar: a button to open a file, and a
+ * menu with the tools for developers.
+ *
+ * The host supplies the files: a few made for the demo, and the test documents of the corpus.
  */
 import { mountViewer, type ViewerHandle, type ExplorerConfig, type ExplorerEntry } from "../src/index";
+import walkUrl from "./samples/Three days to St. Ona.docx?url";
+import bookshopUrl from "./samples/The corner bookshop.xlsx?url";
+import talkUrl from "./samples/A good walk.pptx?url";
 
 const host = document.getElementById("host")!;
 
@@ -100,6 +102,28 @@ async function idbDelete(id: string): Promise<void> {
   });
 }
 
+/** The documents made for the demo, by the id the explorer has for them. */
+const SAMPLES: Array<ExplorerEntry & { url: string }> = [
+  { id: "sample:walk", name: "Three days to St. Ona", format: "docx", group: "Samples", url: walkUrl },
+  { id: "sample:bookshop", name: "The corner bookshop", format: "xlsx", group: "Samples", url: bookshopUrl },
+  { id: "sample:talk", name: "A good walk", format: "pptx", group: "Samples", url: talkUrl },
+];
+/** "track-changes" → "Track changes" */
+const title = (s: string): string => (s[0] ?? "").toUpperCase() + s.slice(1).replace(/[-_]+/g, " ");
+
+/** The bytes and the file name of a sample, a test document or an upload. */
+async function fetchEntry(id: string): Promise<{ bytes: ArrayBuffer; name: string }> {
+  if (id.startsWith(UPLOAD_PREFIX)) {
+    const bytes = await idbGet(id);
+    if (!bytes || bytes.byteLength === 0) throw new Error(`upload not found: ${id}`);
+    return { bytes, name: id.slice(UPLOAD_PREFIX.length) };
+  }
+  const sample = SAMPLES.find((s) => s.id === id);
+  const res = await fetch(sample ? sample.url : id);
+  if (!res.ok) throw new Error(`${id}: HTTP ${res.status}`);
+  return { bytes: await res.arrayBuffer(), name: sample ? `${sample.name}.${sample.format}` : id.slice(id.lastIndexOf("/") + 1) };
+}
+
 // ?slots — tier-B slot showcase: a floating bottom page navigator built ONLY on
 // the public API (slots.viewportOverlay factory + on("pageChange") + goToPage +
 // state), plus a plain-element toolbarTrailing badge. Exercises BOTH slot source
@@ -143,14 +167,51 @@ function buildFloatingNav(h: ViewerHandle): HTMLElement {
   return nav;
 }
 
-function buildSlotBadge(): HTMLElement {
-  const badge = document.createElement("span");
-  badge.textContent = "SLOT";
-  badge.style.cssText =
-    "font-family:var(--ps-font-mono);font-size:10px;letter-spacing:0.14em;" +
-    "color:var(--ps-accent);border:1px solid var(--ps-accent);padding:2px 6px;";
-  return badge;
+/** What the demo adds to the toolbar: a button to open a file, and the tools for developers. */
+function buildDemoTools(): HTMLElement {
+  const wrap = document.createElement("div");
+  wrap.className = "demo-tools";
+  const more = document.createElement("button");
+  more.className = "ps-btn ps-wide";
+  more.textContent = "Developer";
+  more.setAttribute("aria-haspopup", "true");
+  const menu = document.createElement("div");
+  menu.className = "ps-menu ps-menu--end";
+  const close = (): void => menu.removeAttribute("data-open");
+  const item = (label: () => string, act: () => void): void => {
+    const b = document.createElement("button");
+    b.className = "ps-btn";
+    b.addEventListener("click", () => {
+      close();
+      act();
+    });
+    labels.push(() => (b.textContent = label()));
+    menu.append(b);
+  };
+  const labels: Array<() => void> = [];
+  item(() => (handle?.state.dev ? "Hide the log" : "Show the log"), () => handle?.setDev(!handle.state.dev));
+  item(() => "Hide the toolbar (Esc)", () => setFocus(true));
+  item(() => (fontOverrides.size ? `Use a font file… (${fontOverrides.size})` : "Use a font file…"), () => fontFile.click());
+  item(() => (useLocalFonts ? "Stop using installed fonts" : "Use installed fonts"), toggleLocalFonts);
+  item(() => "Source on GitHub", () => window.open("https://github.com/spearsandshields/parasma", "_blank", "noopener"));
+  more.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (menu.hasAttribute("data-open")) return close();
+    document.body.click(); // closes the menus of the toolbar
+    for (const set of labels) set();
+    menu.setAttribute("data-open", "1");
+  });
+  closeDemoMenu = close;
+  const open = document.createElement("button");
+  open.className = "demo-open";
+  open.innerHTML = "Open<span> file</span>";
+  open.addEventListener("click", () => fileInput.click());
+  wrap.append(more, menu, open);
+  return wrap;
 }
+// One listener for the page, whichever viewer is mounted.
+let closeDemoMenu = (): void => {};
+document.addEventListener("click", () => closeDemoMenu());
 
 // BYO-font overrides: normalized DOCUMENT family → blob: URL of user-sourced
 // bytes. Read live by the fontResolver closure below (so an upload after mount
@@ -159,37 +220,32 @@ const fontOverrides = new Map<string, string>();
 const normFam = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 
 let handle: ViewerHandle | null = null;
-let dark = true;
-let dev = true;
+let dark = matchMedia("(prefers-color-scheme: dark)").matches;
+let dev = false;
 let useLocalFonts = false;
-let explorerOn = true;
 let explorer: ExplorerConfig | null = null;
 let defaultSrc = "";
 
 let fixtureEntries: ExplorerEntry[] = [];
 let uploadEntries: ExplorerEntry[] = [];
 
-// Uploads first (the "recents"/cached files), then the fixture catalog.
-const allEntries = (): ExplorerEntry[] => [...uploadEntries, ...fixtureEntries];
+// The files of the visitor first, then the samples, then the test documents.
+const allEntries = (): ExplorerEntry[] => [...uploadEntries, ...SAMPLES, ...fixtureEntries];
 
 // The entry currently open in the viewer — remounts (the Clean-viewer/zen and
 // explorer toggles) re-open THIS, not the default fixture, so toggling chrome
 // never yanks the user back to the opening doc.
 let currentSrc = "";
 
-// open(): upload ids resolve to their CACHED bytes (IndexedDB); fixture ids are URLs.
-// A MISSING upload throws a clear error — handing back an empty ArrayBuffer used
-// to surface as a cryptic engine zip error ("Could not find EOCD").
-// Every explorer selection routes through here, so it doubles as the
-// currentSrc tracker.
-const openEntry = (id: string): Promise<ArrayBuffer> | string => {
+// Every choice in the explorer comes through here, so it is also where currentSrc is kept.
+// It loads the document itself, because only load() takes the name that the toolbar shows.
+const openEntry = async (id: string): Promise<ArrayBuffer> => {
   currentSrc = id;
-  return id.startsWith(UPLOAD_PREFIX)
-    ? idbGet(id).then((b) => {
-        if (!b || b.byteLength === 0) throw new Error(`upload not found: ${id}`);
-        return b;
-      })
-    : id;
+  const { bytes, name } = await fetchEntry(id);
+  await handle?.load(bytes, name);
+  handle?.explorer?.setActive(id);
+  // The viewer has nothing left to do for this one.
+  throw new DOMException("opened by the demo", "AbortError");
 };
 
 // Build the explorer from the full fixture manifest (grouped format → category)
@@ -210,19 +266,14 @@ async function buildExplorer(): Promise<void> {
       seenName.add(nameKey);
       return true;
     })
-    .map((m) => ({ id: m.path, name: m.name, format: fmtOf(m.path), group: m.category }));
+    .map((m) => ({ id: m.path, name: title(m.name), format: fmtOf(m.path), group: "Test documents" }));
   uploadEntries = (await idbAll().catch(() => [])).map((u) => ({
     id: u.id,
     name: u.name,
     format: u.format,
-    group: "Uploads",
+    group: "Your files",
   }));
-  // A sensible opening doc: first preference present, else the first entry.
-  const prefs = [
-    "fixtures/welcome/welcome.docx",
-    "fixtures/comment/comment-basic.docx",
-  ];
-  defaultSrc = prefs.find((p) => fixtureEntries.some((e) => e.id === p)) ?? fixtureEntries[0]?.id ?? "";
+  defaultSrc = "sample:walk";
   explorer = { entries: allEntries(), open: openEntry, title: "Documents", selectedId: defaultSrc };
 }
 
@@ -233,19 +284,10 @@ function refreshExplorer(activeId?: string): void {
   if (activeId) handle?.explorer?.setActive(activeId);
 }
 
-// SERIALIZED remount: an epoch guard + disabled toggles while one is in flight
-// (REPRODUCED: double-click 'Clean viewer' → two live .parasma-snippet roots +
-// a leaked kernel/wasm Viewer, eventually crashing the tab).
+// Remounts are serialized: only the newest one keeps its viewer, and an older one is destroyed.
 let remountSeq = 0;
-function setTogglesDisabled(disabled: boolean): void {
-  for (const id of ["explorer", "dev", "theme"]) {
-    const btn = document.getElementById(id) as HTMLButtonElement | null;
-    if (btn) btn.disabled = disabled;
-  }
-}
 async function remount(): Promise<void> {
   const seq = ++remountSeq;
-  setTogglesDisabled(true);
   // Snapshot live state the user may have changed INSIDE the viewer (toolbar ◐
   // theme toggle, ⌥⇧D dev chord, zoom, scroll position) so a remount doesn't
   // revert it — the Clean-viewer/zen toggle must feel like a chrome change, not
@@ -276,7 +318,7 @@ async function remount(): Promise<void> {
       theme: dark ? "dark" : "light",
       dev,
       useLocalFonts,
-      explorer: explorerOn ? (explorer ?? undefined) : undefined,
+      explorer: explorer ?? undefined,
       // BYO-font seam: route a family to the user-supplied blob URL when one is
       // loaded (checked by DOCUMENT name first, then the substitute family).
       fontResolver: (info) =>
@@ -284,15 +326,12 @@ async function remount(): Promise<void> {
         fontOverrides.get(normFam(info.family)) ??
         info.defaultUrl,
       ...(workerOverride !== undefined ? { worker: workerOverride } : {}),
-      ...(slotsDemo
-        ? {
-            // The BYO-nav story done COHERENTLY: the floating navigator
-            // REPLACES the toolbar's cluster (toolbarPageNav:false), never
-            // duplicates it.
-            slots: { viewportOverlay: buildFloatingNav, toolbarTrailing: buildSlotBadge() },
-            toolbarPageNav: false,
-          }
-        : {}),
+      slots: {
+        toolbarTrailing: buildDemoTools(),
+        ...(slotsDemo ? { viewportOverlay: buildFloatingNav } : {}),
+      },
+      // The floating navigator takes the place of the one in the toolbar.
+      ...(slotsDemo ? { toolbarPageNav: false } : {}),
     });
     // Superseded while mounting (another remount started): destroy, don't adopt.
     if (seq !== remountSeq) {
@@ -312,22 +351,20 @@ async function remount(): Promise<void> {
     // fixture → URL), then restore zoom + page best-effort. Falls back to the
     // default fixture if the entry vanished (e.g. evicted upload).
     try {
-      if (src.startsWith(UPLOAD_PREFIX)) {
-        const bytes = await idbGet(src);
-        if (!bytes || bytes.byteLength === 0) throw new Error(`upload not found: ${src}`);
-        await h.load(bytes, src.slice(UPLOAD_PREFIX.length));
-      } else if (src) {
-        await h.loadUrl(src);
-      }
+      const { bytes, name } = await fetchEntry(src);
+      await h.load(bytes, name);
       currentSrc = src;
     } catch {
       if (defaultSrc && src !== defaultSrc) {
-        await h.loadUrl(defaultSrc);
+        const { bytes, name } = await fetchEntry(defaultSrc);
+        await h.load(bytes, name);
         currentSrc = defaultSrc;
       }
     }
     if (seq !== remountSeq) return; // superseded during the load — newest wins
     h.explorer?.setActive(currentSrc);
+    // So that the arrow keys and Page Down work before the first click.
+    h.dom.viewerEl.focus({ preventScroll: true });
     // Restore zoom/page AFTER the mount's own post-load zoom pass (the PPTX
     // fit-page runs one rAF after load; restoring earlier gets overridden a
     // frame later — observed: 1.5 restored, then clobbered to the 0.26 fit).
@@ -335,8 +372,8 @@ async function remount(): Promise<void> {
     if (seq !== remountSeq) return;
     if (prevZoom !== null && Math.abs(prevZoom - 1) > 0.001) h.zoom.set(prevZoom);
     if (prevPage !== null && prevPage > 1) h.goToPage(prevPage);
-  } finally {
-    if (seq === remountSeq) setTogglesDisabled(false);
+  } catch (e) {
+    console.error("[demo] could not mount the viewer:", e);
   }
 }
 
@@ -345,56 +382,18 @@ void (async () => {
   await remount();
 })();
 
-document.getElementById("theme")!.addEventListener("click", () => {
-  // Toggle from the VIEWER's live state (the in-viewer ◐ also flips it).
-  dark = !(handle ? handle.state.theme === "dark" : dark);
-  handle?.setTheme(dark ? "dark" : "light");
-});
-
-document.getElementById("dev")!.addEventListener("click", () => {
-  // Toggle from the VIEWER's live state (the in-viewer ⌥⇧D also flips it).
-  dev = !(handle ? handle.state.dev : dev);
-  handle?.setDev(dev);
-});
-
-// Local-fonts toggle — LIVE: setLocalFontsEnabled (inert setter)
-// + viewer.refreshFonts() re-fetches the intent-changed faces (the intent-keyed
-// session cache re-fetches on a flip), overwrites the wasm faces, and re-lays
-// out the open document in place — no remount, no cache-bust needed. Falls back
-// to a remount only when no viewer is mounted yet. Dev only (the byte-source is
-// dev-injected).
-const localFontsBtn = document.getElementById("localfonts") as HTMLButtonElement;
-localFontsBtn.addEventListener("click", () => {
+// LIVE: refreshFonts() fetches the faces again and lays the open document out anew, without a remount.
+function toggleLocalFonts(): void {
   useLocalFonts = !useLocalFonts;
-  localFontsBtn.textContent = `Local fonts: ${useLocalFonts ? "ON" : "OFF"}`;
-  localFontsBtn.setAttribute("aria-pressed", useLocalFonts ? "true" : "false");
-  const h = handle;
-  if (h) {
-    h.viewer.setLocalFontsEnabled(useLocalFonts);
-    h.viewer.refreshFonts().catch((err) => {
-      console.warn("[demo] refreshFonts failed:", err);
-    });
-  } else {
-    void remount(); // no viewer yet — the mount option carries the flag
-  }
-});
+  handle?.viewer.setLocalFontsEnabled(useLocalFonts);
+  handle?.viewer.refreshFonts().catch((err) => console.warn("[demo] refreshFonts failed:", err));
+}
 
-// Prove default-OFF: remount WITHOUT options.explorer ⇒ clean viewer, no sidebar.
-// FOCUS — a real document-only mode, not a duplicate of the toolbar's ☰
-// explorer collapse: it hides ALL chrome (toolbar/formula/tabs via the
-// chromeless tier, the explorer panel, and the dev instrument), leaving the
-// document edge-to-edge; pressing again (or Esc) restores exactly what was
-// open before. Pure visibility flips — NO remount (a remount destroys the
-// wasm Viewer + its session font cache → ~1s CJK re-parse per toggle).
-const focusBtn = document.getElementById("explorer") as HTMLButtonElement;
-focusBtn.textContent = "Focus";
-focusBtn.title = "Document-only view — Esc or press again to restore";
-let focusOn = false;
+// The document alone, until Esc. Only what shows changes: a remount would load every font again.
 let preFocus: { explorerOpen: boolean; dev: boolean } | null = null;
 function setFocus(on: boolean): void {
   const h = handle;
-  if (!h || on === focusOn) return;
-  focusOn = on;
+  if (!h || on === (preFocus !== null)) return;
   if (on) {
     preFocus = { explorerOpen: h.explorer?.isOpen() ?? false, dev: h.state.dev };
     h.setControls(false);
@@ -403,14 +402,12 @@ function setFocus(on: boolean): void {
   } else {
     h.setControls(true);
     h.explorer?.toggle(preFocus?.explorerOpen ?? true);
-    h.setDev(preFocus?.dev ?? dev);
+    h.setDev(preFocus?.dev ?? false);
     preFocus = null;
   }
-  focusBtn.setAttribute("aria-pressed", on ? "true" : "false");
 }
-focusBtn.addEventListener("click", () => setFocus(!focusOn));
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && focusOn) setFocus(false);
+  if (e.key === "Escape") setFocus(false);
 });
 
 // Upload (button + drag-drop) — demonstrates the HOST supplying bytes to the
@@ -424,7 +421,7 @@ async function loadFile(file: File): Promise<void> {
   // add/replace its "Uploads" entry, surface it in the panel, and render it.
   await idbPut({ id, name: file.name, format, bytes }).catch(() => {});
   uploadEntries = [
-    { id, name: file.name, format, group: "Uploads" },
+    { id, name: file.name, format, group: "Your files" },
     ...uploadEntries.filter((e) => e.id !== id),
   ];
   refreshExplorer(id);
@@ -441,7 +438,6 @@ async function loadFile(file: File): Promise<void> {
   }
 }
 const fileInput = document.getElementById("file") as HTMLInputElement;
-document.getElementById("open")!.addEventListener("click", () => fileInput.click());
 fileInput.addEventListener("change", () => {
   const f = fileInput.files?.[0];
   if (f) void loadFile(f);
@@ -449,16 +445,14 @@ fileInput.addEventListener("change", () => {
 });
 
 // ── BYO font (substitution testing) ─────────────────────────────────────────
-// "Load font…" renders a DOCUMENT family with a user-sourced .ttf/.otf — e.g.
+// "Use a font file…" renders a DOCUMENT family with a user-sourced .ttf/.otf — e.g.
 // prove a Word-vs-Parasma page-break drift is font metrics by loading the exact
 // face Word substitutes (Segoe UI, Verdana, …). Built ENTIRELY on public seams:
 // the file becomes a blob: URL the fontResolver returns for that family, and
 // refreshFonts() re-resolves + re-lays-out live. Nothing is uploaded anywhere —
 // the bytes never leave the browser (we cannot and do not redistribute fonts;
 // the user sources the file themselves).
-const fontBtn = document.getElementById("font") as HTMLButtonElement;
 const fontFile = document.getElementById("fontfile") as HTMLInputElement;
-fontBtn.addEventListener("click", () => fontFile.click());
 fontFile.addEventListener("change", () => {
   const f = fontFile.files?.[0];
   fontFile.value = "";
@@ -473,7 +467,6 @@ fontFile.addEventListener("change", () => {
   const prev = fontOverrides.get(key);
   if (prev) URL.revokeObjectURL(prev);
   fontOverrides.set(key, URL.createObjectURL(f));
-  fontBtn.textContent = `Fonts: ${fontOverrides.size}`;
   // REMOUNT, not refreshFonts: the core's loaded-face dedupe is intent-keyed
   // (cdn|family|weight|style — the resolver URL is deliberately not part of the
   // key) and SESSION-level, so neither refresh nor a doc reload re-fetches a
@@ -484,14 +477,12 @@ fontFile.addEventListener("change", () => {
 // Drag-drop onto the viewer host.
 host.addEventListener("dragover", (e) => {
   e.preventDefault();
-  // Literal accent: #host is OUTSIDE .parasma-snippet, so var(--ps-accent) is
-  // out of scope here and the old fallback (#6b8afd blue) always won.
-  host.style.outline = "2px dashed #e0a33e";
+  host.classList.add("is-drop");
 });
-host.addEventListener("dragleave", () => (host.style.outline = ""));
+host.addEventListener("dragleave", () => host.classList.remove("is-drop"));
 host.addEventListener("drop", (e) => {
   e.preventDefault();
-  host.style.outline = "";
+  host.classList.remove("is-drop");
   const f = e.dataTransfer?.files?.[0];
   if (f) void loadFile(f);
 });

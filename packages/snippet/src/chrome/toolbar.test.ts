@@ -157,7 +157,7 @@ function makeHarness(pageNav?: boolean, sent: Record<string, unknown> = {}) {
   const setActive = (el: unknown): void => {
     activeEl = el;
   };
-  return { toolbar, exec, echo, nInput, nextBtn, printBtn, showSheet, liveSubs, setActive, toggled };
+  return { root, toolbar, exec, echo, nInput, nextBtn, printBtn, showSheet, liveSubs, setActive, toggled };
 }
 
 // el()/flash() reach for the GLOBAL document at call time (node env has none).
@@ -181,6 +181,21 @@ describe("toolbar — pure current-page consumer", () => {
     toolbar.setDocument("word", 5, "DOCX");
     nextBtn.dispatch("click");
     expect(exec).toHaveBeenCalledWith("viewport.goToPage", 1); // page 2, 0-based
+  });
+
+  it("offers what needs a document only while there is one, and says only what is news", () => {
+    const { root, toolbar } = makeHarness();
+    const status = find(root, (n) => n.classes.has("ps-status"))!;
+    const name = find(root, (n) => n.classes.has("ps-docname"))!;
+    const shown = () => [root.getAttribute("data-doc"), status.getAttribute("data-quiet"), name.textContent];
+    expect(shown()).toEqual(["0", "1", ""]);
+    toolbar.setDocument("word", 5, "DOCX", "letter.docx");
+    toolbar.setStatus("ready", "ready");
+    expect(shown()).toEqual(["1", "1", "letter.docx"]);
+    toolbar.setStatus("ready", "Copied");
+    expect(shown()).toEqual(["1", "0", "letter.docx"]);
+    toolbar.setStatus("error", "not opened");
+    expect(shown()).toEqual(["0", "0", ""]);
   });
 
   it("prints a workbook, but not a sheet with more pages than one run takes", () => {

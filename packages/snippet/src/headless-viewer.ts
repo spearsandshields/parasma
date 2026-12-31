@@ -369,6 +369,8 @@ export async function createHeadlessViewer(
         void kernel.exec("zoom.setGesturing", false);
         void kernel.exec("zoom.fit", { scale, mode: "page" });
       });
+    } else if (info.documentKind === "word") {
+      dom.openAtWidth();
     } else {
       void kernel.exec("zoom.setGesturing", false);
       void kernel.exec("zoom.set", 1);

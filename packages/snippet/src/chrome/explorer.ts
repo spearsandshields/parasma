@@ -3,14 +3,11 @@
  * documents. APP-SHELL affordance, not viewer chrome (off by default; created
  * only when mountViewer receives an `explorer` config). The consumer supplies
  * the entries[] + an open() resolver; this builder owns the PANEL behaviour:
- * format-tier grouping (+ optional entry.group sub-tier), live substring filter,
+ * one tier of groups (entry.group, or the format where no entry has one), live substring filter,
  * collapsible groups, active-leaf highlight + reveal, whole-panel collapse.
  *
- * Styled to the snippet's precision-instrument aesthetic (Hanken Grotesk
- * labels, JetBrains Mono tabular badges, hairlines, one amber accent on the
- * active leaf). Deliberately minimal: no upload/recent sections, persistence,
- * icon rail or resize handle — the tree is format-grouped (always) + an
- * optional entry.group sub-tier.
+ * Deliberately minimal: no upload/recent sections, persistence, icon rail or
+ * resize handle.
  */
 import { el } from "../dom";
 import { icon } from "./icons";
@@ -22,9 +19,9 @@ function setDisc(disc: HTMLElement, open: boolean): void {
 }
 
 const FMT_LABEL: Record<ExplorerFormat, string> = {
-  docx: "DOCX",
-  xlsx: "XLSX",
-  pptx: "PPTX",
+  docx: "Word",
+  xlsx: "Excel",
+  pptx: "PowerPoint",
   csv: "CSV",
 };
 
@@ -64,37 +61,33 @@ export interface ExplorerHandle {
   destroy(): void;
 }
 
-// Open/close a tree group without rebuilding it (preserves the rest of the tree).
+// Open/close a tree group without rebuilding it (preserves the rest of the tree). What the reader
+// chose is in data-open, which this leaves alone: a filter opens groups only while it is there.
 function setGroupOpen(group: HTMLElement, open: boolean): void {
   const children = group.querySelector<HTMLElement>(":scope > .ps-tree-children");
   const disc = group.querySelector<HTMLElement>(":scope > .ps-tree-row > .ps-disc");
   if (children) children.hidden = !open;
   if (disc) setDisc(disc, open);
-  group.dataset.open = open ? "1" : "0";
+  group.querySelector(":scope > .ps-tree-row")?.setAttribute("aria-expanded", String(open));
 }
 
 function makeRow(opts: {
-  cls: string;
   label: string;
-  badge?: number;
+  badge: number;
   fmt?: ExplorerFormat;
 }): HTMLDivElement {
-  const row = el("div", { class: `ps-tree-row ${opts.cls}` });
+  const row = el("div", { class: "ps-tree-row is-format", role: "button", tabindex: "0" });
   const disc = el("span", { class: "ps-disc" }, [icon("chevron-down", 11)]);
   row.appendChild(disc);
   if (opts.fmt) {
     row.appendChild(el("span", { class: "ps-fmt-dot", "data-fmt": opts.fmt }));
   }
   row.appendChild(el("span", { class: "ps-tree-label" }, [opts.label]));
-  if (opts.badge !== undefined) {
-    // data-total: the unfiltered count, restored when the filter query clears
-    // (applyFilter rewrites the badge to the visible-leaf count while filtering).
-    row.appendChild(
-      el("span", { class: "ps-tree-badge", "data-total": String(opts.badge) }, [
-        String(opts.badge),
-      ]),
-    );
-  }
+  // data-total: the unfiltered count, restored when the filter query clears
+  // (applyFilter rewrites the badge to the visible-leaf count while filtering).
+  row.appendChild(
+    el("span", { class: "ps-tree-badge", "data-total": String(opts.badge) }, [String(opts.badge)]),
+  );
   return row;
 }
 
@@ -104,16 +97,18 @@ function makeAccordion(
   openByDefault: boolean,
 ): { group: HTMLDivElement; children: HTMLDivElement } {
   const children = el("div", { class: "ps-tree-children" });
-  children.hidden = !openByDefault;
   const group = el("div", { class: "ps-tree-group" }, [row, children]);
-  group.dataset.open = openByDefault ? "1" : "0";
-  const disc = row.querySelector<HTMLElement>(".ps-disc");
-  if (disc) setDisc(disc, openByDefault);
-  row.addEventListener("click", () => {
-    const open = Boolean(children.hidden); // `hidden` may also be "until-found"
-    children.hidden = !open;
-    if (disc) setDisc(disc, open);
+  const choose = (open: boolean): void => {
     group.dataset.open = open ? "1" : "0";
+    setGroupOpen(group, open);
+  };
+  choose(openByDefault);
+  const flip = (): void => choose(Boolean(children.hidden)); // `hidden` may also be "until-found"
+  row.addEventListener("click", flip);
+  row.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    flip();
   });
   return { group, children };
 }
@@ -127,8 +122,9 @@ export function createExplorer(deps: CreateExplorerDeps): ExplorerHandle {
   let selectedId: string | null = config.selectedId ?? null;
   let collapsedCb: ((collapsed: boolean) => void) | null = null;
 
-  function makeLeaf(entry: ExplorerEntry): HTMLElement {
+  function makeLeaf(entry: ExplorerEntry, showFormat: boolean): HTMLElement {
     const leaf = el("div", { class: "ps-tree-leaf", role: "button", tabindex: "0" }, [
+      ...(showFormat ? [el("span", { class: "ps-fmt-dot", "data-fmt": formatOf(entry) })] : []),
       el("span", { class: "ps-leaf-label" }, [entry.name]),
     ]);
     leaf.dataset.id = entry.id;
@@ -181,8 +177,7 @@ export function createExplorer(deps: CreateExplorerDeps): ExplorerHandle {
   inner.appendChild(body);
   const root = el("div", { class: "ps-explorer", role: "complementary" }, [inner]);
 
-  // ── Reveal (collapse prior active group, open new, highlight + scroll) ─────
-  let activeGroup: HTMLElement | null = null;
+  // ── Reveal (open the group, scroll to the leaf) ───────────────────────────
   function revealActivePath(id: string): void {
     let leafEl: HTMLElement | null = null;
     for (const l of tree.querySelectorAll<HTMLElement>(".ps-tree-leaf")) {
@@ -192,17 +187,10 @@ export function createExplorer(deps: CreateExplorerDeps): ExplorerHandle {
       }
     }
     if (!leafEl) return;
-    // The innermost group containing the leaf (entry.group sub-tier, else format).
-    const innerGroup = leafEl.closest<HTMLElement>(".ps-tree-group");
-    if (innerGroup && innerGroup !== activeGroup) {
-      if (activeGroup) setGroupOpen(activeGroup, false);
-      activeGroup = innerGroup;
-    }
-    // Open the whole ancestor chain so the leaf is visible.
-    let g: HTMLElement | null = innerGroup;
-    while (g) {
-      setGroupOpen(g, true);
-      g = g.parentElement?.closest<HTMLElement>(".ps-tree-group") ?? null;
+    const group = leafEl.closest<HTMLElement>(".ps-tree-group");
+    if (group) {
+      group.dataset.open = "1";
+      setGroupOpen(group, true);
     }
     leafEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
@@ -235,13 +223,7 @@ export function createExplorer(deps: CreateExplorerDeps): ExplorerHandle {
         ":scope > .ps-tree-row > .ps-tree-badge",
       );
       if (badge) badge.textContent = query ? String(visible) : badge.dataset.total ?? "";
-      if (query && visible > 0) {
-        const children = group.querySelector<HTMLElement>(":scope > .ps-tree-children");
-        const disc = group.querySelector<HTMLElement>(":scope > .ps-tree-row > .ps-disc");
-        if (children) children.hidden = false;
-        if (disc) setDisc(disc, true);
-        group.dataset.open = "1";
-      }
+      setGroupOpen(group, query ? visible > 0 : group.dataset.open === "1");
     }
     // Zero-match: surface the query instead of a blank void.
     const noMatch = Boolean(query) && visibleTotal === 0 && entries.length > 0;
@@ -249,55 +231,32 @@ export function createExplorer(deps: CreateExplorerDeps): ExplorerHandle {
     noMatchState.style.display = noMatch ? "block" : "none";
   }
 
-  // ── buildTree: FORMAT tier (always) + optional entry.group sub-tier ────────
+  // ── buildTree: one tier, the groups of the host or else the formats ────────
   function buildTree(): void {
     tree.innerHTML = "";
-    activeGroup = null;
     // "block", not "" — the class's CSS default is display:none, so "" (remove
     // the inline override) would keep the zero-entry message invisible.
     emptyState.style.display = entries.length === 0 ? "block" : "none";
 
-    const fmts: ExplorerFormat[] = ["docx", "xlsx", "pptx", "csv"];
-    for (const fmt of fmts) {
-      const fmtEntries = entries.filter((e) => formatOf(e) === fmt);
-      if (fmtEntries.length === 0) continue;
+    const grouped = entries.some((e) => e.group);
+    const groups = new Map<string, ExplorerEntry[]>();
+    // The formats have an order of their own; for groups it is the host's.
+    if (!grouped) for (const label of Object.values(FMT_LABEL)) groups.set(label, []);
+    for (const e of entries) {
+      const key = grouped ? (e.group ?? "Other") : FMT_LABEL[formatOf(e)];
+      const list = groups.get(key);
+      if (list) list.push(e);
+      else groups.set(key, [e]);
+    }
 
-      const fmtRow = makeRow({
-        cls: "is-format",
-        label: FMT_LABEL[fmt],
-        badge: fmtEntries.length,
-        fmt,
-      });
-      const { group, children } = makeAccordion(fmtRow, true);
-
-      // Does this format have any explicit sub-groups?
-      const hasGroups = fmtEntries.some((e) => e.group);
-      if (hasGroups) {
-        const groups = new Map<string, ExplorerEntry[]>();
-        for (const e of fmtEntries) {
-          const key = e.group ?? "Other";
-          const arr = groups.get(key) ?? [];
-          arr.push(e);
-          groups.set(key, arr);
-        }
-        const sorted = [...groups.entries()].sort((a, b) => b[1].length - a[1].length);
-        let first = true;
-        for (const [name, list] of sorted) {
-          const subRow = makeRow({ cls: "is-group", label: name, badge: list.length });
-          const { group: subGroup, children: subChildren } = makeAccordion(
-            subRow,
-            first || sorted.length <= 3,
-          );
-          first = false;
-          for (const e of [...list].sort((a, b) => a.name.localeCompare(b.name))) {
-            subChildren.appendChild(makeLeaf(e));
-          }
-          children.appendChild(subGroup);
-        }
-      } else {
-        for (const e of [...fmtEntries].sort((a, b) => a.name.localeCompare(b.name))) {
-          children.appendChild(makeLeaf(e));
-        }
+    let first = true;
+    for (const [label, list] of groups) {
+      if (list.length === 0) continue;
+      const row = makeRow({ label, badge: list.length, fmt: grouped ? undefined : formatOf(list[0]!) });
+      const { group, children } = makeAccordion(row, first || !grouped || list.length <= 8);
+      first = false;
+      for (const e of [...list].sort((a, b) => a.name.localeCompare(b.name))) {
+        children.appendChild(makeLeaf(e, grouped));
       }
       tree.appendChild(group);
     }

@@ -18,12 +18,14 @@ this also covers sizing the root element (`height`, `max-height`, …).
 | `--ps-accent` / `--ps-accent-soft` / `--ps-accent-press` | Accent family (buttons, active states, focus) |
 | `--ps-panel` / `--ps-paper` / `--ps-canvas` / `--ps-stage` | Surfaces: chrome panels, page paper, page surround, stage backdrop |
 | `--ps-hairline` / `--ps-hairline-strong` | Borders/dividers |
-| `--ps-shadow` / `--ps-ring` / `--ps-inset` | Elevation, focus ring, inset accents |
+| `--ps-shadow` / `--ps-ring` | Elevation, focus ring |
+| `--ps-inset` / `--ps-raised` | Grounds of fields and grouped controls, and of the chosen control on them |
+| `--ps-radius` / `--ps-radius-s` | Corners of menus, and of buttons and fields |
 | `--ps-icon` | Icon stroke |
 | `--ps-err` / `--ps-ok` | Status colors |
 | `--ps-font-ui` / `--ps-font-mono` | Chrome typography |
 | `--ps-s1` … `--ps-s5` | Spacing scale |
-| `--ps-toolbar-h` / `--ps-explorer-w` | Layout knobs |
+| `--ps-toolbar-h` / `--ps-explorer-w` | Height of the toolbar, width of the file list |
 | `--ps-fmt-docx` / `--ps-fmt-xlsx` / `--ps-fmt-pptx` / `--ps-fmt-csv` | Format badge colors |
 
 **Internal, not contract**: `--ps-d` (reveal-stagger delay, set inline) and
@@ -36,6 +38,11 @@ Chrome renders in light DOM; every element carries a `.ps-*` class
 (`.ps-viewer`, `.ps-btn`, `.ps-context-menu`, `.ps-context-menu-item` …).
 Ordinary selectors reach everything. Names are contract: renames are breaking
 changes.
+
+The toolbar (`.ps-toolbar`) is a CSS container with the name `ps-toolbar`. What it shows
+depends on its own width: `.ps-wide` is hidden and `.ps-narrow` shown at 760 px and less.
+Content in the `toolbarTrailing` slot can use the same two classes, or a container query of
+its own.
 
 A comment is a `.ps-card`, in the comments drawer (`.ps-comments`) as well as in
 the box beside a cell of a spreadsheet (`.ps-comment-box`). `.ps-card-cell` in it

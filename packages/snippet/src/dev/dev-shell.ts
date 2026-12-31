@@ -15,6 +15,7 @@
 import type { Kernel } from "@parasma/headless";
 import { parserInfo, createWorkerTransport, Viewer } from "@parasma/core";
 import { el } from "../dom";
+import { icon } from "../chrome/icons";
 import { createInstalledLocallyProbe } from "../local-font-probe";
 
 const LS_OPEN = "parasma.snippet.dev.open";
@@ -57,6 +58,8 @@ export interface DevShellDeps {
    * snippet-scoped key (standalone-identical). mount passes nothing.
    */
   openStateKey?: string;
+  /** Close button click: leaves dev mode. Without it there is no button. */
+  onClose?(): void;
 }
 
 export interface DevShellHandle {
@@ -85,20 +88,24 @@ export function createDevShell(deps: DevShellDeps): DevShellHandle {
   const tabsWrap = el("div", { class: "ps-dev-tabs" });
   const tabButtons: Record<Tab, HTMLButtonElement> = {} as never;
   (["LOG", "TIMING", "INFO", "IMAGES", "FONTS", "BUS"] as Tab[]).forEach((t, i) => {
-    const b = el("button", { class: "ps-dev-tab", "aria-selected": i === 0 ? "true" : "false" }, [t]);
+    const b = el("button", { class: "ps-dev-tab", "aria-selected": i === 0 ? "true" : "false" }, [t[0] + t.slice(1).toLowerCase()]);
     b.addEventListener("click", () => selectTab(t));
     tabButtons[t] = b;
     tabsWrap.append(b);
   });
 
-  const disc = el("button", { class: "ps-dev-disc", "aria-label": "toggle dev drawer" }, ["⌄"]);
+  const disc = el("button", { class: "ps-dev-disc", "aria-label": "toggle dev drawer", title: "Fold" }, [icon("chevron-down")]);
+  const closeBtn = el("button", { class: "ps-dev-disc", "aria-label": "close developer panel", title: "Close" }, [icon("x")]);
+  if (deps.onClose) closeBtn.addEventListener("click", () => deps.onClose?.());
+  else closeBtn.style.display = "none";
   const bar = el("div", { class: "ps-dev-bar" }, [
-    el("span", { class: "ps-dev-title" }, ["DEV"]),
+    el("span", { class: "ps-dev-title" }, ["Developer"]),
     tabsWrap,
     buildEl,
     el("div", { class: "ps-dev-toggle" }, [
       el("span", { class: "ps-dev-chord" }, ["⌥⇧D"]),
       disc,
+      closeBtn,
     ]),
   ]);
 
@@ -126,7 +133,6 @@ export function createDevShell(deps: DevShellDeps): DevShellHandle {
   });
   function applyOpen(): void {
     root.setAttribute("data-open", open ? "1" : "0");
-    disc.textContent = open ? "⌄" : "⌃";
   }
 
   let activeTab: Tab = "LOG";

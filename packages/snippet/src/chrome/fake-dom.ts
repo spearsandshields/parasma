@@ -89,6 +89,7 @@ export class El extends Target {
 export function installDocument(): void {
   (globalThis as { document?: unknown }).document = {
     createElement: (tag: string) => Object.assign(new El(), { tag }),
+    createElementNS: (_: string, tag: string) => Object.assign(new El(), { tag }),
     createTextNode: (text: string) => text,
   };
 }

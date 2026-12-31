@@ -126,6 +126,7 @@ export async function mountViewer(
     kernel,
     viewer,
     isDev: () => root.getAttribute("data-dev") === "1",
+    onClose: () => setDev(false),
   });
   // Flush the hook calls that fired during createHeadlessViewer's boot window.
   for (const fn of bootHookQueue) fn(devShell);
@@ -164,6 +165,7 @@ export async function mountViewer(
       setTheme(theme === "dark" ? "light" : "dark");
     },
     onToggleFullscreen: () => toggleFullscreen(),
+    onFind: () => searchBox.open(),
     onPrint: () =>
       void core.print().catch((e) => hooks.log("PRINT", String(e), "err")),
   });
@@ -172,10 +174,10 @@ export async function mountViewer(
   // Adopt the core's detached tool-toggle buttons into the toolbar tool-seg.
   const toolSeg = el(
     "div",
-    { class: "ps-seg ps-tool-seg", role: "group", "aria-label": "Tool" },
+    { class: "ps-seg ps-tool-seg ps-wide", role: "group", "aria-label": "Tool" },
     [dom.toolButtons.select, dom.toolButtons.hand],
   );
-  toolbar.root.insertBefore(toolSeg, toolbar.root.querySelector(".ps-spacer"));
+  toolbar.root.querySelector(".ps-middle")?.append(toolSeg);
 
   commentsPanel.onCountChange((n) => toolbar.setCommentCount(n));
   if (options.speakerNotes !== false) {
@@ -191,9 +193,13 @@ export async function mountViewer(
     if (open) commentsPanel.close();
   });
 
+  // The width below which the stylesheet lays the explorer over the document.
+  const explorerCovers = () => root.clientWidth > 0 && root.clientWidth < 720;
+
   // ── Explorer panel (OPT-IN) ─────────────────────────────────────────────────
   let explorer: ExplorerHandle | null = null;
   let panelToggleBtn: HTMLButtonElement | null = null;
+  let panelRoom: ResizeObserver | null = null;
   if (options.explorer) {
     explorer = createExplorer({
       config: options.explorer,
@@ -204,17 +210,38 @@ export async function mountViewer(
 
     panelToggleBtn = el("button", {
       class: "ps-btn ps-btn--ps-icon ps-panel-toggle",
-      "aria-label": "toggle file explorer",
-      title: "Toggle explorer (⌘B)",
+      "aria-label": "file list",
     }, [icon("panel-left")]) as HTMLButtonElement;
     panelToggleBtn.addEventListener("click", () => explorer?.toggle());
     toolbar.root.insertBefore(panelToggleBtn, toolbar.root.firstChild);
 
-    explorer.onCollapsedChange((collapsed) => {
-      root.toggleAttribute("data-explorer-collapsed", collapsed);
-      panelToggleBtn?.setAttribute("aria-pressed", collapsed ? "false" : "true");
-    });
-    panelToggleBtn.setAttribute("aria-pressed", "true");
+    const panel = explorer;
+    const showPanelState = (): void => {
+      root.toggleAttribute("data-explorer-collapsed", !panel.isOpen());
+      panelToggleBtn?.setAttribute("aria-expanded", String(panel.isOpen()));
+      if (panelToggleBtn) panelToggleBtn.title = `${panel.isOpen() ? "Hide" : "Show"} the file list (Ctrl+B or ⌘B)`;
+    };
+    explorer.onCollapsedChange(showPanelState);
+    showPanelState();
+
+    // Where the panel lies over the document it is closed, until the reader asks for it. A wider
+    // window gives back what there was.
+    let openWhenWide = true;
+    const placePanel = (): void => {
+      const covers = explorerCovers();
+      if (covers === root.hasAttribute("data-narrow")) return;
+      if (covers) {
+        openWhenWide = panel.isOpen();
+        root.setAttribute("data-narrow", "1");
+        panel.toggle(false);
+      } else {
+        root.removeAttribute("data-narrow");
+        panel.toggle(openWhenWide);
+      }
+    };
+    placePanel();
+    panelRoom = new ResizeObserver(placePanel);
+    panelRoom.observe(root);
   }
 
   // Assemble the chrome AROUND the core's already-appended stage. The two
@@ -272,10 +299,10 @@ export async function mountViewer(
         truncatedAt = null;
         toolbar.setStatus("loading", "loading");
       } else if (s === "ready") toolbar.setStatus("ready", restingStatus());
-      else if (s === "error") toolbar.setStatus("error", "load error");
+      else if (s === "error") toolbar.setStatus("error", "not opened");
     }),
   );
-  chromeUnsubs.push(kernel.bus.subscribe("loader:error", () => toolbar.setStatus("error", "load error")));
+  chromeUnsubs.push(kernel.bus.subscribe("loader:error", () => toolbar.setStatus("error", "not opened")));
 
   let fontsLoaded = 0;
   let fontsStatus: string = "idle";
@@ -435,6 +462,7 @@ export async function mountViewer(
       if (typeof resolved === "string") await core.loadUrl(resolved);
       else await core.load(resolved);
       explorer?.markActive(id);
+      if (explorerCovers()) explorer?.toggle(false);
     } catch {
       // The core has emitted `error` for a load that failed.
     }
@@ -504,6 +532,7 @@ export async function mountViewer(
           if (revealRaf) cancelAnimationFrame(revealRaf);
           if (revealTimer) scope.win.clearTimeout(revealTimer);
           if (clipboardStatusTimer) scope.win.clearTimeout(clipboardStatusTimer);
+          panelRoom?.disconnect();
           for (const u of chromeUnsubs.splice(0)) u();
         },
         () => toolbar.destroy(),
