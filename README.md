@@ -220,6 +220,6 @@ The file parser is [our fork](https://github.com/spearsandshields/parasma-ooxml)
 
 Parasma is available under the [Apache License 2.0](LICENSE).
 
-It is an independent project, not affiliated with, sponsored by or endorsed by Microsoft or any other
-company. Microsoft, Word, Excel, PowerPoint and Office are trademarks of the Microsoft group of
-companies, used here only to name the file formats and applications that Parasma works with.
+It is an independent project, not affiliated with, sponsored by or endorsed by Microsoft. Microsoft,
+Word, Excel, PowerPoint and Office are trademarks of the Microsoft group of companies, used here
+only to name the file formats and applications that Parasma works with.
