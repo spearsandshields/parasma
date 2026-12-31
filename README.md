@@ -32,8 +32,8 @@ whole job in the browser.
 - **Client-side only.** Parsing, layout and drawing run in WebAssembly on the reader's device. There
   is no conversion server to run and no upload, and you can host every file it needs yourself.
 - **A real layout engine.** It does not turn the document into HTML and let the browser reflow it.
-  It works out the line and page breaks itself, following ECMA-376, so a page number means the same
-  thing here as it does in Word.
+  It works out the line and page breaks itself, following ECMA-376, the open standard for these
+  formats. The goal is high fidelity: pages laid out as closely to the standard as we can get them.
 - **One engine, three formats.** Documents, workbooks and presentations share one API, one toolbar
   and one set of features: text selection, copy, search, zoom, print, comments and themes.
 - **Yours to shape.** Restyle it with CSS tokens, add your own toolbar buttons, or take the pages
