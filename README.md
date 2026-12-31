@@ -17,22 +17,28 @@
   <img src="docs/images/word.png" alt="A Word document open in the Parasma viewer, with text flowing around a picture, a footnote mark and coloured headings" width="900">
 </p>
 
-## What it can do
+## What is Parasma?
 
-- **Keep the pages.** Page 7 in Word is meant to be page 7 here, with its headers, footnotes and
-  tables in place. People can point each other to a page.
-- **Find a word.** Search the text and step from one match to the next.
-- **Copy what you need.** Select text or cells and paste them into an email or a spreadsheet, with
-  their formatting.
-- **Print it.** Pages, slides or the sheet you are on.
-- **Read the remarks.** Comments and speaker notes open beside the page they belong to.
-- **Follow links**, on the web and within the document.
-- **Read it anywhere.** Zoom, fit to the window, go full screen, switch between light and dark. On a
-  phone the toolbar makes itself small.
-- **Keep files private.** They are opened on the reader's device. There is no server to run and
-  nothing to convert first.
-- **Fit your product.** Change the colours, add your own buttons, or keep only the pages and build
-  the rest yourself.
+Parasma is a document viewer component for web applications. You install it from npm and put it on
+a page, and your users read Word, Excel and PowerPoint files inside your product.
+
+It is a library, not a service. The usual ways to show an Office file on the web are to embed a
+hosted viewer in an iframe, or to convert the file to PDF or HTML on a server. Both send the
+document to another machine, and both leave you with a page you don't control. Parasma does the
+whole job in the browser.
+
+- **Embedded.** The viewer is an element in your own page: a custom element, a React component or a
+  Vue component. It is not an iframe. It takes your styles, raises events and answers to your code.
+- **Client-side only.** Parsing, layout and drawing run in WebAssembly on the reader's device. There
+  is no conversion server to run and no upload, and you can host every file it needs yourself.
+- **A real layout engine.** It does not turn the document into HTML and let the browser reflow it.
+  It works out the line and page breaks itself, following ECMA-376, so a page number means the same
+  thing here as it does in Word.
+- **One engine, three formats.** Documents, workbooks and presentations share one API, one toolbar
+  and one set of features: text selection, copy, search, zoom, print, comments and themes.
+- **Yours to shape.** Restyle it with CSS tokens, add your own toolbar buttons, or take the pages
+  alone and build the interface around them.
+- **Open source.** Apache 2.0, with no account, key or usage limit.
 
 ## Put one on a page
 
