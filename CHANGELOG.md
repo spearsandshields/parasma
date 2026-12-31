@@ -18,6 +18,9 @@ are held stable regardless.
 - **Turn slides with the arrow keys.** Page Up and Page Down work as well.
 - **A simpler file list.** Give your entries a `group` and those are the headings, in
   your order. Without groups, files are listed by format. Groups you open stay open.
+- **Your toolbar buttons sit at the far right.** Content in the `toolbarTrailing` slot
+  now comes after the viewer's own buttons. The toolbar no longer says "ready"; it
+  shows a status only while loading, after an error, or to confirm a copy.
 
 ### Fixes
 
