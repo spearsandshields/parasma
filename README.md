@@ -145,25 +145,20 @@ To make the viewer look like yours, [override its CSS tokens](docs/theming.md). 
 interface completely, start from `createHeadlessViewer` in `@parasma/snippet/headless`, which draws
 the pages and leaves the buttons to you.
 
-## Before you choose it
+## At a glance
 
-It's better to learn these here than in production.
-
-- **It only reads.** There is no editing and no saving.
-- **Screen readers can't read the pages.** They are drawn on a canvas, with no text behind them for
-  assistive technology. If your readers depend on that, offer the original file as well.
-- **Fonts decide a lot.** Word breaks lines using the fonts on the author's computer. When a font
-  isn't available we use an open one of the same or similar width, and even a small difference
-  can move the end of a page.
-- **Old binary files don't open.** `.doc`, `.xls` and `.ppt` are different formats that happen to
-  have similar names. The viewer says so instead of failing quietly.
-- **Search skips headers and footers.** It covers everything between them, footnotes included.
-- **Workbooks aren't recalculated.** You see the results that were saved in the file.
-- **The engine is a 2.08 MB download**, compressed, fetched when the first viewer starts.
-- **This is version 0.2.** The API may still change between minor versions.
-  [The stability contract](docs/stability.md) lists the names that we have promised to keep.
-
-It runs in current versions of Chrome, Edge, Firefox and Safari.
+| | |
+|---|---|
+| **Formats** | `.docx`, `.xlsx` and `.pptx`, the Office Open XML formats |
+| **Purpose** | Viewing: reading, searching, selecting and copying, printing |
+| **Rendering** | Pages are drawn on a canvas by an engine written in Rust and compiled to WebAssembly |
+| **Fonts** | Open fonts, matched by width to the ones a document names. Loaded on demand, and you can host them yourself |
+| **Search** | Body text, tables and footnotes in documents, cells in workbooks, text on slides |
+| **Workbooks** | Show the values saved in the file, with number formats, charts and frozen panes |
+| **Size** | 2.08 MB compressed, fetched when the first viewer starts |
+| **Browsers** | Current versions of Chrome, Edge, Firefox and Safari |
+| **API** | Version 0.2. [The stability contract](docs/stability.md) lists the names we keep between versions |
+| **License** | Apache 2.0 |
 
 ## Privacy
 
