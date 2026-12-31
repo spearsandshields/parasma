@@ -17,6 +17,23 @@
   <img src="docs/images/word.png" alt="A Word document open in the Parasma viewer, with text flowing around a picture, a footnote mark and coloured headings" width="900">
 </p>
 
+## What it can do
+
+- **Keep the pages.** Page 7 in Word is meant to be page 7 here, with its headers, footnotes and
+  tables in place. People can point each other to a page.
+- **Find a word.** Search the text and step from one match to the next.
+- **Copy what you need.** Select text or cells and paste them into an email or a spreadsheet, with
+  their formatting.
+- **Print it.** Pages, slides or the sheet you are on.
+- **Read the remarks.** Comments and speaker notes open beside the page they belong to.
+- **Follow links**, on the web and within the document.
+- **Read it anywhere.** Zoom, fit to the window, go full screen, switch between light and dark. On a
+  phone the toolbar makes itself small.
+- **Keep files private.** They are opened on the reader's device. There is no server to run and
+  nothing to convert first.
+- **Fit your product.** Change the colours, add your own buttons, or keep only the pages and build
+  the rest yourself.
+
 ## Put one on a page
 
 ```bash
@@ -47,31 +64,7 @@ You need a bundler such as Vite, webpack, Rollup or esbuild. **On Vite**, add
 `optimizeDeps: { exclude: ["@parasma/core"] }` to the config, or the dev server will lose track
 of the WebAssembly file. Production builds need nothing extra.
 
-## Why it exists
-
-"See the table on page 7" is a small act of trust. It assumes that your page 7 is my page 7.
-
-Put the document on the web and that usually breaks. One way to do it is to send the file to a
-server, turn it into a PDF, and show that. The pages survive, but there is now a second copy of
-somebody's contract on a machine that you have to run, patch and answer for. The other way is to
-turn the document into HTML and let the browser wrap the text wherever it likes. You can read
-the result. You can't cite it, because page 7 is gone.
-
-Parasma takes the long way round. It reads the file on the reader's own device and works out the
-pages itself: where each line ends, how a table splits when the paper runs out, which words step
-aside for a picture. Then it draws them.
-
-Most of the rules for this are in ECMA-376, the published standard for these formats. Some are
-not. Where the standard goes quiet, we wrote small documents, opened them in Word and measured
-what it did. A few of the answers were strange. We usually kept them, because whoever wrote your
-document was looking at the strange version when they decided it was finished.
-
-Doing it this way has a price. A browser gives you text selection, copying and search for free,
-and a page drawn on a canvas has none of them, so we built each one ourselves. A browser also speaks
-to screen readers. We haven't rebuilt that yet, and [you should know it](#before-you-choose-it)
-before you go further.
-
-## What it shows
+## What it shows in each format
 
 <table>
 <tr>
@@ -116,10 +109,6 @@ pictures. Speaker notes and comments open beside the slide they belong to.
 </tr>
 </table>
 
-In all three you can select text, copy it as plain text or HTML, search, zoom and print, in a
-light or a dark theme. The work happens in a background worker, so a long report doesn't freeze the
-page around it.
-
 These screenshots are the viewer itself, showing documents that we made up. The goats are fictional.
 
 ## React, Vue and everything else
@@ -162,6 +151,7 @@ It's better to learn these here than in production.
   can move the end of a page.
 - **Old binary files don't open.** `.doc`, `.xls` and `.ppt` are different formats that happen to
   have similar names. The viewer says so instead of failing quietly.
+- **Search skips headers and footers.** It covers everything between them, footnotes included.
 - **Workbooks aren't recalculated.** You see the results that were saved in the file.
 - **The engine is a 2.08 MB download**, compressed, fetched when the first viewer starts.
 - **This is version 0.2.** The API may still change between minor versions.
