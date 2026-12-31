@@ -35,8 +35,8 @@ Only the latest release and the `main` branch receive fixes.
   sandbox. A memory-safety failure in the engine traps; it does not corrupt the
   host page.
 - A package whose parts expand far beyond its compressed size is refused
-  before parsing (the limits are in the README). The check counts the bytes
-  actually inflated, not the sizes the zip directory declares.
+  before parsing. The check counts the bytes actually inflated, not the sizes
+  the zip directory declares. The limits are listed below.
 - Parsing and layout are synchronous inside the engine, and the engine cannot
   be interrupted from outside. In **worker mode**, a worker that sends nothing
   for 30 seconds while a request is outstanding is terminated: that load fails
@@ -49,6 +49,20 @@ Only the latest release and the `main` branch receive fixes.
 - The library makes no network requests for a document's content. Its only
   default third-party requests are font files; see the Privacy section of the
   README for how to self-host them.
+
+## File size limits
+
+A package is refused when:
+
+- a part larger than 4 MiB expands to more than 100 times its compressed size,
+- its parts expand to more than 1 GiB in total,
+- the XML of a document or a presentation expands to more than 256 MiB or has
+  more than 8 million elements,
+- a workbook has more than 40 million elements of cells, or more than 8 million
+  others.
+
+No real document in our test collection comes near these limits. A generated
+file that repeats itself on purpose can reach them.
 
 ## Out of scope
 

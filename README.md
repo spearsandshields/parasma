@@ -1,288 +1,229 @@
-# Parasma
+<h1 align="center">Parasma</h1>
 
-[![npm](https://img.shields.io/npm/v/@parasma/snippet.svg)](https://www.npmjs.com/package/@parasma/snippet)
-[![CI](https://github.com/spearsandshields/parasma/actions/workflows/ci.yml/badge.svg)](https://github.com/spearsandshields/parasma/actions/workflows/ci.yml)
-[![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+<p align="center">
+  <strong>A Word, Excel and PowerPoint viewer that runs entirely in the browser.</strong><br>
+  It opens <code>.docx</code>, <code>.xlsx</code>, <code>.pptx</code> and CSV files with their pages intact. The file is never uploaded.
+</p>
 
-**Show Word, Excel and PowerPoint files in your web application, laid out page for page,
-without a server and without the document ever leaving the browser.**
+<p align="center">
+  <a href="https://www.npmjs.com/package/@parasma/snippet"><img src="https://img.shields.io/npm/v/@parasma/snippet.svg" alt="npm version"></a>
+  <a href="https://github.com/spearsandshields/parasma/actions/workflows/ci.yml"><img src="https://github.com/spearsandshields/parasma/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache 2.0"></a>
+</p>
 
-Parasma is a read-only viewer for `.docx`, `.xlsx`, `.pptx` and CSV. Its core is a document
-layout engine written in Rust and compiled to WebAssembly: it reads the file, breaks lines
-and pages by the rules of ECMA-376 as Word applies them, and paints the result to a canvas.
-Around the engine sits a framework-agnostic TypeScript viewer that you embed with one element.
+<h3 align="center"><a href="https://spearsandshields.github.io/parasma/">Open one of your own files in the demo</a></h3>
 
-The goal is to be for Office documents what PDF.js is for PDF: the component you reach for when
-a document has to appear inside a web page, as its author saw it.
+<p align="center">
+  <img src="docs/images/word.png" alt="A Word document open in the Parasma viewer, with text flowing around a picture, a footnote mark and coloured headings" width="900">
+</p>
 
-**[Try the demo](https://spearsandshields.github.io/parasma/)**. It opens your own files too,
-and they stay in your browser.
-
-```html
-<parasma-viewer src="/files/report.docx" controls style="height: 80vh"></parasma-viewer>
-```
-
-## Why Parasma
-
-**No conversion service.** The usual ways to show an Office file on the web are to upload it to
-a third party, or to run a headless office suite that turns it into PDF or images. Parasma needs
-neither: the file is parsed, laid out and painted on the user's device. There is nothing to
-deploy, nothing to scale, and no copy of a confidential document on someone else's machine.
-
-**Layout, not reflow.** Turning a document into HTML lets the browser decide where lines and
-pages break, so page 7 in the viewer is not page 7 in Word. Parasma computes the layout itself:
-sections and columns, tables, floating objects with text wrap, footnotes,
-numbering, fields. Where the standard leaves a behaviour open, the rule was measured on real
-documents in Word and is recorded beside the code that implements it. Where the engine knowingly
-does less than the standard, the deviation is declared, not hidden.
-
-**Canvas-native.** A page keeps the geometry of every glyph, so painting, zooming, selecting
-text, copying as plain text or HTML and searching work on positions the engine computed, not on
-whatever a DOM text layer happened to produce.
-
-**Off the main thread.** Parsing, layout and paint run in a worker by default, so a long report
-does not freeze the page that embeds it. A worker that stalls is ended and replaced.
-
-**Documents are untrusted input.** The engine runs in the WebAssembly sandbox: a memory-safety
-failure traps and cannot touch the host page. A package is refused before parsing when its parts
-inflate past fixed limits (counted on the bytes actually inflated, not on what the zip directory
-claims). Word layout watches a memory budget and stops gracefully with the pages laid out so far
-instead of taking the tab down. [SECURITY.md](SECURITY.md) has the threat model, and
-[docs/memory-architecture.md](docs/memory-architecture.md) the measurements behind the limits.
-
-**Made to be embedded.** One custom element, or `mountViewer`, or a headless viewer under your
-own toolbar; adapters for React and Vue; theming through CSS tokens. The names you build on are listed in a [stability contract](docs/stability.md) and pinned
-by tests.
-
-**No telemetry.** The library makes no analytics requests. The only network traffic is the
-engine and the fonts, both of which you can host yourself.
-
-## Features
-
-- Paginated Word layout: sections and columns, tables, floating objects with
-  text wrap, headers and footers, footnotes, numbering, fields, page borders,
-  watermarks, Office Math, charts, EMF and WMF pictures, East Asian and
-  right-to-left text.
-- Spreadsheets as a continuous, windowed grid with sheet tabs, frozen panes,
-  hidden rows and columns, charts and sparklines, plus a paginated view.
-- Slides with master and layout inheritance, the artwork of their templates, theme
-  colours, shapes, groups, tables, charts, pictures (EMF and WMF too) and the
-  previews of embedded objects, and beside them the notes of the speaker.
-- The comments of documents, spreadsheets and slides in a panel.
-- Text and object selection, copy as plain text and HTML, full-text search,
-  zoom, printing, light and dark themes.
-- Rendering off the main thread in a worker by default.
-- A default toolbar you can keep, restyle through `--ps-*` tokens, or replace
-  with your own.
-
-## Install
+## Put one on a page
 
 ```bash
 npm install @parasma/snippet
 ```
 
-| Package | Use it for |
-|---|---|
-| `@parasma/snippet` | The viewer: `<parasma-viewer>`, `mountViewer`, and `createHeadlessViewer` for your own UI. Most applications need only this. |
-| `@parasma/react` | React 19: `useParasma` and `<ParasmaViewer>`. |
-| `@parasma/vue` | Vue 3: `useParasma` and `<ParasmaViewer>`. |
-| `@parasma/headless`, `@parasma/core` | The plugin kernel and the engine handle, installed with the above. |
-
-The engine is about 2.08 MB of WebAssembly (gzipped) and is fetched when the
-first viewer starts. Fonts are fetched on demand; see [Privacy](#privacy).
-
-**Vite:** add `optimizeDeps: { exclude: ["@parasma/core"] }` to your Vite
-config. The dev server pre-bundles dependencies into a cache folder where the
-engine can no longer find its WebAssembly file. Production builds need no
-configuration.
-
-## Quickstart
-
-With a bundler (Vite, webpack, Rollup, esbuild):
-
 ```ts
-import "@parasma/snippet"; // registers <parasma-viewer>
+import "@parasma/snippet";
 ```
 
 ```html
 <parasma-viewer src="/files/report.docx" controls style="height: 80vh"></parasma-viewer>
 ```
 
-Or from code, with bytes you already have:
+That is a working viewer, with a toolbar for pages, zoom, search and printing. It fills its
+container, so the container needs a height.
+
+If you already hold the bytes, from a file picker or your own API, hand them over:
 
 ```ts
 import { mountViewer } from "@parasma/snippet";
 
 const viewer = await mountViewer("#viewer", { controls: true });
-const bytes = new Uint8Array(await (await fetch("/files/report.xlsx")).arrayBuffer());
-await viewer.load(bytes, "report.xlsx");
+await viewer.load(bytes, "budget.xlsx"); // a Uint8Array or ArrayBuffer
 ```
 
-The viewer fills its container, so give the container a height. For a viewer
-with no built-in chrome, use `createHeadlessViewer` from
-`@parasma/snippet/headless` and drive it from your own UI.
+You need a bundler such as Vite, webpack, Rollup or esbuild. **On Vite**, add
+`optimizeDeps: { exclude: ["@parasma/core"] }` to the config, or the dev server will lose track
+of the WebAssembly file. Production builds need nothing extra.
 
-## Frameworks
+## Why it exists
 
-`<parasma-viewer>` works from any framework that renders custom elements;
-[packages/snippet](packages/snippet/README.md) documents its properties,
-attributes and `parasma-*` events. The React and Vue adapters add a hook or
-composable that returns the viewer state (status, page, zoom, sheets, search
-progress, …) and typed commands, plus a `<ParasmaViewer>` component:
+"See the table on page 7" is a small act of trust. It assumes that your page 7 is my page 7.
+
+Put the document on the web and that usually breaks. One way to do it is to send the file to a
+server, turn it into a PDF, and show that. The pages survive, but there is now a second copy of
+somebody's contract on a machine that you have to run, patch and answer for. The other way is to
+turn the document into HTML and let the browser wrap the text wherever it likes. You can read
+the result. You can't cite it, because page 7 is gone.
+
+Parasma takes the long way round. It reads the file on the reader's own device and works out the
+pages itself: where each line ends, how a table splits when the paper runs out, which words step
+aside for a picture. Then it draws them.
+
+Most of the rules for this are in ECMA-376, the published standard for these formats. Some are
+not. Where the standard goes quiet, we wrote small documents, opened them in Word and measured
+what it did. A few of the answers were strange. We usually kept them, because whoever wrote your
+document was looking at the strange version when they decided it was finished.
+
+Doing it this way has a price. A browser gives you text selection, copying and search for free,
+and a page drawn on a canvas has none of them, so we built each one ourselves. A browser also speaks
+to screen readers. We haven't rebuilt that yet, and [you should know it](#before-you-choose-it)
+before you go further.
+
+## What it shows
+
+<table>
+<tr>
+<td width="42%" valign="middle">
+
+### Word
+
+Sections and columns, tables that run across pages, text around pictures, footnotes, numbering,
+headers, watermarks, equations and comments. Hebrew and Arabic read from the right.
+
+</td>
+<td width="58%">
+  <img src="docs/images/word-search.png" alt="Searching a Word document that has a table, two columns and a footnote" width="100%">
+</td>
+</tr>
+<tr>
+<td valign="middle">
+
+### Excel
+
+Number formats, table styles, conditional formatting, charts, sparklines, pivot tables, frozen
+panes and sheet tabs. Only the cells in view are drawn. You can print, and the file's
+own page setup is followed.
+
+</td>
+<td>
+  <img src="docs/images/excel.png" alt="A workbook with data bars, a colour scale and two charts" width="100%">
+</td>
+</tr>
+<tr>
+<td valign="middle">
+
+### PowerPoint
+
+Slides with the artwork, colours and fonts of their template. Shapes, tables, charts and
+pictures. Speaker notes and comments open beside the slide they belong to.
+
+</td>
+<td>
+  <img src="docs/images/powerpoint.png" alt="A slide with arrow shapes and a bar chart" width="100%">
+</td>
+</tr>
+</table>
+
+In all three you can select text, copy it as plain text or HTML, search, zoom and print, in a
+light or a dark theme. The work happens in a background worker, so a long report doesn't freeze the
+page around it.
+
+These screenshots are the viewer itself, showing documents that we made up. The goats are fictional.
+
+## React, Vue and everything else
 
 ```tsx
-import { ParasmaViewer } from "@parasma/react";
+import { ParasmaViewer } from "@parasma/react"; // React 19
 
 <ParasmaViewer source={file} onPageChange={setPage} style={{ height: "80vh" }} />
 ```
 
 ```vue
+<!-- import { ParasmaViewer } from "@parasma/vue"; Vue 3.3 or later -->
 <ParasmaViewer :source="file" v-model:page="page" style="height: 80vh" />
 ```
 
-See [packages/react](packages/react/README.md) and
-[packages/vue](packages/vue/README.md). Both adapters are built on one
-framework-neutral state layer, so they behave the same way.
+Both packages also have `useParasma`, which gives you the page, the zoom, the search results and the
+commands, for when you'd rather draw the toolbar yourself. Angular, Svelte, Lit and plain HTML can
+use the `<parasma-viewer>` element directly.
 
-## Browser support
+| Package | What it is for |
+|---|---|
+| [`@parasma/snippet`](packages/snippet/README.md) | The viewer. Most applications need only this one. |
+| [`@parasma/react`](packages/react/README.md) | The React component and hook. |
+| [`@parasma/vue`](packages/vue/README.md) | The Vue component and composable. |
+| [`@parasma/headless`](packages/headless/README.md), [`@parasma/core`](packages/parasma-core/README.md) | The parts underneath. They come with the others. |
 
-Parasma targets current versions of Chrome, Edge, Firefox and Safari. It needs
-WebAssembly; if the render worker cannot start, the viewer falls back to
-rendering on the main thread.
+To make the viewer look like yours, [override its CSS tokens](docs/theming.md). To replace the
+interface completely, start from `createHeadlessViewer` in `@parasma/snippet/headless`, which draws
+the pages and leaves the buttons to you.
 
-## Status and limitations
+## Before you choose it
 
-- **Version 0.1.** Until 1.0 a minor release may change the API;
-  [docs/stability.md](docs/stability.md) lists what is held stable
-  regardless. All packages share one version number.
-- **Read-only.** There is no editing and no saving.
-- **No accessibility layer yet.** Rendering is canvas-only with no DOM text
-  layer, so screen readers cannot read a document.
-- **Fidelity depends on fonts.** Word lays out with the fonts installed on the
-  author's machine. Parasma substitutes metric-compatible open fonts when the
-  named font is unavailable, and a substitute a few percent narrower or wider
-  can move line and page breaks.
-- **The test suite checks the engine against itself.** Fixtures are synthetic;
-  agreement with Word is established by calibration on real documents, not by
-  an automated comparison.
-- **Legacy binary formats** (`.doc`, `.xls`, `.ppt`) are not supported.
-- **Untrusted documents.** Rendered in-process, a hostile file can hang or
-  crash the tab. Worker mode (the default for `mountViewer` and `createHeadlessViewer`) confines that to the
-  worker and ends a worker that stalls. See [SECURITY.md](SECURITY.md) for the
-  threat model and how to report a problem.
-- **Decompression limits.** A package is refused before parsing if any part
-  larger than 4 MiB expands to more than 100 times its compressed size, or if
-  its parts expand to more than 1 GiB in total. The XML of a document or a
-  presentation may expand to 256 MiB, and have 8 million elements. A workbook may
-  have 40 million elements of cells, or 8 million others. No real document in our
-  test corpus comes near these limits; deliberately repetitive generated files can.
+It's better to learn these here than in production.
+
+- **It only reads.** There is no editing and no saving.
+- **Screen readers can't read the pages.** They are drawn on a canvas, with no text behind them for
+  assistive technology. If your readers depend on that, offer the original file as well.
+- **Fonts decide a lot.** Word breaks lines using the fonts on the author's computer. When a font
+  isn't available we use an open one of the same or similar width, and even a small difference
+  can move the end of a page.
+- **Old binary files don't open.** `.doc`, `.xls` and `.ppt` are different formats that happen to
+  have similar names. The viewer says so instead of failing quietly.
+- **Workbooks aren't recalculated.** You see the results that were saved in the file.
+- **The engine is a 2.08 MB download**, compressed, fetched when the first viewer starts.
+- **This is version 0.2.** The API may still change between minor versions.
+  [The stability contract](docs/stability.md) lists the names that we have promised to keep.
+
+It runs in current versions of Chrome, Edge, Firefox and Safari.
 
 ## Privacy
 
-Parasma has no telemetry and makes no analytics requests. Documents are parsed
-and rendered in the browser and are never uploaded by the library.
+Your documents stay in the browser. Parasma doesn't upload them, and it has no analytics or
+telemetry.
 
-By default, fonts are fetched on demand from the jsDelivr CDN, which means
-jsDelivr sees the requesting IP address and which font files were requested.
-To avoid any third-party request, host the font files yourself and set
-`fontBaseUrl` (or supply a `fontResolver`); `assetBaseUrl` relocates the
-wasm binary and fonts together.
+It does fetch fonts. By default they come from the jsDelivr CDN, so jsDelivr sees the reader's IP
+address and which fonts were asked for. To avoid that, host the font files yourself and set
+`fontBaseUrl`. `assetBaseUrl` moves the fonts and the WebAssembly file together.
 
-## How it works
+A document from a stranger is also a program of sorts: it tells the viewer what to do. The engine
+runs inside the WebAssembly sandbox, files that inflate past fixed limits are refused, and a worker
+that stops responding is ended. [SECURITY.md](SECURITY.md) has the limits and explains how to report a
+problem.
 
-A document goes through four stages, all inside the browser:
+## Common questions
 
-1. **Open.** The package is unzipped with its inflated size metered, and parsed by a Rust OOXML
-   parser into typed structures for WordprocessingML, SpreadsheetML, PresentationML and
-   DrawingML.
-2. **Lay out.** The engine resolves styles, numbering and themes, measures text with the fonts
-   available (the named font, or a metric-compatible open substitute), and breaks lines, columns
-   and pages. A Word document becomes a list of pages; a workbook a windowed grid that
-   materialises only what is scrolled into view; a deck a list of slides.
-3. **Paint.** Each page is a display list that the worker replays onto a canvas.
-4. **Interact.** Selection, copy, search, zoom and printing are plugins of a headless kernel
-   that has no DOM and no UI framework; the default toolbar is one more client of it.
+**How do I show a `.docx` in a web page without converting it to PDF?**
+Use the three lines at the top of this page. There is no conversion step and no server.
 
-The engine is about 77,000 lines of Rust with some 800 native tests, built as one
-WebAssembly module with a feature per format.
+**Does it work offline, or behind a firewall?**
+Yes, once you host the fonts and the WebAssembly file yourself. See [Privacy](#privacy).
 
-The codebase is layered, with dependencies pointing strictly downward:
+**Will a page look exactly as it does in Word?**
+Often very close, and sometimes not. Fonts are the usual reason. If you find a document that breaks
+in the wrong place, [open an issue](https://github.com/spearsandshields/parasma/issues) with a small
+made-up file that shows it. That is the most useful thing you can send us.
+
+**Can it be used in a commercial product?**
+Yes. The license is Apache 2.0.
+
+## How it is built
+
+The engine is written in Rust and compiled to WebAssembly. It parses the file, measures the text,
+breaks the lines and pages, and produces a list of drawing instructions for each page. The layers
+above it are TypeScript, and each depends only on the ones below it:
 
 ```
-crates/parasma-wasm   Rust layout + paint engine  →  WebAssembly
-        │
-        ▼
-@parasma/core         Viewer wrapper over the wasm handle; font resolution;
-        │             optional off-main-thread worker transport
-        ▼
-@parasma/headless     Framework-agnostic kernel + plugins (loader, viewport,
-        │             selection, clipboard, search, zoom, fonts, grid, …).
-        │             No DOM, no UI framework (enforced by the gate).
-        ▼
-@parasma/snippet      The reference integration: DOM adapters + default chrome +
-        │             the `mountViewer` entry point + `<parasma-viewer>`.
-        ▼
-@parasma/vue          Framework adapters: `useParasma` + `<ParasmaViewer>`,
-@parasma/react        bound to the snippet's framework-neutral viewer session.
+engine (Rust)        reads the file, lays out the pages, paints them
+@parasma/core        loads the engine and the fonts, runs the worker
+@parasma/headless    selection, search, zoom, clipboard; no DOM
+@parasma/snippet     the viewer you see
+@parasma/react, vue  thin adapters over the same state
 ```
 
-## Building from source
+To build it, run the demo or run the tests, see [CONTRIBUTING.md](CONTRIBUTING.md#building-from-source).
+What changed in each release is in the [changelog](CHANGELOG.md).
 
-The OOXML parser is Parasma's public fork of pterror/ooxml,
-[`spearsandshields/parasma-ooxml`](https://github.com/spearsandshields/parasma-ooxml),
-pinned by tag in the root `Cargo.toml`; no credentials are needed to build.
+## Credits and license
 
-Prerequisites: [rustup](https://rustup.rs) (the compiler version, the
-`wasm32-unknown-unknown` target and clippy are selected by
-`rust-toolchain.toml`), [wasm-pack](https://rustwasm.github.io/wasm-pack/)
-0.15, [Bun](https://bun.sh) 1.4 and Node 20 or newer.
+The file parser is [our fork](https://github.com/spearsandshields/parasma-ooxml) of
+[pterror/ooxml](https://github.com/pterror/ooxml). Other components and fonts are credited in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-```bash
-bun install
-./scripts/fetch-test-fonts.sh       # once: the pinned substitute fonts the tests measure with
-bun run scripts/fetch-fixtures.ts   # once: the sample documents the tests and the demo read
-bun run build:wasm:full             # the engine at the shipping feature set (sml, pml, emf)
-bun run ci                          # the gate: layering rules, clippy, native tests, tsc, TS tests
-```
+Parasma is available under the [Apache License 2.0](LICENSE).
 
-The wasm build comes before the type-checks and tests because the TypeScript
-packages are typed against its generated bindings. For the engine alone:
-
-```bash
-cargo test -p parasma-wasm --features sml,pml,emf
-```
-
-To run the demo at `localhost:5173`:
-
-```bash
-bun run dev
-```
-
-Its explorer lists the documents under `fixtures/`, the same set
-`scripts/fetch-fixtures.ts` produced above: the parser fork's test documents
-plus the ones `scripts/generate-test-fixtures.ts` writes.
-
-`.github/workflows/ci.yml` runs the same gate on a clean machine for every
-push and pull request, then packs every package and installs the tarballs
-into a throwaway project (`./scripts/pack-smoke.sh`).
-
-All packages share one version and are released together with
-`./scripts/publish.sh`.
-
-## Trademarks and affiliation
-
-Parasma is an independent project. It is not affiliated with,
-sponsored by, or endorsed by Microsoft or by any other company or organisation.
-
-Microsoft, Word, Excel, PowerPoint and Office are trademarks of the Microsoft
-group of companies. They are used here only to identify the file formats and
-applications that Parasma interoperates with.
-
-## Acknowledgements
-
-The OOXML parser is a fork of [pterror/ooxml](https://github.com/pterror/ooxml).
-
-## License
-
-Licensed under the [Apache License 2.0](LICENSE). Third-party components and
-fonts are attributed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+It is an independent project, not affiliated with, sponsored by or endorsed by Microsoft or any other
+company. Microsoft, Word, Excel, PowerPoint and Office are trademarks of the Microsoft group of
+companies, used here only to name the file formats and applications that Parasma works with.

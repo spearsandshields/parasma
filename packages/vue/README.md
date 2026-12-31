@@ -1,9 +1,13 @@
 # @parasma/vue
 
-Vue 3 bindings for the [Parasma](https://github.com/spearsandshields/parasma) document viewer (docx / xlsx / pptx /
-csv). Composable-first: state and verbs are plain refs on `useParasma`'s
-return — consumable from any component, sibling, or store — and the raw
-handle is always exposed. `<ParasmaViewer>` is sugar built on it.
+Show Word, Excel, PowerPoint and CSV files in a Vue 3 app, without a server and without uploading
+them. `<ParasmaViewer>` is the component. `useParasma` is the composable under it: it returns the
+state as plain refs, usable from any component or store, and the raw handle. Both are built on
+[Parasma](https://github.com/spearsandshields/parasma).
+
+![A Word document open in the Parasma viewer](https://raw.githubusercontent.com/spearsandshields/parasma/main/docs/images/word.png)
+
+[Try the demo](https://spearsandshields.github.io/parasma/) with a file of your own. It stays in your browser.
 
 ```bash
 npm install @parasma/vue

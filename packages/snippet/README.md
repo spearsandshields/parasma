@@ -1,10 +1,13 @@
 # @parasma/snippet
 
-The [Parasma](https://github.com/spearsandshields/parasma) document viewer for the browser: Word (`.docx`), Excel
-(`.xlsx`), PowerPoint (`.pptx`) and CSV, rendered to a canvas by a
-WebAssembly layout engine. This package is the one most applications
-install: a drop-in `<parasma-viewer>` element, `mountViewer` for code, and a
-chrome-free viewer for building your own UI.
+Show Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`) and CSV files in a web page, without a
+server and without uploading them. This is the main package of
+[Parasma](https://github.com/spearsandshields/parasma). It has a ready-made `<parasma-viewer>`
+element, `mountViewer` for code, and a viewer without buttons for when you want to build your own.
+
+![A Word document open in the Parasma viewer](https://raw.githubusercontent.com/spearsandshields/parasma/main/docs/images/word.png)
+
+[Try the demo](https://spearsandshields.github.io/parasma/) with a file of your own. It stays in your browser.
 
 ```bash
 npm install @parasma/snippet

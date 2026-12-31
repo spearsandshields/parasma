@@ -1,10 +1,13 @@
 # @parasma/react
 
-React 19 bindings for the [Parasma](https://github.com/spearsandshields/parasma)
-document viewer (docx / xlsx / pptx / csv). Hook-first: `useParasma` returns
-the viewer state, typed commands and the raw handle, so a toolbar anywhere in
-your tree can render from it. `<ParasmaViewer>` is a component built on the
-hook.
+Show Word, Excel, PowerPoint and CSV files in a React 19 app, without a server and without
+uploading them. `<ParasmaViewer>` is the component. `useParasma` is the hook under it: it returns
+the viewer's state and commands, so a toolbar anywhere in your tree can use them. Both are built on
+[Parasma](https://github.com/spearsandshields/parasma).
+
+![A Word document open in the Parasma viewer](https://raw.githubusercontent.com/spearsandshields/parasma/main/docs/images/word.png)
+
+[Try the demo](https://spearsandshields.github.io/parasma/) with a file of your own. It stays in your browser.
 
 ```bash
 npm install @parasma/react

@@ -11,7 +11,30 @@
     "url": "https://github.com/spearsandshields/parasma/issues"
   },
   "version": "0.2.0",
-  "description": "Vue bindings for the Parasma document viewer: the useParasma composable and the <ParasmaViewer> component.",
+  "description": "Vue 3 component and composable that show Word, Excel, PowerPoint and CSV files (.docx, .xlsx, .pptx) in the browser, without a server.",
+  "keywords": [
+    "vue",
+    "vue3",
+    "vue-component",
+    "docx",
+    "xlsx",
+    "pptx",
+    "csv",
+    "word",
+    "excel",
+    "powerpoint",
+    "office",
+    "ooxml",
+    "viewer",
+    "document-viewer",
+    "docx-viewer",
+    "xlsx-viewer",
+    "pptx-viewer",
+    "office-viewer",
+    "file-preview",
+    "canvas",
+    "wasm"
+  ],
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
